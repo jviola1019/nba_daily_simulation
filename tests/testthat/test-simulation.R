@@ -1,0 +1,271 @@
+context("NBAsimulation core functions")
+
+library(testthat)
+
+## =============================================================================
+## simulate_player_stats tests
+## =============================================================================
+
+test_that("simulate_player_stats produces reasonable means", {
+  set.seed(123)
+  mu <- c(20, 10, 5)
+  theta <- c(8, 6, 4)
+  corr <- diag(3)
+  sims <- simulate_player_stats(mu, theta, corr, n_sim = 10000L)
+  expect_equal(ncol(sims), 3)
+  expect_equal(colnames(sims), c("points", "rebounds", "assists"))
+  expect_true(abs(mean(sims[,1]) - mu[1]) / mu[1] < 0.05)
+  expect_true(abs(mean(sims[,2]) - mu[2]) / mu[2] < 0.05)
+  expect_true(abs(mean(sims[,3]) - mu[3]) / mu[3] < 0.05)
+})
+
+test_that("simulate_player_stats handles zero mu", {
+  set.seed(42)
+  mu <- c(0, 10, 5)
+  theta <- c(NA, 6, 4)
+  corr <- diag(3)
+  sims <- simulate_player_stats(mu, theta, corr, n_sim = 1000L)
+  expect_true(all(sims[,1] == 0))
+  expect_true(mean(sims[,2]) > 5)
+})
+
+test_that("simulate_player_stats falls back to Poisson when theta is NA", {
+  set.seed(42)
+  mu <- c(20, 10, 5)
+  theta <- c(NA, NA, NA)
+  corr <- diag(3)
+  sims <- simulate_player_stats(mu, theta, corr, n_sim = 5000L)
+  # Poisson variance = mean
+  expect_true(abs(var(sims[,1]) - mu[1]) / mu[1] < 0.3)
+})
+
+test_that("simulate_player_stats produces correlated output with non-identity corr", {
+  set.seed(42)
+  mu <- c(20, 10, 5)
+  theta <- c(8, 6, 4)
+  corr <- matrix(c(1, 0.5, 0.3, 0.5, 1, 0.2, 0.3, 0.2, 1), 3, 3)
+  sims <- simulate_player_stats(mu, theta, corr, n_sim = 10000L)
+  # Correlation between PTS and REB should be positive
+  r <- cor(sims[,1], sims[,2])
+  expect_true(r > 0.1)
+})
+
+test_that("simulate_player_stats output has correct dimensions", {
+  set.seed(42)
+  n <- 500L
+  sims <- simulate_player_stats(c(15, 8, 3), c(5, 4, 3), diag(3), n_sim = n)
+  expect_equal(nrow(sims), n)
+  expect_equal(ncol(sims), 3)
+})
+
+## =============================================================================
+## PRA combo prop tests
+## =============================================================================
+
+test_that("PRA column equals sum of PTS + REB + AST in simulate_game_nb", {
+  set.seed(42)
+  player_rates <- data.frame(
+    player_id = c("p1", "p2"),
+    player_name = c("Player A", "Player B"),
+    mu_pts = c(20, 15), mu_reb = c(8, 6), mu_ast = c(5, 3),
+    theta_pts = c(8, 6), theta_reb = c(6, 5), theta_ast = c(4, 3),
+    projected_minutes = c(32, 28),
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+  result <- simulate_game_nb(player_rates, corr, n_sim = 1000L)
+
+  # Check PRA summary = PTS + REB + AST means
+  for (pid in c("p1", "p2")) {
+    sims <- result$sim_list[[pid]]
+    expect_equal(ncol(sims), 4)  # pts, reb, ast, pra
+    expect_equal(sims[, 4], rowSums(sims[, 1:3]))  # PRA = PTS + REB + AST
+  }
+})
+
+## =============================================================================
+## Calibration tests
+## =============================================================================
+
+test_that("apply_calibration adds calibrated column", {
+  df <- data.frame(prob_over = c(0.2, 0.5, 0.8))
+  out <- apply_calibration(df, method = "iso")
+  expect_true("prob_over_cal" %in% names(out))
+  # Without trained model, should return identity
+  expect_equal(out$prob_over_cal, df$prob_over)
+})
+
+test_that("apply_calibration handles missing prob_over gracefully", {
+  df <- data.frame(x = 1:3)
+  out <- apply_calibration(df, method = "iso")
+  expect_false("prob_over_cal" %in% names(out))
+})
+
+## =============================================================================
+## Utility tests
+## =============================================================================
+
+test_that("clamp_probability bounds probabilities", {
+  vals <- c(-0.5, 0, 0.5, 1, 1.5, NA)
+  clamped <- clamp_probability(vals)
+  expect_true(all(clamped >= PROB_EPSILON | is.na(clamped)))
+  expect_true(all(clamped <= 1 - PROB_EPSILON | is.na(clamped)))
+  expect_equal(clamped[3], 0.5)
+})
+
+test_that("nba_season_from_date computes correct season", {
+  expect_equal(nba_season_from_date("2024-11-15"), 2025L)  # Nov = next year's season
+  expect_equal(nba_season_from_date("2025-02-10"), 2025L)  # Feb = same year's season
+  expect_equal(nba_season_from_date("2025-10-20"), 2026L)  # Oct = next year's season
+})
+
+## =============================================================================
+## estimate_correlation_matrix tests
+## =============================================================================
+
+test_that("estimate_correlation_matrix returns 3x3 PD matrix", {
+  logs <- data.frame(
+    player_id = rep("p1", 50),
+    minutes = rep(30, 50),
+    points = rnorm(50, 20, 5),
+    rebounds = rnorm(50, 8, 3),
+    assists = rnorm(50, 5, 2)
+  )
+  corr <- estimate_correlation_matrix(logs)
+  expect_equal(dim(corr), c(3, 3))
+  expect_equal(unname(diag(corr)), c(1, 1, 1))
+  # Check positive definiteness
+  eigenvalues <- eigen(corr)$values
+  expect_true(all(eigenvalues > 0))
+})
+
+test_that("estimate_correlation_matrix returns default for small data", {
+  logs <- data.frame(
+    player_id = rep("p1", 5),
+    minutes = rep(30, 5),
+    points = rnorm(5, 20, 5),
+    rebounds = rnorm(5, 8, 3),
+    assists = rnorm(5, 5, 2)
+  )
+  corr <- estimate_correlation_matrix(logs)
+  expect_equal(dim(corr), c(3, 3))
+  # With only 5 games, should use default correlation values
+  expect_true(corr[1, 2] > 0)  # PTS-REB correlation should be positive
+})
+
+## =============================================================================
+## Devig and market probability tests
+## =============================================================================
+
+test_that("simulate_game_nb devigs market probabilities (sum to 1)", {
+  set.seed(42)
+  player_rates <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    mu_pts = 25, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    projected_minutes = 33, n_games = 20L,
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    stat = "points", line = 25.5,
+    over_odds = -110, under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+  result <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines,
+                             n_sim = 5000L)
+  pp <- result$prop_probs
+  expect_true(!is.null(pp))
+  expect_true(nrow(pp) > 0)
+  ## Devigged: market_prob_over + market_prob_under ≈ 1.0 (not 1.048)
+  expect_equal(pp$market_prob_over + pp$market_prob_under, 1.0,
+               tolerance = 1e-6)
+  ## For -110/-110 devigged = 0.50/0.50
+  expect_equal(pp$market_prob_over, 0.5, tolerance = 1e-6)
+  expect_equal(pp$market_prob_under, 0.5, tolerance = 1e-6)
+})
+
+test_that("simulate_game_nb devigs asymmetric odds correctly", {
+  set.seed(42)
+  player_rates <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    mu_pts = 25, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    projected_minutes = 33, n_games = 20L,
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    stat = "points", line = 25.5,
+    over_odds = -150, under_odds = 130,
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+  result <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines,
+                             n_sim = 5000L)
+  pp <- result$prop_probs
+  ## Devigged probs must sum to 1
+  expect_equal(pp$market_prob_over + pp$market_prob_under, 1.0,
+               tolerance = 1e-6)
+  ## -150 implied = 0.60, +130 implied = 0.4348
+  ## Total = 1.0348, devigged: 0.60/1.0348 = 0.5798, 0.4348/1.0348 = 0.4202
+  expect_equal(pp$market_prob_over, 0.6 / (0.6 + 100/230),
+               tolerance = 1e-4)
+})
+
+test_that("market-anchored mode uses SHRINKAGE_MARKET_ANCHORED", {
+  set.seed(42)
+  ## Market-anchored: n_games = 0
+  player_rates <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    mu_pts = 25, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    projected_minutes = 33, n_games = 0L,
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    stat = "points", line = 25.5,
+    over_odds = -110, under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+
+  result <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines,
+                             n_sim = 5000L)
+  pp <- result$prop_probs
+  ## With market-anchored shrinkage (0.85), blended should be closer to
+  ## market (0.50) than model is. Market-anchored shrinkage pulls harder
+  ## toward market than standard shrinkage (0.60).
+  model_dist <- abs(pp$prob_over - 0.50)
+  blended_dist <- abs(pp$blended_prob_over - 0.50)
+  expect_true(blended_dist <= model_dist + 0.01)
+  ## Blended should be within 0.05 of market (0.50) given 85% shrinkage
+  expect_true(abs(pp$blended_prob_over - 0.50) < 0.05)
+})
+
+test_that("no phantom positive EV on both sides after devig", {
+  set.seed(42)
+  ## When model mean = market line and odds are -110/-110,
+  ## neither side should show positive EV (no genuine edge)
+  player_rates <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    mu_pts = 25, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    projected_minutes = 33, n_games = 0L,
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    stat = "points", line = 24.5,
+    over_odds = -110, under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+  result <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines,
+                             n_sim = 10000L)
+  pp <- result$prop_probs
+  ## At least one side must be negative EV (vig ensures this)
+  expect_true(pp$ev_over < 0 || pp$ev_under < 0)
+})

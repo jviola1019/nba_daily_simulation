@@ -1,0 +1,23 @@
+# Environment variables (API keys)
+.env
+
+# R artifacts
+.Rhistory
+.RData
+.Rproj.user
+
+# Output (generated)
+output/
+artifacts/
+run_logs/
+
+# Cache (regenerated)
+data/cache/
+data/snapshots/
+
+# Backtest results (large)
+backtest/results/*.csv
+
+# OS files
+Thumbs.db
+.DS_Store

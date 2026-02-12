@@ -1,0 +1,554 @@
+context("Prop odds API module")
+
+library(testthat)
+
+## =============================================================================
+## scrape_prop_lines dispatcher tests
+## =============================================================================
+
+test_that("scrape_prop_lines exists as a function", {
+  expect_true(exists("scrape_prop_lines", mode = "function"))
+})
+
+test_that("scrape_prop_lines returns NULL gracefully with no sources", {
+  ## With no API key and no CSV, should return NULL without error
+  old_key <- Sys.getenv("ODDS_API_KEY")
+  Sys.setenv(ODDS_API_KEY = "")
+  on.exit(Sys.setenv(ODDS_API_KEY = old_key))
+
+  result <- scrape_prop_lines(book = "DraftKings", date = Sys.Date())
+  expect_true(is.null(result) || (is.data.frame(result) && nrow(result) == 0))
+})
+
+## =============================================================================
+## load_prop_odds (The Odds API) tests
+## =============================================================================
+
+test_that("load_prop_odds returns NULL when no API key is set", {
+  result <- load_prop_odds(api_key = "")
+  expect_null(result)
+})
+
+test_that("load_prop_odds returns NULL for empty string API key", {
+  result <- load_prop_odds(api_key = "")
+  expect_null(result)
+})
+
+## =============================================================================
+## load_prop_odds_from_csv tests
+## =============================================================================
+
+test_that("load_prop_odds_from_csv returns NULL for nonexistent file", {
+  result <- load_prop_odds_from_csv(path = "nonexistent_file_xyz.csv")
+  expect_null(result)
+})
+
+test_that("load_prop_odds_from_csv returns NULL when no path", {
+  result <- load_prop_odds_from_csv(
+    date = as.Date("2099-01-01"), path = NULL
+  )
+  expect_null(result)
+})
+
+test_that("load_prop_odds_from_csv loads valid CSV", {
+  tmp <- tempfile(fileext = ".csv")
+  on.exit(unlink(tmp))
+
+  csv_data <- data.frame(
+    player_name = c("Alpha Star", "Beta Guard"),
+    stat = c("points", "rebounds"),
+    line = c(22.5, 8.5),
+    over_odds = c(-110, -115),
+    under_odds = c(-110, -105),
+    sportsbook = c("test", "test"),
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(csv_data, tmp, row.names = FALSE)
+
+  result <- load_prop_odds_from_csv(path = tmp)
+  expect_true(is.data.frame(result))
+  expect_equal(nrow(result), 2)
+  expect_true("player_name" %in% names(result))
+  expect_true("stat" %in% names(result))
+  expect_true("line" %in% names(result))
+  expect_equal(result$stat, c("points", "rebounds"))
+})
+
+test_that("load_prop_odds_from_csv handles alternative column names", {
+  tmp <- tempfile(fileext = ".csv")
+  on.exit(unlink(tmp))
+
+  csv_data <- data.frame(
+    player = c("Alpha Star"),
+    prop_type = c("assists"),
+    line = c(5.5),
+    over_odds = c(-110),
+    under_odds = c(-110),
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(csv_data, tmp, row.names = FALSE)
+
+  result <- load_prop_odds_from_csv(path = tmp)
+  expect_true(is.data.frame(result))
+  expect_equal(nrow(result), 1)
+  expect_equal(result$player_name, "Alpha Star")
+  expect_equal(result$stat, "assists")
+})
+
+test_that("load_prop_odds_from_csv skips rows with NA line", {
+  tmp <- tempfile(fileext = ".csv")
+  on.exit(unlink(tmp))
+
+  csv_data <- data.frame(
+    player_name = c("Good Player", "Bad Player"),
+    stat = c("points", "points"),
+    line = c(20.5, NA),
+    over_odds = c(-110, -110),
+    under_odds = c(-110, -110),
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(csv_data, tmp, row.names = FALSE)
+
+  result <- load_prop_odds_from_csv(path = tmp)
+  expect_equal(nrow(result), 1)
+  expect_equal(result$player_name, "Good Player")
+})
+
+test_that("load_prop_odds_from_csv returns NULL for missing columns", {
+  tmp <- tempfile(fileext = ".csv")
+  on.exit(unlink(tmp))
+
+  csv_data <- data.frame(
+    name = "Player A",
+    value = 20.5,
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(csv_data, tmp, row.names = FALSE)
+
+  result <- load_prop_odds_from_csv(path = tmp)
+  expect_null(result)
+})
+
+## =============================================================================
+## .nba_market_map tests
+## =============================================================================
+
+test_that("NBA market map covers all prop types", {
+  expect_true("player_points" %in% names(.nba_market_map))
+  expect_true("player_rebounds" %in% names(.nba_market_map))
+  expect_true("player_assists" %in% names(.nba_market_map))
+  expect_true("player_points_rebounds_assists" %in% names(.nba_market_map))
+  expect_equal(.nba_market_map[["player_points"]], "points")
+  expect_equal(.nba_market_map[["player_rebounds"]], "rebounds")
+  expect_equal(.nba_market_map[["player_assists"]], "assists")
+  expect_equal(.nba_market_map[["player_points_rebounds_assists"]], "pra")
+})
+
+## =============================================================================
+## .select_best_book tests
+## =============================================================================
+
+test_that(".select_best_book selects preferred book", {
+  props <- tibble::tibble(
+    player_id = c(NA, NA),
+    player_name = c("Alpha Star", "Alpha Star"),
+    team = c(NA, NA),
+    stat = c("points", "points"),
+    line = c(22.5, 22.5),
+    over_odds = c(-110, -115),
+    under_odds = c(-110, -105),
+    sportsbook = c("DraftKings", "FanDuel"),
+    source = c("odds_api", "odds_api")
+  )
+
+  result <- .select_best_book(props)
+  expect_equal(nrow(result), 1)
+  ## FanDuel has lower vig (-115/-105 = 4.71%) vs DK (-110/-110 = 4.76%),
+  ## and both are in MARKET_PRIORITY, so FanDuel wins on vig tiebreaker
+  expect_equal(result$sportsbook, "FanDuel")
+})
+
+test_that(".select_best_book keeps all unique player+stat combos", {
+  props <- tibble::tibble(
+    player_id = rep(NA, 4),
+    player_name = c("Alpha", "Alpha", "Beta", "Beta"),
+    team = rep(NA, 4),
+    stat = c("points", "points", "rebounds", "rebounds"),
+    line = c(22.5, 22.5, 8.5, 8.5),
+    over_odds = c(-110, -115, -110, -120),
+    under_odds = c(-110, -105, -110, -100),
+    sportsbook = c("DraftKings", "FanDuel", "DraftKings", "FanDuel"),
+    source = rep("odds_api", 4)
+  )
+
+  result <- .select_best_book(props)
+  expect_equal(nrow(result), 2)
+  expect_true(all(c("Alpha", "Beta") %in% result$player_name))
+})
+
+test_that(".select_best_book handles empty input", {
+  empty <- tibble::tibble(
+    player_id = character(),
+    player_name = character(),
+    team = character(),
+    stat = character(),
+    line = numeric(),
+    over_odds = numeric(),
+    under_odds = numeric(),
+    sportsbook = character(),
+    source = character()
+  )
+  result <- .select_best_book(empty)
+  expect_equal(nrow(result), 0)
+})
+
+## =============================================================================
+## theodds_list_events parsing tests (mock fixtures)
+## =============================================================================
+
+test_that("theodds_list_events returns NULL when API key is empty", {
+  result <- theodds_list_events(date = Sys.Date(), api_key = "")
+  expect_null(result)
+})
+
+test_that("theodds_list_events returns NULL when API key is NULL", {
+  result <- theodds_list_events(date = Sys.Date(), api_key = NULL)
+  expect_null(result)
+})
+
+test_that("mock events JSON parses correctly", {
+  fixture_path <- file.path(
+    normalizePath(file.path(dirname(getwd()), ".."), winslash = "/"),
+    "tests", "fixtures", "odds_api_events.json"
+  )
+  if (!file.exists(fixture_path)) skip("Events fixture not found")
+
+  content <- jsonlite::fromJSON(fixture_path, simplifyVector = FALSE)
+  events <- dplyr::bind_rows(lapply(content, function(ev) {
+    tibble::tibble(
+      event_id      = ev$id,
+      home_team     = ev$home_team,
+      away_team     = ev$away_team,
+      commence_time = ev$commence_time
+    )
+  }))
+
+  expect_equal(nrow(events), 2)
+  expect_true("evt_001abc" %in% events$event_id)
+  expect_true("evt_002def" %in% events$event_id)
+  expect_equal(events$home_team[1], "Boston Celtics")
+  expect_equal(events$away_team[2], "Miami Heat")
+})
+
+## =============================================================================
+## theodds_event_props parsing tests (mock fixtures)
+## =============================================================================
+
+test_that("theodds_event_props returns NULL when API key is empty", {
+  result <- theodds_event_props(event_id = "test_123", api_key = "")
+  expect_null(result)
+})
+
+test_that("mock event props JSON parses correctly", {
+  fixture_path <- file.path(
+    normalizePath(file.path(dirname(getwd()), ".."), winslash = "/"),
+    "tests", "fixtures", "odds_api_event_props.json"
+  )
+  if (!file.exists(fixture_path)) skip("Event props fixture not found")
+
+  event_data <- jsonlite::fromJSON(fixture_path, simplifyVector = FALSE)
+
+  ## Parse just like theodds_event_props does
+  all_props <- list()
+  for (book in event_data$bookmakers) {
+    book_name   <- book$key
+    last_update <- book$last_update
+    for (mkt in book$markets) {
+      market_key    <- mkt$key
+      internal_stat <- .nba_market_map[[market_key]]
+      player_outcomes <- list()
+      for (outcome in mkt$outcomes) {
+        pname <- outcome$description
+        if (is.null(player_outcomes[[pname]])) {
+          player_outcomes[[pname]] <- list(
+            line = NA_real_, over_odds = NA_real_, under_odds = NA_real_
+          )
+        }
+        if (outcome$name == "Over") {
+          player_outcomes[[pname]]$over_odds <- outcome$price
+          player_outcomes[[pname]]$line <- outcome$point
+        } else if (outcome$name == "Under") {
+          player_outcomes[[pname]]$under_odds <- outcome$price
+        }
+      }
+      for (pname in names(player_outcomes)) {
+        po <- player_outcomes[[pname]]
+        all_props[[length(all_props) + 1]] <- tibble::tibble(
+          player_name = pname, stat = internal_stat,
+          line = po$line, over_odds = po$over_odds, under_odds = po$under_odds,
+          sportsbook = book_name, event_id = event_data$id,
+          last_update = last_update
+        )
+      }
+    }
+  }
+
+  props <- dplyr::bind_rows(all_props)
+
+  ## Check structure
+  expect_true(nrow(props) >= 4)
+  expect_true("Jayson Tatum" %in% props$player_name)
+  expect_true("LeBron James" %in% props$player_name)
+  expect_true("points" %in% props$stat)
+  expect_true("rebounds" %in% props$stat)
+  expect_true("assists" %in% props$stat)
+
+  ## Check DraftKings Tatum points line
+  tatum_pts <- props %>%
+    dplyr::filter(player_name == "Jayson Tatum", stat == "points",
+                  sportsbook == "draftkings")
+  expect_equal(nrow(tatum_pts), 1)
+  expect_equal(tatum_pts$line, 27.5)
+  expect_equal(tatum_pts$over_odds, -115)
+  expect_equal(tatum_pts$under_odds, -105)
+
+  ## Check LeBron assists
+  lbj_ast <- props %>%
+    dplyr::filter(player_name == "LeBron James", stat == "assists")
+  expect_equal(nrow(lbj_ast), 1)
+  expect_equal(lbj_ast$line, 7.5)
+})
+
+## =============================================================================
+## .normalize_player_name tests
+## =============================================================================
+
+test_that(".normalize_player_name handles standard names", {
+  expect_equal(.normalize_player_name("LeBron James"), "lebron james")
+  expect_equal(.normalize_player_name("  Jayson  Tatum  "), "jayson tatum")
+})
+
+test_that(".normalize_player_name strips suffixes and punctuation", {
+  expect_equal(.normalize_player_name("Robert Williams III"), "robert williams iii")
+  expect_equal(.normalize_player_name("Jaren Jackson Jr."), "jaren jackson jr")
+  expect_equal(.normalize_player_name("Luka Dončić"), "luka doni")
+})
+
+## =============================================================================
+## .normalize_name (NBAsimulation.R) tests
+## =============================================================================
+
+test_that(".normalize_name handles standard cases", {
+  skip_if_not(exists(".normalize_name", mode = "function"),
+              ".normalize_name not loaded")
+  expect_equal(.normalize_name("LeBron James"), "lebron james")
+  expect_equal(.normalize_name("  Jayson  Tatum  "), "jayson tatum")
+  expect_equal(.normalize_name("Jaren Jackson Jr."), "jaren jackson jr")
+})
+
+## =============================================================================
+## build_market_anchored_rates tests
+## =============================================================================
+
+test_that("build_market_anchored_rates produces valid rates from prop lines", {
+  skip_if_not(exists("build_market_anchored_rates", mode = "function"),
+              "build_market_anchored_rates not loaded")
+
+  props <- tibble::tibble(
+    player_id = rep(NA_character_, 6),
+    player_name = rep(c("Alpha Star", "Beta Guard"), each = 3),
+    team = rep(c("BOS", "LAL"), each = 3),
+    stat = rep(c("points", "rebounds", "assists"), 2),
+    line = c(25.5, 8.5, 5.5, 18.5, 4.5, 6.5),
+    over_odds = rep(-110, 6),
+    under_odds = rep(-110, 6),
+    sportsbook = rep("DraftKings", 6)
+  )
+
+  rates <- build_market_anchored_rates(props)
+
+  ## Check output schema matches calc_player_rates
+  expect_true(is.data.frame(rates))
+  expect_equal(nrow(rates), 2)
+  expected_cols <- c("player_id", "player_name", "team", "n_games",
+                     "projected_minutes", "mu_pts", "mu_reb", "mu_ast",
+                     "theta_pts", "theta_reb", "theta_ast",
+                     "is_starter", "injury_status", "availability")
+  expect_true(all(expected_cols %in% names(rates)))
+
+  ## Check values derived from lines
+  alpha <- rates %>% dplyr::filter(player_name == "Alpha Star")
+  expect_equal(alpha$mu_pts, 25.5)
+  expect_equal(alpha$mu_reb, 8.5)
+  expect_equal(alpha$mu_ast, 5.5)
+  expect_equal(alpha$n_games, 0L)
+  expect_equal(alpha$availability, 1.0)
+
+  ## Theta should use config multipliers
+  expect_equal(alpha$theta_pts, 25.5 * MARKET_ANCHOR_THETA_MULT_PTS)
+  expect_equal(alpha$theta_reb, 8.5 * MARKET_ANCHOR_THETA_MULT_REB)
+})
+
+test_that("build_market_anchored_rates handles partial stat coverage", {
+  skip_if_not(exists("build_market_anchored_rates", mode = "function"),
+              "build_market_anchored_rates not loaded")
+
+  ## Player with only points line
+  props <- tibble::tibble(
+    player_id = NA_character_,
+    player_name = "Points Only",
+    team = "BOS",
+    stat = "points",
+    line = 20.5,
+    over_odds = -110,
+    under_odds = -110,
+    sportsbook = "DraftKings"
+  )
+
+  rates <- build_market_anchored_rates(props)
+  expect_equal(nrow(rates), 1)
+  expect_equal(rates$mu_pts, 20.5)
+  ## Missing stats should use defaults
+  expect_equal(rates$mu_reb, 5)
+  expect_equal(rates$mu_ast, 4)
+})
+
+## =============================================================================
+## safe_load_schedule Odds API fallback tests
+## =============================================================================
+
+test_that("safe_load_schedule uses Odds API events when available", {
+  skip_if_not(exists("get_odds_api_events", mode = "function"),
+              "get_odds_api_events not loaded")
+  skip_if_not(exists(".store_odds_api_events", mode = "function"),
+              ".store_odds_api_events not loaded")
+
+  ## Store mock events
+  mock_events <- tibble::tibble(
+    event_id = c("mock_ev1", "mock_ev2"),
+    home_team = c("BOS", "GSW"),
+    away_team = c("LAL", "MIA"),
+    commence_time = c("2099-12-25T00:10:00Z", "2099-12-25T02:00:00Z")
+  )
+  .store_odds_api_events(mock_events)
+
+  sched <- safe_load_schedule(as.Date("2099-12-25"))
+  expect_true(nrow(sched) == 2)
+  expect_true("mock_ev1" %in% sched$game_id)
+  expect_true(all(c("home_team", "away_team") %in% names(sched)))
+
+  ## Cleanup
+  .store_odds_api_events(NULL)
+})
+
+test_that("safe_load_schedule returns empty for no-game date", {
+  ## Clear stored events
+  if (exists(".store_odds_api_events", mode = "function")) {
+    .store_odds_api_events(NULL)
+  }
+
+  sched <- safe_load_schedule(as.Date("2099-06-15"))
+  expect_true(is.data.frame(sched))
+  expect_true(nrow(sched) == 0)
+  expect_true(all(c("game_id", "home_team", "away_team") %in% names(sched)))
+})
+
+## =============================================================================
+## Name-based prop→player matching tests
+## =============================================================================
+
+test_that("prop→player join matches by name, not player_id", {
+  skip_if_not(exists(".normalize_name", mode = "function"),
+              ".normalize_name not loaded")
+
+  ## Simulate what score_games_today does
+  player_rates <- tibble::tibble(
+    player_id = c("101", "102"),
+    player_name = c("Jayson Tatum", "LeBron James"),
+    team = c("BOS", "LAL")
+  )
+
+  prop_lines <- tibble::tibble(
+    player_id = c(NA_character_, NA_character_),
+    player_name = c("Jayson Tatum", "LeBron James"),
+    team = c(NA_character_, NA_character_),
+    stat = c("points", "points"),
+    line = c(27.5, 25.5),
+    over_odds = c(-110, -110),
+    under_odds = c(-110, -110),
+    sportsbook = c("DraftKings", "DraftKings")
+  )
+
+  ## Name-based matching (mimics score_games_today logic)
+  game_players_norm <- player_rates %>%
+    dplyr::mutate(.norm_name = .normalize_name(player_name))
+
+  game_props <- prop_lines %>%
+    dplyr::mutate(.norm_name = .normalize_name(player_name)) %>%
+    dplyr::filter(.norm_name %in% game_players_norm$.norm_name)
+
+  name_map <- game_players_norm %>%
+    dplyr::select(player_id, .norm_name) %>%
+    dplyr::distinct(.norm_name, .keep_all = TRUE)
+
+  game_props <- game_props %>%
+    dplyr::select(-player_id) %>%
+    dplyr::left_join(name_map, by = ".norm_name") %>%
+    dplyr::select(-.norm_name) %>%
+    dplyr::filter(!is.na(player_id))
+
+  expect_equal(nrow(game_props), 2)
+  expect_true(all(c("101", "102") %in% game_props$player_id))
+  expect_equal(game_props$line, c(27.5, 25.5))
+})
+
+## =============================================================================
+## calc_player_rates empty logs test
+## =============================================================================
+
+test_that("calc_player_rates returns empty frame for empty logs", {
+  skip_if_not(exists("calc_player_rates", mode = "function"),
+              "calc_player_rates not loaded")
+
+  empty_logs <- tibble::tibble(
+    game_id = character(), game_date = as.Date(character()),
+    season = integer(), player_id = character(),
+    player_name = character(), team = character(),
+    opponent = character(), is_home = logical(),
+    starter = logical(), minutes = numeric(),
+    points = numeric(), rebounds = numeric(),
+    assists = numeric(), steals = numeric(),
+    blocks = numeric(), turnovers = numeric(),
+    fg_made = numeric(), fg_attempted = numeric(),
+    ft_made = numeric(), fg3_made = numeric()
+  )
+
+  result <- calc_player_rates(empty_logs)
+  expect_true(is.data.frame(result))
+  expect_equal(nrow(result), 0)
+  expect_true(all(c("player_id", "mu_pts", "mu_reb", "mu_ast") %in% names(result)))
+})
+
+## =============================================================================
+## get_odds_api_events / .store_odds_api_events tests
+## =============================================================================
+
+test_that("events store/retrieve round-trips", {
+  skip_if_not(exists("get_odds_api_events", mode = "function"),
+              "get_odds_api_events not loaded")
+
+  ## Initially may be NULL
+  .store_odds_api_events(NULL)
+  expect_null(get_odds_api_events())
+
+  ## Store and retrieve
+  mock <- tibble::tibble(event_id = "test_1", home_team = "BOS",
+                         away_team = "LAL", commence_time = "2026-01-01T00:00:00Z")
+  .store_odds_api_events(mock)
+  retrieved <- get_odds_api_events()
+  expect_equal(nrow(retrieved), 1)
+  expect_equal(retrieved$event_id, "test_1")
+
+  ## Cleanup
+  .store_odds_api_events(NULL)
+})

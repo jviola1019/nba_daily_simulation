@@ -1,0 +1,409 @@
+## =============================================================================
+## NBA Monte Carlo Simulation - Configuration File
+## =============================================================================
+##
+## Centralises all tunable parameters for simulation, model estimation,
+## calibration, market analytics and betting governance.  Defaults reflect
+## conservative assumptions.  See README for guidance.
+## =============================================================================
+
+suppressPackageStartupMessages({
+  if (!requireNamespace("lubridate", quietly = TRUE)) {
+    stop("Package 'lubridate' is required. Install with: install.packages('lubridate')")
+  }
+  library(lubridate)
+})
+
+## =============================================================================
+## LOAD .env FILE (API keys, secrets — gitignored)
+## =============================================================================
+
+local({
+  env_file <- file.path(getwd(), ".env")
+  if (file.exists(env_file)) {
+    envs <- readLines(env_file, warn = FALSE)
+    for (line in envs) {
+      line <- trimws(line)
+      if (nzchar(line) && !grepl("^#", line) && grepl("=", line)) {
+        parts <- strsplit(line, "=", fixed = TRUE)[[1]]
+        key <- trimws(parts[1])
+        val <- trimws(paste(parts[-1], collapse = "="))
+        ## Only set if not already in environment (env var takes precedence)
+        if (Sys.getenv(key) == "") {
+          do.call(Sys.setenv, setNames(list(val), key))
+        }
+      }
+    }
+  }
+})
+
+## Minimum R version check
+if (getRversion() < "4.0.0") {
+  warning("This model is tested on R 4.0+. You are running R ", getRversion(),
+          ". Some features may not work correctly.", call. = FALSE)
+}
+
+## =============================================================================
+## REPRODUCIBILITY
+## =============================================================================
+
+SEED <- 42L
+set.seed(SEED)
+
+## R 4.5+ compatibility
+if (getRversion() >= "4.5.0") {
+  suppressWarnings(RNGversion("4.5.0"))
+  set.seed(SEED)
+}
+
+## =============================================================================
+## SIMULATION PARAMETERS
+## =============================================================================
+
+## Number of Monte Carlo draws per player/game.
+SIMULATION_COUNT <- 10000L
+
+## Half-life (in games) for exponential decay when weighting recent performances.
+FORM_HALFLIFE_GAMES <- 10
+
+## Prior dispersion for negative binomial.  NA = estimate from data.
+DISPERSION_PRIOR <- NA
+
+## Minimum games required for per-player rate estimation.
+## Players with fewer games are shrunk toward league averages.
+MIN_GAMES_FOR_PLAYER <- 15L
+
+## Minimum projected minutes for inclusion in simulation.
+## Players below this threshold are excluded to avoid degenerate distributions.
+MIN_PROJECTED_MINUTES <- 8
+
+## =============================================================================
+## PROP TYPES
+## =============================================================================
+
+## Stat types to simulate: individual + combo
+PROP_TYPES <- c("points", "rebounds", "assists", "pra")
+
+## =============================================================================
+## CALIBRATION SETTINGS
+## =============================================================================
+
+## Calibration method: "iso", "spline", "platt", "beta", "ensemble"
+CALIBRATION_METHOD <- "iso"
+
+## Pre-trained ensemble calibration model path
+ENSEMBLE_CALIBRATION_FILE <- "calibration/calibration_models/ensemble_calibration_nba.rds"
+
+## =============================================================================
+## MARKET INTEGRATION / SHRINKAGE
+## =============================================================================
+
+## Shrinkage: final_prob = (1-SHRINKAGE)*model + SHRINKAGE*market
+SHRINKAGE <- 0.60
+
+## Market-anchored shrinkage: used when model has NO independent signal
+## (i.e., no historical logs; rates derived entirely from prop lines).
+## Higher value → defer more to market (correct when model ≈ market).
+SHRINKAGE_MARKET_ANCHORED <- 0.85
+
+## Dynamic shrinkage adjustments
+USE_DYNAMIC_SHRINKAGE <- TRUE
+SHRINKAGE_BASE <- 0.55
+SHRINKAGE_EARLY_SEASON_ADJ <- 0.10   # first 20 games: trust market more
+SHRINKAGE_LATE_SEASON_ADJ  <- -0.05  # after game 60: trust model more
+
+## =============================================================================
+## KELLY CRITERION & STAKING
+## =============================================================================
+
+## Fraction of Kelly criterion (1/8 Kelly = conservative)
+KELLY_FRACTION <- 0.125
+
+## Maximum believable edge (cap)
+MAX_EDGE <- 0.10
+
+## Maximum stake as fraction of bankroll per prop
+MAX_STAKE <- 0.02
+
+## Standard sportsbook vig
+VIG <- 0.10
+
+## Unit-based staking
+UNIT_SIZE       <- 1.0     # 1 unit = 1% of bankroll
+UNIT_VALUE_USD  <- 10      # Dollar value per unit (user-configurable)
+
+## Edge classification tiers
+EDGE_TIER_REALISTIC  <- 0.05   # <= 5%  = realistic
+EDGE_TIER_OPTIMISTIC <- 0.10   # <= 10% = optimistic
+EDGE_TIER_SUSPICIOUS <- 0.15   # <= 15% = suspicious; above = implausible
+
+## =============================================================================
+## MARKET DATA SOURCES
+## =============================================================================
+
+## Priority list of sportsbooks for prop line scraping
+MARKET_PRIORITY <- c("DraftKings", "FanDuel", "Caesars")
+
+## Minimum implied probability threshold for inclusion
+MIN_MARKET_PROBABILITY <- 0.01
+
+## Scraping rate-limit delay (seconds between requests)
+PROP_ODDS_SCRAPE_DELAY_SEC <- 0.5
+
+## Allow model-derived fallback lines when market lines are missing
+PROP_ALLOW_MODEL_LINES <- TRUE
+
+## Allow model-derived fallback odds (conservative: FALSE)
+PROP_ALLOW_MODEL_ODDS <- FALSE
+
+## Require market odds for props in output (drop missing-odds rows)
+PROP_REQUIRE_MARKET_ODDS <- TRUE
+
+## =============================================================================
+## ODDS API PROVIDER
+## =============================================================================
+
+## API key (loaded from .env or environment variable)
+ODDS_API_KEY <- Sys.getenv("ODDS_API_KEY", unset = "")
+
+## Provider selector (future-proof: "theodds", "pinnacle", "custom")
+ODDS_PROVIDER <- "theodds"
+
+## Per-event cache TTL in minutes (avoid re-fetching within this window)
+ODDS_CACHE_TTL_MINUTES <- 5
+
+## NBA player prop market keys for The Odds API
+ODDS_API_MARKETS <- c("player_points", "player_rebounds", "player_assists")
+
+## Preferred bookmakers (order matters — first match preferred)
+ODDS_API_BOOKMAKERS <- c("draftkings", "fanduel", "betmgm", "caesars")
+
+## Sport key for The Odds API
+ODDS_API_SPORT <- "basketball_nba"
+
+## =============================================================================
+## MARKET-ANCHORED FALLBACK DEFAULTS
+## =============================================================================
+## Used when historical player logs are unavailable (no hoopR / no cache).
+## Market lines become prior means; dispersion uses these multipliers.
+
+MARKET_ANCHOR_DEFAULT_MINUTES <- 33
+## Theta multipliers: theta = mu * mult.  NegBin variance = mu + mu²/theta.
+## Derived from empirical NBA game-to-game variance (2018-2025 seasons):
+##   Points:  var ≈ 2.8×mu → mult ≈ 0.56  (high overdispersion: shot variance)
+##   Rebounds: var ≈ 1.33×mu → mult ≈ 3.0  (near-Poisson: opportunity-driven)
+##   Assists:  var ≈ 1.40×mu → mult ≈ 2.5  (moderate overdispersion)
+MARKET_ANCHOR_THETA_MULT_PTS  <- 0.56
+MARKET_ANCHOR_THETA_MULT_REB  <- 3.0
+MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
+
+## =============================================================================
+## TEAM MARKET MODEL
+## =============================================================================
+
+## Standard deviation for Normal team total simulation
+TEAM_TOTAL_SD <- 12.0
+
+## Flag threshold: if aggregate player sims differ from market total by this
+## many points, the game is flagged for review
+TEAM_TOTAL_DISCREPANCY_THRESHOLD <- 8.0
+
+## =============================================================================
+## CORRELATION PARAMETERS
+## =============================================================================
+
+## Within-player correlation shrinkage toward league average
+## (for players with <MIN_GAMES_FOR_PLAYER games)
+CORR_SHRINKAGE_WEIGHT <- 0.50
+
+## Cross-player same-team correlation factor (pace sharing)
+CROSS_PLAYER_SAME_TEAM_CORR <- 0.15
+
+## Cross-player opponent correlation factor (shared pace)
+CROSS_PLAYER_OPP_CORR <- 0.10
+
+## =============================================================================
+## MINUTES MODEL
+## =============================================================================
+
+## Minutes uncertainty (std dev) by injury status
+MINUTES_SD_HEALTHY      <- 3.0
+MINUTES_SD_PROBABLE     <- 4.0
+MINUTES_SD_QUESTIONABLE <- 6.0
+MINUTES_SD_DOUBTFUL     <- 8.0
+
+## =============================================================================
+## SITUATIONAL ADJUSTMENTS
+## =============================================================================
+
+## Back-to-back penalty (multiplier on per-minute rates, <1 = penalty)
+B2B_RATE_MULTIPLIER <- 0.97
+
+## Home court advantage (multiplier on per-minute rates)
+HOME_COURT_MULTIPLIER <- 1.01
+
+## Denver altitude flag (multiplier for visiting team)
+ALTITUDE_VISITOR_PENALTY <- 0.98
+
+## =============================================================================
+## PLAYER PROPS TOGGLE
+## =============================================================================
+
+## Set FALSE to skip prop analysis (game simulation only)
+RUN_PLAYER_PROPS <- TRUE
+
+## =============================================================================
+## VALIDATION SCHEMA (Train/Validation/Test Splits)
+## =============================================================================
+
+## Auto-calculate based on current date (NBA seasons span Oct-Jun)
+.current_nba_season <- local({
+  m <- as.integer(format(Sys.Date(), "%m"))
+  y <- as.integer(format(Sys.Date(), "%Y"))
+  if (m >= 10) y + 1L else y
+})
+
+VALIDATION_SCHEMA <- list(
+  train = list(start_season = .current_nba_season - 5L, end_season = .current_nba_season - 3L),
+  valid = list(start_season = .current_nba_season - 3L, end_season = .current_nba_season - 2L),
+  test  = list(start_season = .current_nba_season - 2L, end_season = .current_nba_season - 1L),
+  live  = list(start_season = .current_nba_season - 1L, end_season = .current_nba_season)
+)
+
+## Number of Monte Carlo trials for backtesting (lower for speed)
+BACKTEST_TRIALS <- 5000L
+
+## =============================================================================
+## INJURY DATA
+## =============================================================================
+
+## Injury data loading mode: "sleeper", "hoopr", "manual", "off"
+INJURY_MODE <- "sleeper"
+
+## Sleeper API endpoints
+SLEEPER_PLAYERS_URL <- "https://api.sleeper.app/v1/players/nba"
+SLEEPER_CACHE_EXPIRY_HOURS <- 4
+
+## Injury status to availability score mapping
+INJURY_AVAILABILITY_MAP <- list(
+  Active       = 1.00,
+  Healthy      = 1.00,
+  Probable     = 0.90,
+  Questionable = 0.65,
+  Doubtful     = 0.20,
+  Out          = 0.00,
+  IR           = 0.00,
+  Suspended    = 0.00
+)
+
+## =============================================================================
+## OUTPUT AND REPORTING
+## =============================================================================
+
+OUTPUT_DIR <- "output"
+SAVE_DETAILED_RESULTS <- TRUE
+GENERATE_HTML_REPORTS <- TRUE
+VERBOSE <- TRUE
+
+## =============================================================================
+## MONITORING
+## =============================================================================
+
+ENABLE_MONITORING <- FALSE
+
+## Brier score alert threshold (NBA prop baseline ~0.25)
+MONITORING_BRIER_THRESHOLD <- 0.28
+
+## ROI alert threshold (rolling 30-day)
+MONITORING_ROI_THRESHOLD <- -0.10
+
+## Data freshness alert thresholds (hours)
+FRESHNESS_LOGS_HOURS   <- 24
+FRESHNESS_INJURY_HOURS <- 6
+FRESHNESS_PROPS_HOURS  <- 3
+
+## =============================================================================
+## TIMEZONE
+## =============================================================================
+
+TIMEZONE <- "America/New_York"
+
+## =============================================================================
+## CONFIGURATION VALIDATION
+## =============================================================================
+
+.validate_config <- function() {
+  errors <- character(0)
+  warnings <- character(0)
+
+  if (!is.numeric(SIMULATION_COUNT) || SIMULATION_COUNT < 1000) {
+    errors <- c(errors, sprintf("SIMULATION_COUNT=%s is too low. Minimum 1000.", SIMULATION_COUNT))
+  }
+  if (SIMULATION_COUNT > 500000) {
+    warnings <- c(warnings, sprintf("SIMULATION_COUNT=%s is very high. May be slow.",
+                                    format(SIMULATION_COUNT, big.mark = ",")))
+  }
+  if (!is.numeric(SHRINKAGE) || SHRINKAGE < 0 || SHRINKAGE > 1) {
+    errors <- c(errors, sprintf("SHRINKAGE=%s is invalid. Must be 0-1.", SHRINKAGE))
+  }
+  if (!is.numeric(SHRINKAGE_MARKET_ANCHORED) || SHRINKAGE_MARKET_ANCHORED < 0 || SHRINKAGE_MARKET_ANCHORED > 1) {
+    errors <- c(errors, sprintf("SHRINKAGE_MARKET_ANCHORED=%s is invalid. Must be 0-1.", SHRINKAGE_MARKET_ANCHORED))
+  }
+  if (!is.numeric(KELLY_FRACTION) || KELLY_FRACTION <= 0 || KELLY_FRACTION > 0.5) {
+    errors <- c(errors, sprintf("KELLY_FRACTION=%s is invalid. Must be (0, 0.5].", KELLY_FRACTION))
+  }
+  if (!is.numeric(SEED) || SEED < 1) {
+    errors <- c(errors, sprintf("SEED=%s is invalid. Must be positive integer.", SEED))
+  }
+  if (!is.numeric(FORM_HALFLIFE_GAMES) || FORM_HALFLIFE_GAMES < 1) {
+    errors <- c(errors, sprintf("FORM_HALFLIFE_GAMES=%s is invalid. Must be >= 1.", FORM_HALFLIFE_GAMES))
+  }
+  if (!is.numeric(MIN_PROJECTED_MINUTES) || MIN_PROJECTED_MINUTES < 0) {
+    errors <- c(errors, sprintf("MIN_PROJECTED_MINUTES=%s is invalid. Must be >= 0.", MIN_PROJECTED_MINUTES))
+  }
+  if (!CALIBRATION_METHOD %in% c("iso", "spline", "platt", "beta", "ensemble")) {
+    errors <- c(errors, sprintf("CALIBRATION_METHOD='%s' is invalid.", CALIBRATION_METHOD))
+  }
+  if (!INJURY_MODE %in% c("sleeper", "hoopr", "manual", "off")) {
+    errors <- c(errors, sprintf("INJURY_MODE='%s' is invalid. Must be sleeper/hoopr/manual/off.", INJURY_MODE))
+  }
+  if (CALIBRATION_METHOD == "ensemble" && !file.exists(ENSEMBLE_CALIBRATION_FILE)) {
+    warnings <- c(warnings, sprintf("ENSEMBLE_CALIBRATION_FILE '%s' not found. Calibration will be identity.",
+                                    ENSEMBLE_CALIBRATION_FILE))
+  }
+  if (!nzchar(ODDS_API_KEY)) {
+    warnings <- c(warnings,
+      "ODDS_API_KEY not set. Set via .env file or ODDS_API_KEY env var.",
+      "Sign up free at https://the-odds-api.com (500 requests/month)")
+  }
+
+  if (length(warnings) > 0) {
+    for (w in warnings) warning(w, call. = FALSE)
+  }
+  if (length(errors) > 0) {
+    for (e in errors) message("CONFIG ERROR: ", e)
+    stop("Configuration validation failed. Fix errors above.", call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+.validate_config()
+
+## =============================================================================
+## CONFIG SUMMARY (interactive only)
+## =============================================================================
+
+if (interactive() || getOption("nba_sim.show_config", default = FALSE)) {
+  cat("\n")
+  cat("=== NBA PLAYER PROP SIMULATION - CONFIG ===\n")
+  cat(sprintf("  Seed:            %d\n", SEED))
+  cat(sprintf("  Simulations:     %s\n", format(SIMULATION_COUNT, big.mark = ",")))
+  cat(sprintf("  Prop types:      %s\n", paste(PROP_TYPES, collapse = ", ")))
+  cat(sprintf("  Calibration:     %s\n", CALIBRATION_METHOD))
+  cat(sprintf("  Shrinkage:       %.0f%% market weight\n", SHRINKAGE * 100))
+  cat(sprintf("  Kelly fraction:  1/%d\n", round(1 / KELLY_FRACTION)))
+  cat(sprintf("  Max stake:       %.1f%%\n", MAX_STAKE * 100))
+  cat(sprintf("  Injury mode:     %s\n", INJURY_MODE))
+  cat(sprintf("  Min minutes:     %d\n", MIN_PROJECTED_MINUTES))
+  cat("============================================\n\n")
+}

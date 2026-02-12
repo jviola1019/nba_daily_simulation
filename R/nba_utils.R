@@ -1,0 +1,201 @@
+## -----------------------------------------------------------------------------
+## NBA Utility Functions
+##
+## Canonical implementations of shared utility functions for the NBA Monte
+## Carlo simulation project.  All helper functions should be defined here
+## and sourced by other modules rather than being duplicated.  Many of
+## these functions are adapted from the NFL project’s `R/utils.R` file,
+## with modifications and documentation tailored to basketball.
+
+### NBA Team Name/Abbreviation Mapping
+
+## Canonical full-name → abbreviation map for all 30 NBA teams.
+## Used to reconcile The Odds API (full names) with hoopR (abbreviations).
+.nba_team_abbrev <- c(
+  "Atlanta Hawks"           = "ATL",
+  "Boston Celtics"          = "BOS",
+  "Brooklyn Nets"           = "BKN",
+  "Charlotte Hornets"       = "CHA",
+  "Chicago Bulls"           = "CHI",
+  "Cleveland Cavaliers"     = "CLE",
+  "Dallas Mavericks"        = "DAL",
+  "Denver Nuggets"          = "DEN",
+  "Detroit Pistons"         = "DET",
+  "Golden State Warriors"   = "GSW",
+  "Houston Rockets"         = "HOU",
+  "Indiana Pacers"          = "IND",
+  "Los Angeles Clippers"    = "LAC",
+  "Los Angeles Lakers"      = "LAL",
+  "Memphis Grizzlies"       = "MEM",
+  "Miami Heat"              = "MIA",
+  "Milwaukee Bucks"         = "MIL",
+  "Minnesota Timberwolves"  = "MIN",
+  "New Orleans Pelicans"    = "NOP",
+  "New York Knicks"         = "NYK",
+  "Oklahoma City Thunder"   = "OKC",
+  "Orlando Magic"           = "ORL",
+  "Philadelphia 76ers"      = "PHI",
+  "Phoenix Suns"            = "PHX",
+  "Portland Trail Blazers"  = "POR",
+  "Sacramento Kings"        = "SAC",
+  "San Antonio Spurs"       = "SAS",
+  "Toronto Raptors"         = "TOR",
+  "Utah Jazz"               = "UTA",
+  "Washington Wizards"      = "WAS"
+)
+
+## Convert full team name to standard 3-letter abbreviation.
+## Returns the input unchanged if already an abbreviation or not found.
+nba_team_to_abbrev <- function(team) {
+  vapply(team, function(t) {
+    if (is.na(t)) return(NA_character_)
+    ## Already an abbreviation?
+    if (nchar(t) <= 3 && toupper(t) %in% .nba_team_abbrev) return(toupper(t))
+    ## Look up full name
+    abbr <- .nba_team_abbrev[t]
+    if (!is.na(abbr)) return(unname(abbr))
+    ## Try case-insensitive
+    idx <- match(tolower(t), tolower(names(.nba_team_abbrev)))
+    if (!is.na(idx)) return(unname(.nba_team_abbrev[idx]))
+    ## Return as-is
+    t
+  }, character(1), USE.NAMES = FALSE)
+}
+
+### Probability handling
+
+## Small epsilon used to clamp probabilities away from 0 and 1 to avoid
+## numerical issues (e.g. log(0)).
+PROB_EPSILON <- 1e-9
+
+## Clamp probability values to the closed interval [eps, 1 - eps].
+##
+## @param p  Numeric vector of probability values.
+## @param eps Optional epsilon for numerical stability.
+## @return Numeric vector with values truncated into [eps, 1 - eps].
+clamp_probability <- function(p, eps = PROB_EPSILON) {
+  p <- suppressWarnings(as.numeric(p))
+  pmin(pmax(p, eps), 1 - eps)
+}
+
+### Odds conversion functions
+
+## Convert American odds to implied probability (de‑vigged).  Positive odds
+## represent underdogs (return >1) and negative odds represent favourites.
+## @param odds Numeric vector of American odds (e.g. -110, +150).
+## @return Implied probability without vig.
+american_to_probability <- function(odds) {
+  odds <- suppressWarnings(as.numeric(odds))
+  dplyr::case_when(
+    is.na(odds) ~ NA_real_,
+    !is.finite(odds) ~ NA_real_,
+    odds == 0 ~ NA_real_,
+    odds < 0 ~ (-odds) / ((-odds) + 100),
+    TRUE ~ 100 / (odds + 100)
+  )
+}
+
+## Convert American odds to decimal odds (1 + return on wager).
+## @param odds Numeric vector of American odds.
+## @return Numeric vector of decimal odds.
+american_to_decimal <- function(odds) {
+  odds <- suppressWarnings(as.numeric(odds))
+  dec <- rep(NA_real_, length(odds))
+  valid <- is.finite(odds) & odds != 0
+  neg_mask <- valid & odds < 0
+  pos_mask <- valid & odds > 0
+  dec[neg_mask] <- 1 + 100 / abs(odds[neg_mask])
+  dec[pos_mask] <- 1 + odds[pos_mask] / 100
+  dec
+}
+
+## Convert decimal odds back to American odds.  Values below 1 yield NA.
+## @param dec Numeric vector of decimal odds.
+## @return Numeric vector of American odds.
+decimal_to_american <- function(dec) {
+  dec <- suppressWarnings(as.numeric(dec))
+  dplyr::case_when(
+    is.na(dec) | dec <= 1 ~ NA_real_,
+    dec >= 2 ~ round((dec - 1) * 100),
+    TRUE ~ round(-100 / (dec - 1))
+  )
+}
+
+## Convert probability to American odds (vigged).  For a fair coin (p=0.5)
+## this returns +100.  Probabilities of 0 or 1 are clamped to avoid
+## infinite odds.
+## @param prob Numeric vector of probabilities.
+## @return Numeric vector of American odds.
+probability_to_american <- function(prob) {
+  prob <- clamp_probability(prob)
+  dplyr::case_when(
+    is.na(prob) ~ NA_real_,
+    prob == 0.5 ~ 100,
+    prob > 0.5 ~ -round(100 * prob / (1 - prob)),
+    TRUE ~ round(100 * (1 - prob) / prob)
+  )
+}
+
+## Apply vig (juice) to a true probability in order to approximate realistic
+## market odds.  A vig percentage of 0.10 (10 %) implies that the total
+## implied probability sums to 110 %.  The vig is split between both sides.
+##
+## @param prob Numeric vector of true probabilities.
+## @param vig_pct Decimal vig percentage (0.10 for 10 %).
+## @return Numeric vector of American odds with vig applied.
+apply_model_vig <- function(prob, vig_pct = 0.10) {
+  prob <- clamp_probability(prob)
+  # Vig inflates both sides proportionally
+  vig_factor <- 1 + vig_pct
+  vigged_prob <- pmin(prob * vig_factor, 0.99)
+  probability_to_american(vigged_prob)
+}
+
+## Remove vig from a pair of American odds to recover true probabilities.
+## Rescales the implied probabilities to sum to 1.
+## @param over_odds  American odds for the over/side A.
+## @param under_odds American odds for the under/side B.
+## @return Named list with de-vigged probabilities (over, under).
+devig_american_odds <- function(over_odds, under_odds) {
+  over_implied  <- american_to_probability(over_odds)
+  under_implied <- american_to_probability(under_odds)
+  total_implied <- over_implied + under_implied
+  if (is.na(total_implied) || total_implied <= 0) {
+    return(list(over = NA_real_, under = NA_real_))
+  }
+  list(over = over_implied / total_implied, under = under_implied / total_implied)
+}
+
+### Join key metadata
+
+## Canonical names and their common aliases for joining NBA data frames.  Use
+## these lists to standardise joins across modules.
+JOIN_KEY_ALIASES <- list(
+  game_id   = c("game_id", "gameid", "gameId", "gid"),
+  season    = c("season", "season_std", "Season", "season_year", "year"),
+  date      = c("date", "game_date", "GameDate"),
+  team      = c("team", "team_id", "Team", "franchise"),
+  opponent  = c("opponent", "opponent_id", "opp", "opp_team"),
+  player_id = c("player_id", "playerId", "PlayerId", "pid", "athlete_id")
+)
+
+## Derive the canonical join keys used for prediction tables.
+PREDICTION_JOIN_KEYS <- names(JOIN_KEY_ALIASES)
+
+### Miscellaneous helpers
+
+## Safely coerce a vector to numeric, returning NA for non‑coercible
+## elements.  This wrapper prevents warnings from cluttering logs.
+coerce_numeric_safely <- function(x) {
+  if (is.numeric(x)) return(x)
+  suppressWarnings(as.numeric(x))
+}
+
+## Return the first non‑missing element in a vector, preserving the type of
+## the vector where possible.  Used when collapsing duplicate rows.
+## @param x Vector with potential NAs.
+## @return The first non‑NA element or NA if all are missing.
+first_non_missing_typed <- function(x) {
+  idx <- which(!is.na(x) & !is.nan(x))
+  if (length(idx)) x[[idx[[1L]]]] else x[[1L]]
+}
