@@ -57,6 +57,23 @@ tryCatch(source(file.path(project_root, "NBAmetrics.R")), error = function(e) {
   message("Could not source NBAmetrics.R: ", conditionMessage(e))
 })
 
+## Source registry and calibration helpers
+tryCatch(source(file.path(project_root, "R", "id_registry.R")), error = function(e) {
+  message("Could not source id_registry.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "metrics_eval.R")), error = function(e) {
+  message("Could not source metrics_eval.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "cv_walkforward.R")), error = function(e) {
+  message("Could not source cv_walkforward.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "calibration_fit.R")), error = function(e) {
+  message("Could not source calibration_fit.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "calibration_apply.R")), error = function(e) {
+  message("Could not source calibration_apply.R: ", conditionMessage(e))
+})
+
 ## Source simulation (without triggering data loads)
 tryCatch(source(file.path(project_root, "NBAsimulation.R")), error = function(e) {
   message("Could not source NBAsimulation.R: ", conditionMessage(e))

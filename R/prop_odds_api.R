@@ -34,6 +34,9 @@ suppressPackageStartupMessages({
 ## Module-level storage for events (used as schedule fallback)
 .odds_api_events_store <- new.env(parent = emptyenv())
 .odds_api_events_store$events <- NULL
+.odds_api_events_store$scores <- NULL
+.odds_api_events_store$player_props_excluded <- tibble()
+.odds_api_events_store$player_props_freshness <- list()
 
 .store_odds_api_events <- function(events) {
   .odds_api_events_store$events <- events
@@ -41,6 +44,217 @@ suppressPackageStartupMessages({
 
 get_odds_api_events <- function() {
   .odds_api_events_store$events
+}
+
+get_odds_api_scores <- function() {
+  .odds_api_events_store$scores
+}
+
+get_odds_api_prop_exclusions <- function() {
+  .odds_api_events_store$player_props_excluded
+}
+
+get_odds_api_prop_freshness <- function() {
+  .odds_api_events_store$player_props_freshness
+}
+
+.parse_utc_time <- function(x) {
+  out <- suppressWarnings(as.POSIXct(x, tz = "UTC", format = "%Y-%m-%dT%H:%M:%SZ"))
+  bad <- is.na(out) & !is.na(x)
+  if (any(bad)) {
+    out[bad] <- suppressWarnings(as.POSIXct(x[bad], tz = "UTC"))
+  }
+  out
+}
+
+.parse_clock_seconds <- function(clock_value) {
+  if (is.null(clock_value) || length(clock_value) == 0 || is.na(clock_value)) return(NA_real_)
+  txt <- trimws(as.character(clock_value))
+  if (!nzchar(txt)) return(NA_real_)
+  if (grepl("^PT", txt)) {
+    m <- regmatches(txt, regexpr("[0-9]+(?=M)", txt, perl = TRUE))
+    s <- regmatches(txt, regexpr("[0-9]+(\\.[0-9]+)?(?=S)", txt, perl = TRUE))
+    mm <- suppressWarnings(as.numeric(ifelse(length(m) == 0, NA_character_, m)))
+    ss <- suppressWarnings(as.numeric(ifelse(length(s) == 0, NA_character_, s)))
+    return(as.numeric(coalesce(mm, 0) * 60 + coalesce(ss, 0)))
+  }
+  if (grepl("^[0-9]{1,2}:[0-9]{2}", txt)) {
+    p <- strsplit(txt, ":", fixed = TRUE)[[1]]
+    mm <- suppressWarnings(as.numeric(p[1]))
+    ss <- suppressWarnings(as.numeric(p[2]))
+    return(as.numeric(mm * 60 + ss))
+  }
+  suppressWarnings(as.numeric(txt))
+}
+
+.seconds_remaining_from_period_clock <- function(period, clock) {
+  p <- suppressWarnings(as.integer(period))
+  if (is.na(p) || p < 1L) p <- 1L
+  sec_clock <- .parse_clock_seconds(clock)
+  if (is.na(sec_clock)) sec_clock <- 12 * 60
+  if (p <= 4L) {
+    rem <- (4L - p) * (12 * 60) + sec_clock
+  } else {
+    rem <- (p - 5L) * (5 * 60) + sec_clock
+  }
+  pmax(rem, 0)
+}
+
+.date_window_utc <- function(date = Sys.Date(),
+                             tz = if (exists("TIMEZONE")) TIMEZONE else "America/New_York") {
+  d <- as.Date(date)
+  tz_use <- as.character(tz %||% "America/New_York")
+  local_start <- as.POSIXct(sprintf("%s 00:00:00", format(d, "%Y-%m-%d")), tz = tz_use)
+  local_end <- local_start + 24 * 60 * 60
+  list(
+    from = format(local_start, tz = "UTC", usetz = FALSE, format = "%Y-%m-%dT%H:%M:%SZ"),
+    to = format(local_end, tz = "UTC", usetz = FALSE, format = "%Y-%m-%dT%H:%M:%SZ")
+  )
+}
+
+.normalize_game_status <- function(status, completed = NA) {
+  s <- tolower(trimws(as.character(status %||% "")))
+  if (isTRUE(completed) || s %in% c("final", "completed", "post", "closed")) return("final")
+  if (s %in% c("in_progress", "in progress", "live", "in", "halftime")) return("in_progress")
+  if (s %in% c("scheduled", "pre", "pregame", "not_started", "not started")) return("scheduled")
+  if (nzchar(s)) return(s)
+  NA_character_
+}
+
+normalize_player_props_schema <- function(props, events = NULL) {
+  if (is.null(props) || nrow(props) == 0) {
+    return(tibble(
+      event_id = character(), game_id = character(),
+      commence_time_utc = character(),
+      home_team = character(), away_team = character(),
+      player_id = character(), player_name = character(), team = character(),
+      stat_type = character(), line = numeric(),
+      odds_over = numeric(), odds_under = numeric(),
+      bookmaker = character(), last_update_utc = character(),
+      source = character()
+    ))
+  }
+
+  .col <- function(df, candidates, default = NA) {
+    hit <- intersect(candidates, names(df))
+    if (length(hit) == 0) return(rep(default, nrow(df)))
+    df[[hit[1]]]
+  }
+
+  out <- tibble(
+    event_id = as.character(.col(props, c("event_id", "game_id"), NA_character_)),
+    game_id = as.character(.col(props, c("game_id", "event_id"), NA_character_)),
+    commence_time_utc = as.character(.col(props, c("commence_time_utc", "commence_time"), NA_character_)),
+    home_team = as.character(.col(props, c("home_team"), NA_character_)),
+    away_team = as.character(.col(props, c("away_team"), NA_character_)),
+    player_id = as.character(.col(props, c("player_id"), NA_character_)),
+    player_name = as.character(.col(props, c("player_name"), NA_character_)),
+    team = as.character(.col(props, c("team"), NA_character_)),
+    stat_type = tolower(as.character(.col(props, c("stat_type", "stat"), NA_character_))),
+    line = suppressWarnings(as.numeric(.col(props, c("line"), NA_real_))),
+    odds_over = suppressWarnings(as.numeric(.col(props, c("odds_over", "over_odds"), NA_real_))),
+    odds_under = suppressWarnings(as.numeric(.col(props, c("odds_under", "under_odds"), NA_real_))),
+    bookmaker = as.character(.col(props, c("bookmaker", "sportsbook"), NA_character_)),
+    last_update_utc = as.character(.col(props, c("last_update_utc", "last_update"), NA_character_)),
+    source = as.character(.col(props, c("source"), "odds_api"))
+  )
+
+  if (!is.null(events) && nrow(events) > 0) {
+    evt <- events %>%
+      transmute(
+        event_id = as.character(event_id),
+        evt_home_team = as.character(home_team),
+        evt_away_team = as.character(away_team),
+        evt_commence = as.character(if ("commence_time_utc" %in% names(events)) {
+          events$commence_time_utc
+        } else if ("commence_time" %in% names(events)) {
+          events$commence_time
+        } else {
+          NA_character_
+        })
+      )
+    out <- out %>%
+      left_join(evt, by = "event_id") %>%
+      mutate(
+        home_team = coalesce(home_team, evt_home_team),
+        away_team = coalesce(away_team, evt_away_team),
+        commence_time_utc = coalesce(commence_time_utc, evt_commence)
+      ) %>%
+      dplyr::select(-evt_home_team, -evt_away_team, -evt_commence)
+  }
+
+  out %>%
+    mutate(
+      source = ifelse(is.na(source) | !nzchar(source), "odds_api", source)
+    ) %>%
+    dplyr::select(
+      event_id, game_id, commence_time_utc, home_team, away_team,
+      player_id, player_name, team, stat_type, line,
+      odds_over, odds_under, bookmaker, last_update_utc, source
+    )
+}
+
+qa_filter_player_props <- function(props,
+                                   stale_ttl_minutes = if (exists("ODDS_STALENESS_TTL_MINUTES")) ODDS_STALENESS_TTL_MINUTES else 120) {
+  if (is.null(props) || nrow(props) == 0) {
+    return(list(
+      clean = tibble(), excluded = tibble(), has_all_books_stale = FALSE,
+      freshness = list(min = NA_real_, median = NA_real_, max = NA_real_, n = 0L)
+    ))
+  }
+
+  work <- props %>%
+    mutate(
+      exclusion_reason = NA_character_,
+      missing_line = is.na(line),
+      missing_over = is.na(odds_over),
+      missing_under = is.na(odds_under)
+    )
+
+  work$exclusion_reason[work$missing_line] <- "missing_line"
+  work$exclusion_reason[!work$missing_line & (work$missing_over | work$missing_under)] <- "missing_odds"
+
+  upd_time <- .parse_utc_time(work$last_update_utc)
+  age_min <- suppressWarnings(as.numeric(difftime(Sys.time(), upd_time, units = "mins")))
+  is_odds_api <- tolower(work$source) == "odds_api"
+  is_stale <- is_odds_api & (is.na(age_min) | age_min > stale_ttl_minutes)
+
+  work <- work %>%
+    mutate(
+      last_update_time = upd_time,
+      last_update_age_min = age_min,
+      is_stale = is_stale
+    )
+
+  clean <- work %>%
+    filter(is.na(exclusion_reason)) %>%
+    dplyr::select(-missing_line, -missing_over, -missing_under)
+  excluded <- work %>%
+    filter(!is.na(exclusion_reason)) %>%
+    dplyr::select(-missing_line, -missing_over, -missing_under)
+
+  odds_rows <- clean %>% filter(tolower(source) == "odds_api")
+  all_books_stale <- nrow(odds_rows) > 0 && all(odds_rows$is_stale)
+
+  fresh_vals <- odds_rows$last_update_age_min
+  fresh_vals <- fresh_vals[!is.na(fresh_vals)]
+  freshness <- if (length(fresh_vals) > 0) {
+    list(
+      min = min(fresh_vals),
+      median = median(fresh_vals),
+      max = max(fresh_vals),
+      n = length(fresh_vals)
+    )
+  } else {
+    list(min = NA_real_, median = NA_real_, max = NA_real_, n = 0L)
+  }
+
+  list(
+    clean = clean,
+    excluded = excluded,
+    has_all_books_stale = all_books_stale,
+    freshness = freshness
+  )
 }
 
 ## =============================================================================
@@ -64,10 +278,10 @@ theodds_list_events <- function(date = Sys.Date(),
     return(NULL)
   }
 
-  ## Build URL with date filter (commenceTimeFrom/To)
-  ## Use Eastern time zone boundaries for the date
-  from_ts <- sprintf("%sT04:00:00Z", format(date, "%Y-%m-%d"))
-  to_ts   <- sprintf("%sT04:00:00Z", format(date + 1, "%Y-%m-%d"))
+  ## Build URL with date filter using configured local timezone window
+  window <- .date_window_utc(date)
+  from_ts <- window$from
+  to_ts <- window$to
 
   url <- sprintf(
     "https://api.the-odds-api.com/v4/sports/%s/events?apiKey=%s&commenceTimeFrom=%s&commenceTimeTo=%s&dateFormat=iso",
@@ -107,9 +321,10 @@ theodds_list_events <- function(date = Sys.Date(),
   events <- bind_rows(lapply(content, function(ev) {
     tibble(
       event_id       = ev$id %||% NA_character_,
+      game_id        = ev$id %||% NA_character_,
       home_team      = ev$home_team %||% NA_character_,
       away_team      = ev$away_team %||% NA_character_,
-      commence_time  = ev$commence_time %||% NA_character_
+      commence_time_utc = ev$commence_time %||% NA_character_
     )
   }))
 
@@ -118,12 +333,290 @@ theodds_list_events <- function(date = Sys.Date(),
   events
 }
 
+## List official game status/scores from The Odds API scores endpoint
+theodds_list_scores <- function(date = Sys.Date(),
+                                api_key = ODDS_API_KEY,
+                                sport = ODDS_API_SPORT,
+                                days_from = 2L) {
+  date <- as.Date(date)
+  if (!nzchar(api_key %||% "")) return(NULL)
+  if (!requireNamespace("httr", quietly = TRUE) ||
+      !requireNamespace("jsonlite", quietly = TRUE)) return(NULL)
+
+  url <- sprintf(
+    "https://api.the-odds-api.com/v4/sports/%s/scores/?apiKey=%s&daysFrom=%d&dateFormat=iso",
+    sport, api_key, as.integer(days_from)
+  )
+
+  resp <- tryCatch(httr::GET(url, httr::timeout(20)), error = function(e) NULL)
+  if (is.null(resp) || httr::status_code(resp) != 200) return(NULL)
+
+  payload <- tryCatch(
+    jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
+    error = function(e) NULL
+  )
+  if (is.null(payload) || length(payload) == 0) return(NULL)
+
+  out <- bind_rows(lapply(payload, function(ev) {
+    status_raw <- ev$status %||% ev$state %||% ev$game_status %||% NA_character_
+    completed <- isTRUE(ev$completed)
+    home_sc <- suppressWarnings(as.numeric(ev$home_score %||% NA_real_))
+    away_sc <- suppressWarnings(as.numeric(ev$away_score %||% NA_real_))
+    if ((is.na(home_sc) || is.na(away_sc)) && !is.null(ev$scores) && length(ev$scores) > 0) {
+      sc <- ev$scores
+      if (is.data.frame(sc)) {
+        nm <- tolower(as.character(sc$name %||% NA_character_))
+        score_vals <- suppressWarnings(as.numeric(sc$score %||% NA_real_))
+        home_name <- tolower(as.character(ev$home_team %||% ""))
+        away_name <- tolower(as.character(ev$away_team %||% ""))
+        if (is.na(home_sc) && any(nm == home_name, na.rm = TRUE)) home_sc <- score_vals[which(nm == home_name)[1]]
+        if (is.na(away_sc) && any(nm == away_name, na.rm = TRUE)) away_sc <- score_vals[which(nm == away_name)[1]]
+      }
+    }
+    tibble(
+      event_id = as.character(ev$id %||% NA_character_),
+      home_team = as.character(ev$home_team %||% NA_character_),
+      away_team = as.character(ev$away_team %||% NA_character_),
+      commence_time_utc = as.character(ev$commence_time %||% NA_character_),
+      home_score = home_sc,
+      away_score = away_sc,
+      period = suppressWarnings(as.integer(ev$period %||% NA_integer_)),
+      clock_display = as.character(ev$clock %||% NA_character_),
+      seconds_remaining = suppressWarnings(as.numeric(ev$seconds_remaining %||% NA_real_)),
+      status_raw = as.character(status_raw),
+      game_status = .normalize_game_status(status_raw, completed = completed),
+      is_final = isTRUE(completed) || .normalize_game_status(status_raw, completed = completed) == "final",
+      is_live = .normalize_game_status(status_raw, completed = completed) == "in_progress",
+      status_source = "odds_api_scores",
+      status_updated_utc = as.character(ev$last_update %||% NA_character_)
+    )
+  }))
+
+  if (nrow(out) == 0) return(NULL)
+  out <- out %>% mutate(
+    home_team_abbrev = if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev(home_team) else home_team,
+    away_team_abbrev = if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev(away_team) else away_team
+  )
+  .odds_api_events_store$scores <- out
+  out
+}
+
+## Official NBA scoreboard status (primary status source for live mode)
+nba_list_scores_official <- function(date = Sys.Date()) {
+  date <- as.Date(date)
+  if (!requireNamespace("httr", quietly = TRUE) ||
+      !requireNamespace("jsonlite", quietly = TRUE)) {
+    return(NULL)
+  }
+
+  date_compact <- format(date, "%Y%m%d")
+  urls <- c(
+    sprintf("https://cdn.nba.com/static/json/liveData/scoreboard/scoreboard_%s.json", date_compact),
+    "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
+  )
+
+  payload <- NULL
+  for (u in urls) {
+    resp <- tryCatch(httr::GET(u, httr::timeout(20)), error = function(e) NULL)
+    if (is.null(resp) || httr::status_code(resp) != 200) next
+    parsed <- tryCatch(
+      jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
+      error = function(e) NULL
+    )
+    if (!is.null(parsed)) {
+      payload <- parsed
+      break
+    }
+  }
+  if (is.null(payload)) return(NULL)
+
+  games <- payload$scoreboard$games %||% payload$games %||% list()
+  if (length(games) == 0) return(NULL)
+
+  rows <- lapply(games, function(g) {
+    home <- g$homeTeam %||% list()
+    away <- g$awayTeam %||% list()
+    status_num <- suppressWarnings(as.integer(g$gameStatus %||% NA_integer_))
+    status_txt <- as.character(g$gameStatusText %||% g$gameStatusTextShort %||% NA_character_)
+    period_num <- suppressWarnings(as.integer(g$period %||% g$gameLeaders$period %||% g$clockPeriod %||% NA_integer_))
+    clock_display <- as.character(g$gameClock %||% g$clock %||% g$clockDisplay %||% NA_character_)
+    home_score <- suppressWarnings(as.numeric(home$score %||% g$homeScore %||% NA_real_))
+    away_score <- suppressWarnings(as.numeric(away$score %||% g$awayScore %||% NA_real_))
+
+    status_norm <- if (!is.na(status_num)) {
+      if (status_num >= 3L) "final" else if (status_num == 2L) "in_progress" else "scheduled"
+    } else {
+      .normalize_game_status(status_txt, completed = grepl("final", tolower(status_txt %||% "")))
+    }
+
+    tibble(
+      event_id = as.character(g$gameId %||% NA_character_),
+      home_team = as.character(paste(home$teamCity %||% "", home$teamName %||% "")),
+      away_team = as.character(paste(away$teamCity %||% "", away$teamName %||% "")),
+      home_team_abbrev = as.character(home$teamTricode %||% NA_character_),
+      away_team_abbrev = as.character(away$teamTricode %||% NA_character_),
+      commence_time_utc = as.character(g$gameEt %||% g$gameTimeUTC %||% NA_character_),
+      home_score = home_score,
+      away_score = away_score,
+      period = period_num,
+      clock_display = clock_display,
+      seconds_remaining = .seconds_remaining_from_period_clock(period_num, clock_display),
+      status_raw = as.character(status_txt),
+      game_status = as.character(status_norm),
+      is_final = identical(status_norm, "final"),
+      is_live = identical(status_norm, "in_progress"),
+      status_source = "nba_official_scoreboard",
+      status_updated_utc = as.character(format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
+    )
+  })
+
+  out <- bind_rows(rows)
+  if (nrow(out) == 0) return(NULL)
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    out <- out %>%
+      mutate(
+        home_team_abbrev = coalesce(home_team_abbrev, nba_team_to_abbrev(home_team)),
+        away_team_abbrev = coalesce(away_team_abbrev, nba_team_to_abbrev(away_team))
+      )
+  }
+  out
+}
+
+.parse_minutes_to_decimal <- function(x) {
+  if (is.null(x) || length(x) == 0 || is.na(x)) return(NA_real_)
+  txt <- trimws(as.character(x))
+  if (!nzchar(txt)) return(NA_real_)
+  if (grepl("^[0-9]+:[0-9]{2}$", txt)) {
+    p <- strsplit(txt, ":", fixed = TRUE)[[1]]
+    mm <- suppressWarnings(as.numeric(p[1]))
+    ss <- suppressWarnings(as.numeric(p[2]))
+    return(mm + ss / 60)
+  }
+  suppressWarnings(as.numeric(txt))
+}
+
+nba_fetch_live_player_boxscore <- function(game_id) {
+  game_id <- as.character(game_id %||% "")
+  if (!nzchar(game_id)) return(tibble())
+  if (!requireNamespace("httr", quietly = TRUE) || !requireNamespace("jsonlite", quietly = TRUE)) {
+    return(tibble())
+  }
+
+  url <- sprintf("https://cdn.nba.com/static/json/liveData/boxscore/boxscore_%s.json", game_id)
+  resp <- tryCatch(httr::GET(url, httr::timeout(20)), error = function(e) NULL)
+  if (is.null(resp) || httr::status_code(resp) != 200) return(tibble())
+  payload <- tryCatch(
+    jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
+    error = function(e) NULL
+  )
+  if (is.null(payload)) return(tibble())
+
+  game <- payload$game %||% payload
+  home <- game$homeTeam %||% list()
+  away <- game$awayTeam %||% list()
+
+  parse_side <- function(side_obj, team_abbrev) {
+    players <- side_obj$players %||% list()
+    if (length(players) == 0) return(tibble())
+    bind_rows(lapply(players, function(p) {
+      stats <- p$statistics %||% p$stats %||% list()
+      pname <- p$name %||% p$familyName %||% p$firstName %||% NA_character_
+      if (!is.null(p$firstName) && !is.null(p$familyName)) {
+        pname <- paste(p$firstName, p$familyName)
+      }
+      tibble(
+        player_id = as.character(p$personId %||% p$playerId %||% NA_character_),
+        player_name = as.character(pname),
+        team = as.character(team_abbrev %||% NA_character_),
+        current_points = suppressWarnings(as.numeric(stats$points %||% stats$pts %||% 0)),
+        current_rebounds = suppressWarnings(as.numeric(stats$reboundsTotal %||% stats$rebounds %||% stats$reb %||% 0)),
+        current_assists = suppressWarnings(as.numeric(stats$assists %||% stats$ast %||% 0)),
+        minutes_played = .parse_minutes_to_decimal(stats$minutes %||% stats$min %||% NA_character_),
+        status = tolower(as.character(p$status %||% "active"))
+      )
+    }))
+  }
+
+  home_abbrev <- as.character(home$teamTricode %||% NA_character_)
+  away_abbrev <- as.character(away$teamTricode %||% NA_character_)
+  bind_rows(parse_side(home, home_abbrev), parse_side(away, away_abbrev))
+}
+
+## ESPN scoreboard fallback for official game status
+espn_list_scores <- function(date = Sys.Date()) {
+  date <- as.Date(date)
+  if (!requireNamespace("httr", quietly = TRUE) ||
+      !requireNamespace("jsonlite", quietly = TRUE)) {
+    return(NULL)
+  }
+  date_yyyymmdd <- format(date, "%Y%m%d")
+  url <- sprintf(
+    "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s",
+    date_yyyymmdd
+  )
+  resp <- tryCatch(httr::GET(url, httr::timeout(20)), error = function(e) NULL)
+  if (is.null(resp) || httr::status_code(resp) != 200) return(NULL)
+  payload <- tryCatch(
+    jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
+    error = function(e) NULL
+  )
+  if (is.null(payload) || is.null(payload$events) || length(payload$events) == 0) return(NULL)
+
+  rows <- lapply(payload$events, function(ev) {
+    comp <- (ev$competitions %||% list())[[1]] %||% list()
+    competitors <- comp$competitors %||% list()
+    home <- competitors[vapply(competitors, function(x) identical(x$homeAway %||% "", "home"), logical(1))]
+    away <- competitors[vapply(competitors, function(x) identical(x$homeAway %||% "", "away"), logical(1))]
+    home <- if (length(home) > 0) home[[1]] else list()
+    away <- if (length(away) > 0) away[[1]] else list()
+
+    st <- comp$status %||% ev$status %||% list()
+    st_type <- st$type %||% list()
+    status_raw <- st_type$state %||% st_type$name %||% st_type$description %||% st$type %||% NA_character_
+    completed <- isTRUE(st_type$completed) || isTRUE(st$completed)
+    status_norm <- .normalize_game_status(status_raw, completed = completed)
+    period_num <- suppressWarnings(as.integer(st_type$period %||% st$period %||% NA_integer_))
+    clock_display <- as.character(st$displayClock %||% st_type$shortDetail %||% NA_character_)
+
+    tibble(
+      event_id = as.character(ev$id %||% comp$id %||% NA_character_),
+      home_team = as.character(home$team$displayName %||% home$team$shortDisplayName %||% NA_character_),
+      away_team = as.character(away$team$displayName %||% away$team$shortDisplayName %||% NA_character_),
+      home_team_abbrev = as.character(home$team$abbreviation %||% NA_character_),
+      away_team_abbrev = as.character(away$team$abbreviation %||% NA_character_),
+      commence_time_utc = as.character(comp$date %||% ev$date %||% NA_character_),
+      home_score = suppressWarnings(as.numeric(home$score %||% NA_real_)),
+      away_score = suppressWarnings(as.numeric(away$score %||% NA_real_)),
+      period = period_num,
+      clock_display = clock_display,
+      seconds_remaining = .seconds_remaining_from_period_clock(period_num, clock_display),
+      status_raw = as.character(status_raw),
+      game_status = as.character(status_norm),
+      is_final = status_norm == "final",
+      is_live = status_norm == "in_progress",
+      status_source = "espn_scoreboard",
+      status_updated_utc = as.character(format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
+    )
+  })
+  out <- bind_rows(rows)
+  if (nrow(out) == 0) return(NULL)
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    out <- out %>% mutate(
+      home_team_abbrev = coalesce(home_team_abbrev, nba_team_to_abbrev(home_team)),
+      away_team_abbrev = coalesce(away_team_abbrev, nba_team_to_abbrev(away_team))
+    )
+  }
+  out
+}
+
 ## Fetch player props for a single event
 theodds_event_props <- function(event_id,
                                 api_key = ODDS_API_KEY,
                                 sport = ODDS_API_SPORT,
                                 markets = ODDS_API_MARKETS,
-                                bookmakers = ODDS_API_BOOKMAKERS) {
+                                bookmakers = ODDS_API_BOOKMAKERS,
+                                force_refresh = FALSE,
+                                cache_ttl_minutes = ODDS_CACHE_TTL_MINUTES) {
 
   if (!nzchar(api_key %||% "")) return(NULL)
   if (!requireNamespace("httr", quietly = TRUE) ||
@@ -133,14 +626,15 @@ theodds_event_props <- function(event_id,
   cache_dir <- file.path("data", "cache", "odds_api")
   dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
   cache_file <- file.path(cache_dir, sprintf("%s.rds", event_id))
-  ttl <- if (exists("ODDS_CACHE_TTL_MINUTES")) ODDS_CACHE_TTL_MINUTES else 5
+  ttl <- suppressWarnings(as.numeric(cache_ttl_minutes %||% if (exists("ODDS_CACHE_TTL_MINUTES")) ODDS_CACHE_TTL_MINUTES else 5))
+  if (is.na(ttl) || ttl < 0) ttl <- 5
 
-  if (file.exists(cache_file)) {
+  if (!isTRUE(force_refresh) && file.exists(cache_file)) {
     age_min <- as.numeric(difftime(Sys.time(), file.mtime(cache_file),
                                    units = "mins"))
     if (age_min < ttl) {
       log_debug("Using cached props for event %s (%.1f min old)", event_id, age_min)
-      return(readRDS(cache_file))
+      return(normalize_player_props_schema(readRDS(cache_file)))
     }
   }
 
@@ -190,11 +684,15 @@ theodds_event_props <- function(event_id,
     return(tibble())
   }
 
+  home_team <- event_data$home_team %||% NA_character_
+  away_team <- event_data$away_team %||% NA_character_
+  commence_time_utc <- event_data$commence_time %||% NA_character_
+
   all_props <- list()
 
   for (book in event_data$bookmakers) {
     if (is.null(book$markets)) next
-    book_name    <- book$key %||% "unknown"
+    book_name    <- book$key %||% book$title %||% "unknown"
     last_update  <- book$last_update %||% NA_character_
 
     for (mkt in book$markets) {
@@ -226,16 +724,20 @@ theodds_event_props <- function(event_id,
       for (pname in names(player_outcomes)) {
         po <- player_outcomes[[pname]]
         all_props[[length(all_props) + 1]] <- tibble(
+          event_id = as.character(event_id),
+          game_id = as.character(event_id),
+          commence_time_utc = as.character(commence_time_utc),
+          home_team = as.character(home_team),
+          away_team = as.character(away_team),
           player_id   = NA_character_,
           player_name = pname,
           team        = NA_character_,
-          stat        = internal_stat,
+          stat_type   = internal_stat,
           line        = as.numeric(po$line),
-          over_odds   = as.numeric(po$over_odds),
-          under_odds  = as.numeric(po$under_odds),
-          sportsbook  = book_name,
-          event_id    = event_id,
-          last_update = last_update,
+          odds_over   = as.numeric(po$over_odds),
+          odds_under  = as.numeric(po$under_odds),
+          bookmaker   = as.character(book_name),
+          last_update_utc = as.character(last_update),
           source      = "odds_api"
         )
       }
@@ -254,13 +756,38 @@ theodds_event_props <- function(event_id,
 
 ## Orchestrator: list events + fetch props for each
 theodds_load_all_props <- function(date = Sys.Date(),
-                                   api_key = ODDS_API_KEY) {
+                                   api_key = ODDS_API_KEY,
+                                   event_ids = NULL,
+                                   allow_empty = FALSE,
+                                   force_refresh = FALSE,
+                                   live_mode = FALSE) {
   date <- as.Date(date)
 
   ## Step 1: List events (FREE)
   events <- theodds_list_events(date, api_key)
   if (is.null(events) || nrow(events) == 0) {
-    return(list(props = NULL, events = NULL))
+    msg <- sprintf(
+      "No Odds API events found for %s. Check sport key/API key/date window or use historical backfill provider.",
+      date
+    )
+    if (isTRUE(allow_empty)) {
+      .store_odds_api_events(tibble())
+      return(list(props = tibble(), events = tibble(), hard_stop = FALSE, message = msg))
+    }
+    return(list(props = NULL, events = NULL, hard_stop = TRUE, message = msg))
+  }
+
+  if (!is.null(event_ids)) {
+    event_ids <- as.character(event_ids)
+    events <- events %>% filter(event_id %in% event_ids)
+    if (nrow(events) == 0) {
+      msg <- sprintf("No active events matched event_ids for %s.", date)
+      if (isTRUE(allow_empty)) {
+        .store_odds_api_events(events)
+        return(list(props = tibble(), events = events, hard_stop = FALSE, message = msg))
+      }
+      return(list(props = NULL, events = events, hard_stop = TRUE, message = msg))
+    }
   }
 
   ## Store events for schedule fallback
@@ -275,7 +802,12 @@ theodds_load_all_props <- function(date = Sys.Date(),
     log_info("Fetching props for %s @ %s (event %s)", away, home, eid)
 
     event_props <- tryCatch(
-      theodds_event_props(eid, api_key),
+      theodds_event_props(
+        eid,
+        api_key,
+        force_refresh = force_refresh,
+        cache_ttl_minutes = if (isTRUE(live_mode) && exists("ODDS_CACHE_TTL_MINUTES_LIVE")) ODDS_CACHE_TTL_MINUTES_LIVE else ODDS_CACHE_TTL_MINUTES
+      ),
       error = function(e) {
         log_warn("Failed to fetch props for event %s: %s", eid, conditionMessage(e))
         tibble()
@@ -288,35 +820,49 @@ theodds_load_all_props <- function(date = Sys.Date(),
   }
 
   if (length(all_props) == 0) {
-    log_warn("No player props returned for any event on %s", date)
-    return(list(props = NULL, events = events))
+    msg <- sprintf("Events found for %s but no player props returned from selected bookmakers.", date)
+    if (isTRUE(allow_empty)) {
+      return(list(props = tibble(), events = events, hard_stop = FALSE, message = msg))
+    }
+    return(list(props = NULL, events = events, hard_stop = TRUE, message = msg))
   }
 
-  props <- bind_rows(all_props)
+  props <- bind_rows(all_props) %>%
+    normalize_player_props_schema(events = events)
 
-  ## Select best book per player+stat
+  ## Select best book per event+player+stat+line
   props <- .select_best_book(props)
 
-  ## Print freshness metrics
-  if ("last_update" %in% names(props) && any(!is.na(props$last_update))) {
-    update_times <- tryCatch({
-      as.POSIXct(props$last_update, format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-    }, error = function(e) NULL)
+  qa <- qa_filter_player_props(props)
+  .odds_api_events_store$player_props_excluded <- qa$excluded
+  .odds_api_events_store$player_props_freshness <- qa$freshness
 
-    if (!is.null(update_times) && any(!is.na(update_times))) {
-      ages_min <- as.numeric(difftime(Sys.time(), update_times, units = "mins"))
-      ages_min <- ages_min[!is.na(ages_min)]
-      if (length(ages_min) > 0) {
-        log_info("Props freshness: min=%.0fm, median=%.0fm, max=%.0fm ago",
-                 min(ages_min), median(ages_min), max(ages_min))
-      }
+  if (nrow(qa$excluded) > 0) {
+    reason_counts <- qa$excluded %>% count(exclusion_reason, sort = TRUE)
+    for (i in seq_len(nrow(reason_counts))) {
+      log_warn("Excluded %d prop rows: %s", reason_counts$n[i], reason_counts$exclusion_reason[i])
     }
   }
 
-  log_info("Loaded %d props for %d players from %d events via Odds API",
-           nrow(props), length(unique(props$player_name)), nrow(events))
+  if (!is.na(qa$freshness$min)) {
+    log_info(
+      "Props freshness: min=%.0fm, median=%.0fm, max=%.0fm ago",
+      qa$freshness$min, qa$freshness$median, qa$freshness$max
+    )
+  }
 
-  list(props = props, events = events)
+  if (qa$has_all_books_stale && !isTRUE(live_mode)) {
+    msg <- sprintf(
+      "All Odds API player props are stale beyond TTL (%d min). Hard stop to avoid stale market recommendations.",
+      if (exists("ODDS_STALENESS_TTL_MINUTES")) ODDS_STALENESS_TTL_MINUTES else 120
+    )
+    return(list(props = qa$clean, events = events, hard_stop = TRUE, message = msg))
+  }
+
+  log_info("Loaded %d props for %d players from %d events via Odds API",
+           nrow(qa$clean), length(unique(qa$clean$player_name)), nrow(events))
+
+  list(props = qa$clean, events = events, hard_stop = FALSE, message = NULL)
 }
 
 ## Legacy wrapper: sport-level endpoint (kept for backward compatibility)
@@ -336,10 +882,13 @@ load_prop_odds <- function(sport = "basketball_nba",
 
 ## Fetch team-level odds for all games on a date.
 ## Uses the featured markets endpoint (1 API call for all games).
-## Returns one row per game with h2h, spread, and total markets.
+## Returns one row per game/market/side in normalized schema.
 theodds_load_team_markets <- function(date = Sys.Date(),
                                       api_key = ODDS_API_KEY,
-                                      sport = ODDS_API_SPORT) {
+                                      sport = ODDS_API_SPORT,
+                                      event_ids = NULL,
+                                      force_refresh = FALSE,
+                                      live_mode = FALSE) {
   date <- as.Date(date)
   if (!nzchar(api_key)) {
     log_warn("No ODDS_API_KEY — cannot load team markets")
@@ -350,8 +899,8 @@ theodds_load_team_markets <- function(date = Sys.Date(),
   cache_dir <- file.path("data", "cache", "odds_api")
   dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
   cache_file <- file.path(cache_dir, sprintf("team_markets_%s.rds", date))
-  ttl <- if (exists("ODDS_CACHE_TTL_MINUTES")) ODDS_CACHE_TTL_MINUTES else 5
-  if (file.exists(cache_file)) {
+  ttl <- if (isTRUE(live_mode) && exists("ODDS_CACHE_TTL_MINUTES_LIVE")) ODDS_CACHE_TTL_MINUTES_LIVE else if (exists("ODDS_CACHE_TTL_MINUTES")) ODDS_CACHE_TTL_MINUTES else 5
+  if (!isTRUE(force_refresh) && file.exists(cache_file)) {
     age_min <- as.numeric(difftime(Sys.time(), file.mtime(cache_file), units = "mins"))
     if (age_min < ttl) {
       log_info("Team markets cache hit (%s, %.1f min old)", date, age_min)
@@ -359,10 +908,10 @@ theodds_load_team_markets <- function(date = Sys.Date(),
     }
   }
 
-  next_day <- date + 1
+  window <- .date_window_utc(date)
   url <- sprintf(
-    "https://api.the-odds-api.com/v4/sports/%s/odds?apiKey=%s&regions=us&markets=h2h,spreads,totals&oddsFormat=american&commenceTimeFrom=%sT00:00:00Z&commenceTimeTo=%sT05:00:00Z&dateFormat=iso",
-    sport, api_key, format(date, "%Y-%m-%d"), format(next_day, "%Y-%m-%d")
+    "https://api.the-odds-api.com/v4/sports/%s/odds?apiKey=%s&regions=us&markets=h2h,spreads,totals&oddsFormat=american&commenceTimeFrom=%s&commenceTimeTo=%s&dateFormat=iso",
+    sport, api_key, window$from, window$to
   )
 
   resp <- tryCatch(httr::GET(url, httr::timeout(30)), error = function(e) {
@@ -385,22 +934,26 @@ theodds_load_team_markets <- function(date = Sys.Date(),
     return(NULL)
   }
 
+  market_map <- function(key) {
+    k <- tolower(key %||% "")
+    if (k == "h2h") return("h2h")
+    if (k == "spreads") return("spreads")
+    if (k == "totals") return("totals")
+    if (grepl("team_totals", k, fixed = TRUE)) return("team_totals")
+    NA_character_
+  }
+
   rows <- list()
   for (event in data) {
-    eid <- event$id
-    home <- event$home_team %||% NA_character_
-    away <- event$away_team %||% NA_character_
+    eid <- as.character(event$id %||% NA_character_)
+    home <- as.character(event$home_team %||% NA_character_)
+    away <- as.character(event$away_team %||% NA_character_)
+    commence <- as.character(event$commence_time %||% NA_character_)
 
     ## Parse bookmaker markets — prefer DraftKings
     book_order <- if (exists("ODDS_API_BOOKMAKERS")) {
       tolower(ODDS_API_BOOKMAKERS)
     } else c("draftkings", "fanduel", "betmgm", "caesars")
-
-    best_h2h    <- list(home = NA_real_, away = NA_real_, book = NA_character_)
-    best_spread <- list(home_point = NA_real_, home_price = NA_real_,
-                        away_point = NA_real_, away_price = NA_real_, book = NA_character_)
-    best_total  <- list(total = NA_real_, over_price = NA_real_,
-                        under_price = NA_real_, book = NA_character_)
 
     ## Sort bookmakers by priority
     books <- event$bookmakers %||% list()
@@ -409,67 +962,66 @@ theodds_load_team_markets <- function(date = Sys.Date(),
     book_ranks[is.na(book_ranks)] <- 999L
     books <- books[order(book_ranks)]
 
+    ## Select first available bookmaker per market type (DK -> FD -> others)
+    seen_market <- character(0)
     for (bk in books) {
-      bk_name <- bk$title %||% bk$key %||% "unknown"
+      bk_name <- as.character(bk$key %||% bk$title %||% "unknown")
+      bk_update <- as.character(bk$last_update %||% NA_character_)
       for (mkt in (bk$markets %||% list())) {
         mkt_key <- mkt$key %||% ""
+        mkt_type <- market_map(mkt_key)
+        if (is.na(mkt_type)) next
+        if (mkt_type %in% seen_market) next
+
         outcomes <- mkt$outcomes %||% list()
+        if (length(outcomes) == 0) next
 
-        if (mkt_key == "h2h" && is.na(best_h2h$home)) {
-          for (o in outcomes) {
-            if (o$name == home) best_h2h$home <- o$price
-            if (o$name == away) best_h2h$away <- o$price
+        for (o in outcomes) {
+          o_name <- as.character(o$name %||% NA_character_)
+          o_desc <- as.character(o$description %||% NA_character_)
+          side <- NA_character_
+          line <- suppressWarnings(as.numeric(o$point %||% NA_real_))
+          odds <- suppressWarnings(as.numeric(o$price %||% NA_real_))
+
+          if (mkt_type == "h2h") {
+            if (identical(o_name, home)) side <- "home"
+            if (identical(o_name, away)) side <- "away"
+          } else if (mkt_type == "spreads") {
+            if (identical(o_name, home)) side <- "home"
+            if (identical(o_name, away)) side <- "away"
+          } else if (mkt_type == "totals") {
+            side <- tolower(o_name)
+          } else if (mkt_type == "team_totals") {
+            base <- if (!is.na(o_desc) && nzchar(o_desc)) o_desc else "team"
+            side <- tolower(sprintf("%s_%s", gsub("\\s+", "_", base), o_name))
           }
-          best_h2h$book <- bk_name
+
+          rows[[length(rows) + 1]] <- tibble(
+            event_id = eid,
+            game_id = eid,
+            commence_time_utc = commence,
+            home_team = home,
+            away_team = away,
+            market_type = mkt_type,
+            side = side,
+            line = line,
+            odds = odds,
+            bookmaker = bk_name,
+            last_update_utc = bk_update,
+            source = "odds_api"
+          )
         }
 
-        if (mkt_key == "spreads" && is.na(best_spread$home_point)) {
-          for (o in outcomes) {
-            if (o$name == home) {
-              best_spread$home_point <- o$point
-              best_spread$home_price <- o$price
-            }
-            if (o$name == away) {
-              best_spread$away_point <- o$point
-              best_spread$away_price <- o$price
-            }
-          }
-          best_spread$book <- bk_name
-        }
-
-        if (mkt_key == "totals" && is.na(best_total$total)) {
-          for (o in outcomes) {
-            if (tolower(o$name) == "over") {
-              best_total$total <- o$point
-              best_total$over_price <- o$price
-            }
-            if (tolower(o$name) == "under") {
-              best_total$under_price <- o$price
-            }
-          }
-          best_total$book <- bk_name
-        }
+        seen_market <- c(seen_market, mkt_type)
       }
     }
-
-    rows[[length(rows) + 1]] <- tibble(
-      event_id       = eid,
-      home_team      = home,
-      away_team      = away,
-      h2h_home_odds  = best_h2h$home,
-      h2h_away_odds  = best_h2h$away,
-      spread_home    = best_spread$home_point,
-      spread_home_price = best_spread$home_price,
-      spread_away    = best_spread$away_point,
-      spread_away_price = best_spread$away_price,
-      total_line     = best_total$total,
-      total_over_price  = best_total$over_price,
-      total_under_price = best_total$under_price,
-      bookmaker      = best_h2h$book %||% best_spread$book %||% best_total$book
-    )
   }
 
-  result <- bind_rows(rows)
+  result <- if (length(rows) > 0) bind_rows(rows) else tibble()
+  if (!is.null(event_ids) && nrow(result) > 0) {
+    ids <- as.character(event_ids)
+    result <- result %>% filter(event_id %in% ids | game_id %in% ids)
+  }
   log_info("Team markets: %d games loaded for %s", nrow(result), date)
 
   ## Cache
@@ -583,15 +1135,21 @@ scrape_prop_lines_dk <- function(date = Sys.Date()) {
           under_price <- under_outcome$oddsAmerican %||% NA_character_
 
           rows[[length(rows) + 1]] <- tibble(
-            player_id   = NA_character_,
+            event_id = NA_character_,
+            game_id = NA_character_,
+            commence_time_utc = NA_character_,
+            home_team = NA_character_,
+            away_team = NA_character_,
+            player_id = NA_character_,
             player_name = pname,
-            team        = NA_character_,
-            stat        = stat_name,
-            line        = suppressWarnings(as.numeric(line_val)),
-            over_odds   = suppressWarnings(as.numeric(over_price)),
-            under_odds  = suppressWarnings(as.numeric(under_price)),
-            sportsbook  = "DraftKings",
-            source      = "dk_scrape"
+            team = NA_character_,
+            stat_type = stat_name,
+            line = suppressWarnings(as.numeric(line_val)),
+            odds_over = suppressWarnings(as.numeric(over_price)),
+            odds_under = suppressWarnings(as.numeric(under_price)),
+            bookmaker = "draftkings",
+            last_update_utc = NA_character_,
+            source = "dk_scrape"
           )
         }
       }
@@ -651,26 +1209,50 @@ load_prop_odds_from_csv <- function(date = Sys.Date(), path = NULL) {
     return(NULL)
   }
 
-  raw %>%
+  out <- raw %>%
     transmute(
-      player_id   = if ("player_id" %in% names(raw)) as.character(player_id) else NA_character_,
+      event_id = if ("event_id" %in% names(raw)) as.character(event_id) else NA_character_,
+      game_id = if ("game_id" %in% names(raw)) as.character(game_id) else event_id,
+      commence_time_utc = if ("commence_time_utc" %in% names(raw)) as.character(commence_time_utc) else NA_character_,
+      home_team = if ("home_team" %in% names(raw)) as.character(home_team) else NA_character_,
+      away_team = if ("away_team" %in% names(raw)) as.character(away_team) else NA_character_,
+      player_id = if ("player_id" %in% names(raw)) as.character(player_id) else NA_character_,
       player_name = as.character(player_name),
-      team        = if ("team" %in% names(raw)) as.character(team) else NA_character_,
-      stat        = tolower(as.character(stat)),
-      line        = suppressWarnings(as.numeric(line)),
-      over_odds   = suppressWarnings(as.numeric(over_odds)),
-      under_odds  = suppressWarnings(as.numeric(under_odds)),
-      sportsbook  = if ("sportsbook" %in% names(raw)) as.character(sportsbook) else "csv",
-      source      = "csv"
+      team = if ("team" %in% names(raw)) as.character(team) else NA_character_,
+      stat_type = tolower(as.character(stat)),
+      line = suppressWarnings(as.numeric(line)),
+      odds_over = suppressWarnings(as.numeric(over_odds)),
+      odds_under = suppressWarnings(as.numeric(under_odds)),
+      bookmaker = if ("sportsbook" %in% names(raw)) as.character(sportsbook) else "csv",
+      last_update_utc = if ("last_update_utc" %in% names(raw)) as.character(last_update_utc) else NA_character_,
+      source = "csv"
     ) %>%
-    filter(!is.na(line), !is.na(over_odds))
+    normalize_player_props_schema(events = NULL) %>%
+    filter(!is.na(line), !is.na(odds_over), !is.na(odds_under)) %>%
+    mutate(
+      stat = stat_type,
+      over_odds = odds_over,
+      under_odds = odds_under,
+      sportsbook = bookmaker,
+      last_update = last_update_utc
+    )
+
+  if (nrow(out) == 0) {
+    return(NULL)
+  }
+  out
 }
 
 ## =============================================================================
 ## DISPATCHER: Called by safe_load_lines() in NBAsimulation.R
 ## =============================================================================
 
-scrape_prop_lines <- function(book = "DraftKings", date = Sys.Date()) {
+scrape_prop_lines <- function(book = "DraftKings",
+                              date = Sys.Date(),
+                              event_ids = NULL,
+                              allow_empty = FALSE,
+                              force_refresh = FALSE,
+                              live_mode = FALSE) {
   date <- as.Date(date)
   log_info("scrape_prop_lines: book=%s, date=%s", book, date)
 
@@ -680,14 +1262,29 @@ scrape_prop_lines <- function(book = "DraftKings", date = Sys.Date()) {
   api_key <- if (exists("ODDS_API_KEY")) ODDS_API_KEY else Sys.getenv("ODDS_API_KEY", unset = "")
   if (nzchar(api_key)) {
     log_info("Trying The Odds API (event-level)...")
-    api_result <- tryCatch(
-      theodds_load_all_props(date = date, api_key = api_key),
-      error = function(e) {
-        log_warn("Odds API failed: %s", conditionMessage(e))
-        list(props = NULL, events = NULL)
+      api_result <- tryCatch(
+        theodds_load_all_props(
+          date = date,
+          api_key = api_key,
+          event_ids = event_ids,
+          allow_empty = allow_empty,
+          force_refresh = force_refresh,
+          live_mode = live_mode
+        ),
+        error = function(e) {
+          log_warn("Odds API failed: %s", conditionMessage(e))
+          list(props = NULL, events = NULL)
+        }
+      )
+    if (isTRUE(api_result$hard_stop)) {
+      msg <- api_result$message %||% "Odds API quality gate failed"
+      if (isTRUE(live_mode) || isTRUE(allow_empty)) {
+        log_warn("Odds API quality gate in live mode: %s", msg)
+      } else {
+        stop(sprintf("[HARD_STOP] %s", msg))
       }
-    )
-    result <- api_result$props
+    }
+    result <- api_result$props %||% tibble()
   }
 
   ## 2. Try DraftKings scraping
@@ -713,10 +1310,24 @@ scrape_prop_lines <- function(book = "DraftKings", date = Sys.Date()) {
   ## Return NULL gracefully if all sources fail
   if (is.null(result) || nrow(result) == 0) {
     log_warn("All prop line sources exhausted for %s", date)
+    if (isTRUE(allow_empty)) return(tibble())
     return(NULL)
   }
 
-  ## Keep provenance columns (source, last_update, event_id) for data quality reporting
+  ## Canonical schema + backward-compatible aliases
+  result <- normalize_player_props_schema(result)
+  if (!is.null(event_ids) && nrow(result) > 0) {
+    ids <- as.character(event_ids)
+    result <- result %>% filter(event_id %in% ids | game_id %in% ids)
+  }
+  result <- result %>%
+    mutate(
+      stat = stat_type,
+      over_odds = odds_over,
+      under_odds = odds_under,
+      sportsbook = bookmaker,
+      last_update = last_update_utc
+    )
 
   result
 }
@@ -736,22 +1347,32 @@ scrape_prop_lines <- function(book = "DraftKings", date = Sys.Date()) {
     c("draftkings", "fanduel", "betmgm", "caesars")
   }
 
+  book_col <- if ("bookmaker" %in% names(props)) "bookmaker" else "sportsbook"
+  over_col <- if ("odds_over" %in% names(props)) "odds_over" else "over_odds"
+  under_col <- if ("odds_under" %in% names(props)) "odds_under" else "under_odds"
+  stat_col <- if ("stat_type" %in% names(props)) "stat_type" else "stat"
+
+  group_cols <- c("player_name", stat_col)
+  if ("event_id" %in% names(props)) group_cols <- c("event_id", group_cols)
+  if ("line" %in% names(props)) group_cols <- c(group_cols, "line")
+
   props %>%
     mutate(
-      .book_lower = tolower(sportsbook),
+      .book_lower = tolower(.data[[book_col]]),
       .book_rank  = match(.book_lower, book_order),
       .book_rank  = ifelse(is.na(.book_rank), 999L, .book_rank),
+      .has_prices = !is.na(.data[[over_col]]) & !is.na(.data[[under_col]]),
       .vig = {
-        p_over  <- american_to_probability(over_odds)
-        p_under <- american_to_probability(under_odds)
+        p_over  <- american_to_probability(.data[[over_col]])
+        p_under <- american_to_probability(.data[[under_col]])
         ifelse(is.na(p_over) | is.na(p_under), Inf, p_over + p_under)
       }
     ) %>%
-    group_by(player_name, stat) %>%
-    arrange(.book_rank, .vig, .by_group = TRUE) %>%
+    group_by(across(all_of(group_cols))) %>%
+    arrange(desc(.has_prices), .book_rank, .vig, .by_group = TRUE) %>%
     slice(1) %>%
     ungroup() %>%
-    dplyr::select(-.book_lower, -.book_rank, -.vig)
+    dplyr::select(-.book_lower, -.book_rank, -.has_prices, -.vig)
 }
 
 ## Normalize player names for fuzzy matching

@@ -129,8 +129,9 @@ MAX_STAKE <- 0.02
 VIG <- 0.10
 
 ## Unit-based staking
-UNIT_SIZE       <- 1.0     # 1 unit = 1% of bankroll
-UNIT_VALUE_USD  <- 10      # Dollar value per unit (user-configurable)
+BANKROLL_UNITS  <- 100     # Persistent bankroll in units
+UNIT_SIZE       <- 100 / BANKROLL_UNITS   # 1 unit as % of bankroll
+UNIT_VALUE_USD  <- 25      # Dollar value per unit (user-configurable)
 
 ## Edge classification tiers
 EDGE_TIER_REALISTIC  <- 0.05   # <= 5%  = realistic
@@ -171,6 +172,13 @@ ODDS_PROVIDER <- "theodds"
 
 ## Per-event cache TTL in minutes (avoid re-fetching within this window)
 ODDS_CACHE_TTL_MINUTES <- 5
+## Live mode cache TTL in minutes (used by --watch polling)
+ODDS_CACHE_TTL_MINUTES_LIVE <- 1
+
+## Bookmaker row staleness threshold (hard-stop if all books stale)
+ODDS_STALENESS_TTL_MINUTES <- 120
+## Hide completed/final games from active report tables
+LIVE_HIDE_FINISHED_GAMES <- TRUE
 
 ## NBA player prop market keys for The Odds API
 ODDS_API_MARKETS <- c("player_points", "player_rebounds", "player_assists")
@@ -305,6 +313,13 @@ SAVE_DETAILED_RESULTS <- TRUE
 GENERATE_HTML_REPORTS <- TRUE
 VERBOSE <- TRUE
 
+## Watch mode defaults
+WATCH_POLL_SECONDS_DEFAULT <- 120
+WATCH_MAX_CYCLES_DEFAULT <- 0   # 0 = run until no active games remain
+
+## Live in-game model defaults
+LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
+
 ## =============================================================================
 ## MONITORING
 ## =============================================================================
@@ -327,6 +342,9 @@ FRESHNESS_PROPS_HOURS  <- 3
 ## =============================================================================
 
 TIMEZONE <- "America/New_York"
+## Default run-date cutoff hour (local TIMEZONE). Before this hour, default
+## date resolves to prior day unless a date is explicitly passed on CLI.
+DEFAULT_RUN_DATE_CUTOFF_HOUR <- 6L
 
 ## =============================================================================
 ## CONFIGURATION VALIDATION
@@ -360,6 +378,37 @@ TIMEZONE <- "America/New_York"
   }
   if (!is.numeric(MIN_PROJECTED_MINUTES) || MIN_PROJECTED_MINUTES < 0) {
     errors <- c(errors, sprintf("MIN_PROJECTED_MINUTES=%s is invalid. Must be >= 0.", MIN_PROJECTED_MINUTES))
+  }
+  if (!is.numeric(BANKROLL_UNITS) || BANKROLL_UNITS <= 0) {
+    errors <- c(errors, sprintf("BANKROLL_UNITS=%s is invalid. Must be > 0.", BANKROLL_UNITS))
+  }
+  if (!is.numeric(UNIT_VALUE_USD) || UNIT_VALUE_USD <= 0) {
+    errors <- c(errors, sprintf("UNIT_VALUE_USD=%s is invalid. Must be > 0.", UNIT_VALUE_USD))
+  }
+  if (!is.numeric(UNIT_SIZE) || UNIT_SIZE <= 0 || UNIT_SIZE > 100) {
+    errors <- c(errors, sprintf("UNIT_SIZE=%s is invalid. Must be in (0, 100].", UNIT_SIZE))
+  }
+  if (!is.numeric(ODDS_STALENESS_TTL_MINUTES) || ODDS_STALENESS_TTL_MINUTES <= 0) {
+    errors <- c(errors, sprintf("ODDS_STALENESS_TTL_MINUTES=%s is invalid. Must be > 0.", ODDS_STALENESS_TTL_MINUTES))
+  }
+  if (!is.numeric(ODDS_CACHE_TTL_MINUTES_LIVE) || ODDS_CACHE_TTL_MINUTES_LIVE < 0) {
+    errors <- c(errors, sprintf("ODDS_CACHE_TTL_MINUTES_LIVE=%s is invalid. Must be >= 0.", ODDS_CACHE_TTL_MINUTES_LIVE))
+  }
+  if (!is.logical(LIVE_HIDE_FINISHED_GAMES) || length(LIVE_HIDE_FINISHED_GAMES) != 1) {
+    errors <- c(errors, sprintf("LIVE_HIDE_FINISHED_GAMES=%s is invalid. Must be TRUE/FALSE.", LIVE_HIDE_FINISHED_GAMES))
+  }
+  if (!is.numeric(WATCH_POLL_SECONDS_DEFAULT) || WATCH_POLL_SECONDS_DEFAULT < 15) {
+    warnings <- c(warnings, sprintf("WATCH_POLL_SECONDS_DEFAULT=%s is low. Recommend >= 15 to avoid request churn.", WATCH_POLL_SECONDS_DEFAULT))
+  }
+  if (!is.numeric(WATCH_MAX_CYCLES_DEFAULT) || WATCH_MAX_CYCLES_DEFAULT < 0) {
+    errors <- c(errors, sprintf("WATCH_MAX_CYCLES_DEFAULT=%s is invalid. Must be >= 0.", WATCH_MAX_CYCLES_DEFAULT))
+  }
+  if (!is.numeric(LIVE_BASE_PPM) || LIVE_BASE_PPM <= 0) {
+    errors <- c(errors, sprintf("LIVE_BASE_PPM=%s is invalid. Must be > 0.", LIVE_BASE_PPM))
+  }
+  if (!is.numeric(DEFAULT_RUN_DATE_CUTOFF_HOUR) ||
+      DEFAULT_RUN_DATE_CUTOFF_HOUR < 0 || DEFAULT_RUN_DATE_CUTOFF_HOUR > 23) {
+    errors <- c(errors, sprintf("DEFAULT_RUN_DATE_CUTOFF_HOUR=%s is invalid. Must be integer 0-23.", DEFAULT_RUN_DATE_CUTOFF_HOUR))
   }
   if (!CALIBRATION_METHOD %in% c("iso", "spline", "platt", "beta", "ensemble")) {
     errors <- c(errors, sprintf("CALIBRATION_METHOD='%s' is invalid.", CALIBRATION_METHOD))
@@ -405,5 +454,7 @@ if (interactive() || getOption("nba_sim.show_config", default = FALSE)) {
   cat(sprintf("  Max stake:       %.1f%%\n", MAX_STAKE * 100))
   cat(sprintf("  Injury mode:     %s\n", INJURY_MODE))
   cat(sprintf("  Min minutes:     %d\n", MIN_PROJECTED_MINUTES))
+  cat(sprintf("  Live hide final: %s\n", ifelse(LIVE_HIDE_FINISHED_GAMES, "TRUE", "FALSE")))
+  cat(sprintf("  Watch poll sec:  %d\n", WATCH_POLL_SECONDS_DEFAULT))
   cat("============================================\n\n")
 }

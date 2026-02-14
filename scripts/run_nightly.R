@@ -145,8 +145,8 @@ run_full_pipeline <- function() {
     return(invisible(results))
   }
 
-  ## Generate reports
-  generate_prop_report(results, output_dir = run_output_dir, date = run_date)
+  ## Generate latest report (single overwrite artifact)
+  render_nba_latest_html(results, run_date = run_date, output_path = file.path(OUTPUT_DIR, "nba_latest.html"))
 
   ## Save detailed results
   if (SAVE_DETAILED_RESULTS) {

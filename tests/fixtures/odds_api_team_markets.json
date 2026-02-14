@@ -1,0 +1,32 @@
+[
+  {
+    "id": "evt_team_001",
+    "sport_key": "basketball_nba",
+    "commence_time": "2026-02-11T00:00:00Z",
+    "home_team": "Boston Celtics",
+    "away_team": "Los Angeles Lakers",
+    "bookmakers": [
+      {
+        "key": "draftkings",
+        "title": "DraftKings",
+        "last_update": "2026-02-11T17:00:00Z",
+        "markets": [
+          {
+            "key": "h2h",
+            "outcomes": [
+              { "name": "Boston Celtics", "price": -130 },
+              { "name": "Los Angeles Lakers", "price": 110 }
+            ]
+          },
+          {
+            "key": "totals",
+            "outcomes": [
+              { "name": "Over", "point": 227.5, "price": -110 },
+              { "name": "Under", "point": 227.5, "price": -110 }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -163,8 +163,25 @@ test_that(".select_best_book selects preferred book", {
 
   result <- .select_best_book(props)
   expect_equal(nrow(result), 1)
-  ## FanDuel has lower vig (-115/-105 = 4.71%) vs DK (-110/-110 = 4.76%),
-  ## and both are in MARKET_PRIORITY, so FanDuel wins on vig tiebreaker
+  ## DraftKings is the preferred book when valid prices are available.
+  expect_equal(result$sportsbook, "DraftKings")
+})
+
+test_that(".select_best_book falls back when preferred book has missing prices", {
+  props <- tibble::tibble(
+    player_id = c(NA, NA),
+    player_name = c("Alpha Star", "Alpha Star"),
+    team = c(NA, NA),
+    stat = c("points", "points"),
+    line = c(22.5, 22.5),
+    over_odds = c(-110, -115),
+    under_odds = c(NA, -105),
+    sportsbook = c("DraftKings", "FanDuel"),
+    source = c("odds_api", "odds_api")
+  )
+
+  result <- .select_best_book(props)
+  expect_equal(nrow(result), 1)
   expect_equal(result$sportsbook, "FanDuel")
 })
 
@@ -317,6 +334,23 @@ test_that("mock event props JSON parses correctly", {
     dplyr::filter(player_name == "LeBron James", stat == "assists")
   expect_equal(nrow(lbj_ast), 1)
   expect_equal(lbj_ast$line, 7.5)
+})
+
+test_that("mock team markets JSON fixture parses correctly", {
+  fixture_path <- file.path(
+    normalizePath(file.path(dirname(getwd()), ".."), winslash = "/"),
+    "tests", "fixtures", "odds_api_team_markets.json"
+  )
+  if (!file.exists(fixture_path)) skip("Team markets fixture not found")
+
+  payload <- jsonlite::fromJSON(fixture_path, simplifyVector = FALSE)
+  expect_true(length(payload) >= 1)
+
+  event <- payload[[1]]
+  expect_equal(event$id, "evt_team_001")
+  expect_equal(event$home_team, "Boston Celtics")
+  expect_equal(event$away_team, "Los Angeles Lakers")
+  expect_true(length(event$bookmakers) >= 1)
 })
 
 ## =============================================================================
