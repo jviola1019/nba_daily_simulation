@@ -161,14 +161,14 @@ test_that("build_player_prop_table selects only available columns", {
   prop_probs <- data.frame(
     player_id = "p1",
     player_name = "Player A",
-    stat = "points",
+    stat_type = "points",
     line = 20.5,
     prob_over = 0.55,
     stringsAsFactors = FALSE
   )
   result <- build_player_prop_table(prop_probs)
   expect_true("player_id" %in% names(result))
-  expect_true("stat" %in% names(result))
+  expect_true("stat_type" %in% names(result))
   ## Columns not in input should not appear
   expect_false("ev_over" %in% names(result))
 })

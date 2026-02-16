@@ -2064,6 +2064,21 @@ score_games_today <- function(date = Sys.Date(),
         dplyr::select(-.norm_name) %>%
         filter(!is.na(player_id))
 
+      ## Enrich props with team from player_rates (P0-2 fix)
+      if (nrow(game_props) > 0 && "team" %in% names(game_players)) {
+        team_map <- game_players %>%
+          dplyr::select(player_id, .team_rate = team) %>%
+          distinct(player_id, .keep_all = TRUE)
+        game_props <- game_props %>%
+          left_join(team_map, by = "player_id") %>%
+          mutate(team = if ("team" %in% names(.))
+            dplyr::coalesce(
+              ifelse(is.na(team) | !nzchar(team), NA_character_, team),
+              .team_rate
+            ) else .team_rate) %>%
+          dplyr::select(-any_of(".team_rate"))
+      }
+
       if (nrow(game_props) > 0) {
         log_info("Matched %d props for game %s", nrow(game_props), gid)
       } else {

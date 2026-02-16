@@ -51,19 +51,11 @@ normalize_player_display <- function(prop_probs) {
     "odds_over", "odds_under",
     "prob_over", "prob_over_cal", "market_prob_over", "blended_prob_over", "ev_over", "stake_units_over", "stake_usd_over",
     "prob_under", "market_prob_under", "blended_prob_under", "ev_under", "stake_units_under", "stake_usd_under",
-    "bookmaker", "last_update_utc", "is_stale",
-    "stat", "over_odds", "under_odds", "sportsbook", "last_update"
+    "bookmaker", "last_update_utc", "is_stale"
   )
 
   df %>%
-    mutate(
-      stat_type = tolower(as.character(stat_type)),
-      stat = stat_type,
-      over_odds = odds_over,
-      under_odds = odds_under,
-      sportsbook = bookmaker,
-      last_update = last_update_utc
-    ) %>%
+    mutate(stat_type = tolower(as.character(stat_type))) %>%
     dplyr::select(dplyr::any_of(keep))
 }
 
@@ -349,6 +341,15 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
     sprintf("<span class=\"truncate\" title=\"%s\">%s...</span>", .escape_html(x), .escape_html(substr(x, 1, max_chars))),
     .escape_html(x)
   )
+}
+
+## Strip internal ID columns from display tables (keep for validation/CSV)
+.strip_id_cols <- function(df) {
+  if (is.null(df) || nrow(df) == 0) return(df)
+  id_cols <- c("game_id", "player_id", "event_id")
+  drop <- intersect(names(df), id_cols)
+  if (length(drop) > 0) df <- df %>% dplyr::select(-all_of(drop))
+  df
 }
 
 .sanitize_unknown_strings <- function(df) {
@@ -735,6 +736,40 @@ validate_outputs <- function(props_df,
   list(ok = ok, issues = issues, checks = checks_df)
 }
 
+## Human-readable column display names
+.col_display_names <- c(
+  player_name = "Player", team = "Team", opponent = "Opponent",
+  stat_type = "Stat", line = "Line",
+  odds_over = "Over Odds", odds_under = "Under Odds",
+  prob_over = "Model P(Over)", prob_over_cal = "Cal P(Over)",
+  market_prob_over = "Market P(Over)",
+  blended_prob_over = "Blended P(Over)", ev_over = "EV Over",
+  stake_units_over = "Stake (U)", stake_usd_over = "Stake ($)",
+  prob_under = "Model P(Under)",
+  market_prob_under = "Market P(Under)",
+  blended_prob_under = "Blended P(Under)", ev_under = "EV Under",
+  stake_units_under = "Stake U (Under)",
+  stake_usd_under = "Stake $ (Under)",
+  bookmaker = "Book", is_stale = "Stale?", matchup = "Matchup",
+  home_team = "Home", away_team = "Away",
+  market_type = "Market", side = "Side", odds = "Odds",
+  market_prob = "Mkt Prob", model_prob = "Model Prob",
+  blended_prob = "Blended", ev = "EV", edge = "Edge",
+  stake_units = "Stake (U)", stake_usd = "Stake ($)",
+  recommendation_type = "Type", selection = "Selection",
+  rationale = "Rationale", scope = "Scope",
+  last_update_utc = "Updated (UTC)",
+  live_type = "Live Type", current_value = "Current",
+  period = "Period", seconds_remaining = "Sec Left",
+  warning_implausible_edge = "Edge Warning",
+  warning_stale_price = "Stale Warning",
+  warning_low_liquidity = "Liquidity Warning",
+  warning_injury_uncertainty = "Injury Warning",
+  n_games = "Games", projected_minutes = "Proj Min",
+  game_status = "Status", status_source = "Status Src",
+  status_updated_utc = "Status Updated"
+)
+
 .render_df_table_html <- function(df, table_id, title = NULL) {
   if (is.null(df) || nrow(df) == 0) {
     return(sprintf("<div class=\"empty-state\">No rows available for %s.</div>", .escape_html(title %||% "this section")))
@@ -748,12 +783,13 @@ validate_outputs <- function(props_df,
     "<thead><tr>",
     paste0(
       vapply(seq_along(cols), function(i) {
+        display <- .col_display_names[cols[[i]]] %||% cols[[i]]
         sprintf(
           "<th data-type=\"%s\" onclick=\"sortTableByColumn('%s', %d)\">%s</th>",
           types[[i]],
           table_id,
           i - 1,
-          .escape_html(cols[[i]])
+          .escape_html(display)
         )
       }, character(1)),
       collapse = ""
@@ -858,6 +894,11 @@ render_nba_latest_html <- function(results,
   player_table <- .sanitize_unknown_strings(.collect_player_table(results))
   team_table <- .sanitize_unknown_strings(build_team_market_table(results$team_market_table %||% tibble()))
   live_table <- .sanitize_unknown_strings(.collect_live_table(results))
+
+  ## Strip internal IDs from display tables (keep originals for validation)
+  player_table_display <- .strip_id_cols(player_table)
+  team_table_display <- .strip_id_cols(team_table)
+  live_table_display <- .strip_id_cols(live_table)
 
   recommendations <- .sanitize_unknown_strings(.build_recommendation_table(player_table, team_table, live_table))
   best_recs <- recommendations %>% slice_head(n = 25)
@@ -979,19 +1020,19 @@ render_nba_latest_html <- function(results,
 
     "<section id=\"player-props\" class=\"panel active\">",
     "<div class=\"panel-head\"><div class=\"panel-title\">Best Recommendations</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search recommendations\" oninput=\"filterScopedRows('best-recs-table', this.value)\"></div>",
-    .render_df_table_html(best_recs, "best-recs-table", "Governed +EV Recommendations"),
+    .render_df_table_html(.strip_id_cols(best_recs), "best-recs-table", "Governed +EV Recommendations"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Player Props Table</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search player props\" oninput=\"filterScopedRows('player-props-table', this.value)\"></div>",
-    .render_df_table_html(player_table, "player-props-table", "Player Prop Markets"),
+    .render_df_table_html(player_table_display, "player-props-table", "Player Prop Markets"),
     "</section>",
 
     "<section id=\"team-markets\" class=\"panel\">",
     "<div class=\"panel-head\"><div class=\"panel-title\">Team Markets</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search team markets\" oninput=\"filterScopedRows('team-markets-table', this.value)\"></div>",
-    .render_df_table_html(team_table, "team-markets-table", "Spread / Total / Moneyline / Team Totals"),
+    .render_df_table_html(team_table_display, "team-markets-table", "Spread / Total / Moneyline / Team Totals"),
     "</section>",
 
     "<section id=\"live-ingame\" class=\"panel\">",
     "<div class=\"panel-head\"><div class=\"panel-title\">Live In-Game Updates</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search live rows\" oninput=\"filterScopedRows('live-table', this.value)\"></div>",
-    .render_df_table_html(live_table, "live-table", "Live Simulation Outputs (current state -> final)"),
+    .render_df_table_html(live_table_display, "live-table", "Live Simulation Outputs (current state -> final)"),
     "</section>",
 
     "<section id=\"data-quality\" class=\"panel\">",

@@ -88,3 +88,8 @@ tryCatch(source(file.path(project_root, "NBAmarket.R")), error = function(e) {
 tryCatch(source(file.path(project_root, "R", "prop_odds_api.R")), error = function(e) {
   message("Could not source prop_odds_api.R: ", conditionMessage(e))
 })
+
+## Source ESPN scoreboard module
+tryCatch(source(file.path(project_root, "R", "espn_scoreboard.R")), error = function(e) {
+  message("Could not source espn_scoreboard.R: ", conditionMessage(e))
+})

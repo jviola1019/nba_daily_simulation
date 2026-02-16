@@ -199,3 +199,124 @@ first_non_missing_typed <- function(x) {
   idx <- which(!is.na(x) & !is.nan(x))
   if (length(idx)) x[[idx[[1L]]]] else x[[1L]]
 }
+
+### Slate date logic (game-completion-based rollover)
+
+## Determine the active slate date in ET using ESPN game status.
+## Before the cutoff hour, check if yesterday's games are all Final.
+## Falls back to cutoff-hour logic if ESPN is unreachable.
+## @return Date (the active slate date)
+get_active_slate_date_et <- function() {
+  tz <- if (exists("TIMEZONE", inherits = TRUE) &&
+            nzchar(TIMEZONE %||% "")) TIMEZONE else "America/New_York"
+  now_et <- as.POSIXct(Sys.time(), tz = tz)
+  today_et <- as.Date(now_et)
+  cutoff <- if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) {
+    suppressWarnings(as.integer(DEFAULT_RUN_DATE_CUTOFF_HOUR))
+  } else {
+    6L
+  }
+  if (is.na(cutoff) || cutoff < 0L || cutoff > 23L) cutoff <- 6L
+  hour_et <- as.integer(format(now_et, "%H"))
+
+  ## Before cutoff hour: likely on yesterday's slate
+
+  if (hour_et < cutoff) {
+    yesterday <- today_et - 1
+    if (exists("espn_all_games_final", mode = "function")) {
+      all_done <- tryCatch(
+        espn_all_games_final(yesterday),
+        error = function(e) NA
+      )
+      if (isTRUE(all_done)) return(today_et)
+      if (isFALSE(all_done)) return(yesterday)
+    }
+    return(yesterday)
+  }
+
+  ## After cutoff: today is the active slate
+  today_et
+}
+
+### Upcoming games helper
+
+## List upcoming NBA games with start times in ET.
+## Uses Odds API events if available.
+## @param days_ahead Integer, how many days ahead to look (default 2)
+## @return tibble with date, home, away, start_et columns
+get_next_games_et <- function(days_ahead = 2L) {
+  tz <- if (exists("TIMEZONE", inherits = TRUE) &&
+            nzchar(TIMEZONE %||% "")) TIMEZONE else "America/New_York"
+  api_key <- if (exists("ODDS_API_KEY", inherits = TRUE)) {
+    ODDS_API_KEY
+  } else {
+    ""
+  }
+  today <- Sys.Date()
+
+  ## Try ESPN first (free, no API quota)
+  if (exists("espn_nba_scoreboard", mode = "function")) {
+    all_events <- list()
+    for (d in 0:days_ahead) {
+      target <- today + d
+      sb <- tryCatch(
+        espn_nba_scoreboard(target),
+        error = function(e) NULL
+      )
+      if (!is.null(sb) && nrow(sb) > 0) {
+        all_events[[length(all_events) + 1]] <- sb %>%
+          dplyr::mutate(date = target)
+      }
+    }
+    if (length(all_events) > 0) {
+      return(dplyr::bind_rows(all_events) %>%
+        dplyr::transmute(
+          date = date,
+          home = home,
+          away = away,
+          status = status,
+          start_et = detail
+        ) %>%
+        dplyr::arrange(date))
+    }
+  }
+
+  ## Fallback: Odds API events
+  if (nzchar(api_key) &&
+      exists("theodds_list_events", mode = "function")) {
+    all_events <- list()
+    for (d in 0:days_ahead) {
+      target <- today + d
+      evts <- tryCatch(
+        theodds_list_events(target, api_key),
+        error = function(e) NULL
+      )
+      if (!is.null(evts) && nrow(evts) > 0) {
+        all_events[[length(all_events) + 1]] <- evts %>%
+          dplyr::mutate(target_date = target)
+      }
+    }
+    if (length(all_events) > 0) {
+      return(dplyr::bind_rows(all_events) %>%
+        dplyr::transmute(
+          date = target_date,
+          home = home_team,
+          away = away_team,
+          status = NA_character_,
+          start_et = format(
+            as.POSIXct(commence_time, tz = "UTC"),
+            "%I:%M %p", tz = tz
+          )
+        ) %>%
+        dplyr::arrange(date, start_et))
+    }
+  }
+
+  tibble::tibble(
+    date = as.Date(character()),
+    home = character(),
+    away = character(),
+    status = character(),
+    start_et = character()
+  )
+}

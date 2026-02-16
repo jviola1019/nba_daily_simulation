@@ -52,29 +52,49 @@ watch_mode <- .has_flag("watch")
 
 source("config.R")
 
-## Default run date rule (local timezone): before cutoff hour, use prior day.
+## Source ESPN scoreboard for game-completion-based slate rollover
+tryCatch(source("R/espn_scoreboard.R"), error = function(e) {
+  message("Note: Could not source espn_scoreboard.R: ", conditionMessage(e))
+})
+
+## Source nba_utils.R for get_active_slate_date_et()
+tryCatch(source("R/nba_utils.R"), error = function(e) {
+  message("Note: Could not source nba_utils.R: ", conditionMessage(e))
+})
+
+## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
 default_date_note <- NULL
 if (!isTRUE(user_supplied_date)) {
-  local_tz <- if (exists("TIMEZONE", inherits = TRUE) && nzchar(TIMEZONE %||% "")) TIMEZONE else Sys.timezone()
-  cutoff_hour <- if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) {
-    suppressWarnings(as.integer(DEFAULT_RUN_DATE_CUTOFF_HOUR))
-  } else {
-    6L
+  if (exists("get_active_slate_date_et", mode = "function")) {
+    run_date <- tryCatch(get_active_slate_date_et(), error = function(e) {
+      message("Slate date lookup failed: ", conditionMessage(e))
+      as.Date(NA)
+    })
   }
-  if (is.na(cutoff_hour) || cutoff_hour < 0L || cutoff_hour > 23L) cutoff_hour <- 6L
 
-  now_local <- as.POSIXlt(Sys.time(), tz = local_tz)
-  run_date <- as.Date(now_local)
-  if (!is.na(now_local$hour) && now_local$hour < cutoff_hour) {
-    run_date <- run_date - 1
+  ## Fallback to cutoff-hour logic if get_active_slate_date_et() not available or failed
+  if (is.na(run_date)) {
+    local_tz <- if (exists("TIMEZONE", inherits = TRUE) && nzchar(TIMEZONE %||% "")) TIMEZONE else Sys.timezone()
+    cutoff_hour <- if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) {
+      suppressWarnings(as.integer(DEFAULT_RUN_DATE_CUTOFF_HOUR))
+    } else {
+      6L
+    }
+    if (is.na(cutoff_hour) || cutoff_hour < 0L || cutoff_hour > 23L) cutoff_hour <- 6L
+
+    now_local <- as.POSIXlt(Sys.time(), tz = local_tz)
+    run_date <- as.Date(now_local)
+    if (!is.na(now_local$hour) && now_local$hour < cutoff_hour) {
+      run_date <- run_date - 1
+    }
     default_date_note <- sprintf(
-      "Auto-selected prior day (%s) because local time in %s is before %02d:00.",
+      "Auto-selected %s via cutoff-hour fallback (%s %02d:00).",
       run_date, local_tz, cutoff_hour
     )
   } else {
     default_date_note <- sprintf(
-      "Auto-selected current day (%s) using %s cutoff %02d:00.",
-      run_date, local_tz, cutoff_hour
+      "Auto-selected %s via ESPN game-completion check.",
+      run_date
     )
   }
 }
