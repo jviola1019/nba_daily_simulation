@@ -35,9 +35,12 @@ if (is.na(start_date) || is.na(end_date) || end_date < start_date) {
 if (file.exists("config.R")) source("config.R")
 source(file.path("R", "providers", "provider_interface.R"))
 source(file.path("R", "providers", "provider_hoopr.R"))
+if (file.exists(file.path("R", "providers", "provider_nba_official.R"))) {
+  source(file.path("R", "providers", "provider_nba_official.R"))
+}
 source(file.path("R", "providers", "provider_balldontlie.R"))
 
-preferred <- c("hoopr", "balldontlie", "cache")
+preferred <- c("hoopr", "nba_official", "balldontlie", "cache")
 if (nzchar(provider_override)) preferred <- c(tolower(provider_override), preferred)
 preferred <- unique(preferred)
 
@@ -97,7 +100,16 @@ if (!all(is.na(logs$season))) {
     season_rows <- logs %>% filter(as.integer(season) == s)
     if (nrow(season_rows) == 0) next
     season_file <- file.path(cache_dir, sprintf("player_box_%d.rds", s))
-    saveRDS(season_rows, season_file)
+    existing_rows <- if (file.exists(season_file)) {
+      tryCatch(readRDS(season_file), error = function(e) NULL)
+    } else {
+      NULL
+    }
+    merged_rows <- bind_rows(existing_rows, season_rows) %>%
+      mutate(game_date = as.Date(game_date)) %>%
+      distinct(game_id, player_id, .keep_all = TRUE) %>%
+      arrange(game_date, game_id, player_id)
+    saveRDS(merged_rows, season_file)
   }
   cat(sprintf("Updated season cache files: %s\n", paste(seasons, collapse = ", ")))
 }
@@ -105,21 +117,59 @@ if (!all(is.na(logs$season))) {
 ## Schedule backfill by date (best effort)
 dates <- seq.Date(start_date, end_date, by = "day")
 sched_rows <- list()
+saved_date_schedules <- 0L
 for (d in dates) {
   sres <- tryCatch(
     provider_fetch_schedule(d, preferred = preferred),
     error = function(e) list(provider = NA_character_, data = tibble())
   )
   if (!is.null(sres$data) && nrow(sres$data) > 0) {
-    sched_rows[[length(sched_rows) + 1]] <- sres$data
+    date_sched <- sres$data %>% mutate(game_date = as.Date(game_date))
+    sched_rows[[length(sched_rows) + 1]] <- date_sched
+    date_file <- file.path(bf_dir, sprintf("schedule_%s.rds", format(as.Date(d), "%Y-%m-%d")))
+    saveRDS(date_sched, date_file)
+    saved_date_schedules <- saved_date_schedules + 1L
   }
 }
 
+if (saved_date_schedules > 0) {
+  cat(sprintf("Saved date-keyed schedules: %d\n", saved_date_schedules))
+}
+
 if (length(sched_rows) > 0) {
-  sched <- bind_rows(sched_rows) %>% distinct(game_id, .keep_all = TRUE)
+  sched <- bind_rows(sched_rows) %>%
+    mutate(game_date = as.Date(game_date)) %>%
+    filter(!is.na(game_date)) %>%
+    distinct(game_id, .keep_all = TRUE)
   sched_file <- file.path(bf_dir, sprintf("schedule_%s_%s.rds", start_date, end_date))
   saveRDS(sched, sched_file)
   cat(sprintf("Saved schedule cache: %s (%d games)\n", sched_file, nrow(sched)))
+
+  season_from_date <- function(x) {
+    x <- as.Date(x)
+    ifelse(month(x) >= 10, year(x) + 1L, year(x))
+  }
+  sched <- sched %>% mutate(.season = season_from_date(game_date))
+  season_ids <- sort(unique(na.omit(as.integer(sched$.season))))
+  for (s in season_ids) {
+    season_rows <- sched %>% filter(.season == s) %>% dplyr::select(-.season)
+    if (nrow(season_rows) == 0) next
+    season_file <- file.path(cache_dir, sprintf("schedule_%d.rds", s))
+    existing_sched <- if (file.exists(season_file)) {
+      tryCatch(readRDS(season_file), error = function(e) NULL)
+    } else {
+      NULL
+    }
+    merged_sched <- bind_rows(existing_sched, season_rows) %>%
+      mutate(game_date = as.Date(game_date)) %>%
+      filter(!is.na(game_date)) %>%
+      distinct(game_id, .keep_all = TRUE) %>%
+      arrange(game_date, game_id)
+    saveRDS(merged_sched, season_file)
+  }
+  if (length(season_ids) > 0) {
+    cat(sprintf("Updated season schedule cache files: %s\n", paste(season_ids, collapse = ", ")))
+  }
 }
 
 cat("\nBackfill complete.\n")

@@ -61,6 +61,22 @@ tryCatch(source("R/espn_scoreboard.R"), error = function(e) {
 tryCatch(source("R/nba_utils.R"), error = function(e) {
   message("Note: Could not source nba_utils.R: ", conditionMessage(e))
 })
+## Source backtest archive utilities (snapshot -> walk_forward CSV)
+tryCatch(source("R/backtest_archive.R"), error = function(e) {
+  message("Note: Could not source backtest_archive.R: ", conditionMessage(e))
+})
+## Source institutional publish policy engine
+tryCatch(source("R/publish_policy.R"), error = function(e) {
+  message("Note: Could not source publish_policy.R: ", conditionMessage(e))
+})
+## Source post-shrinkage gating calibration
+tryCatch(source("R/gating_calibration.R"), error = function(e) {
+  message("Note: Could not source gating_calibration.R: ", conditionMessage(e))
+})
+## Source backtest integrity audit helpers
+tryCatch(source("R/backtest_integrity.R"), error = function(e) {
+  message("Note: Could not source backtest_integrity.R: ", conditionMessage(e))
+})
 
 ## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
 default_date_note <- NULL
@@ -182,6 +198,478 @@ count_positive_ev <- function(results) {
         sum(g$prop_probs$ev_under > 0, na.rm = TRUE)
     } else 0L
   }, integer(1)))
+}
+
+latest_backtest_file <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results")) {
+  if (is.null(backtest_dir) || !nzchar(backtest_dir) || !dir.exists(backtest_dir)) return(NA_character_)
+  files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+  if (length(files) == 0) return(NA_character_)
+  finfo <- file.info(files)
+  files[order(finfo$mtime, decreasing = TRUE)][1]
+}
+
+validate_publish_readiness <- function(results, backtest_meta = NULL) {
+  if (!exists("evaluate_publish_policy", mode = "function")) {
+    return(list(
+      state = "A",
+      execution_enabled = TRUE,
+      staking_enabled = TRUE,
+      recommendations_enabled = TRUE,
+      structural_reasons = character(),
+      execution_gate_reasons = character(),
+      advisory = character(),
+      coverage_pct = NA_real_,
+      benchmark_pct = NA_real_,
+      coverage_by_game = tibble::tibble(),
+      disabled_markets = tibble::tibble(),
+      validation_ok = TRUE,
+      validation_checks = tibble::tibble(),
+      windows = tibble::tibble(),
+      governance_rows = tibble::tibble(),
+      dq_rows = tibble::tibble()
+    ))
+  }
+  policy <- evaluate_publish_policy(
+    results = results,
+    run_date = run_date,
+    schedule_date_used = as.Date(results$schedule_date_used %||% run_date),
+    user_supplied_date = isTRUE(user_supplied_date),
+    backtest_meta = backtest_meta
+  )
+  if (identical(policy$state, "C")) {
+    msg <- paste(unique(policy$structural_reasons %||% "Structural publish failure"), collapse = "; ")
+    stop(sprintf("[PUBLISH_BLOCK] State C hard-fail: %s", msg))
+  }
+  policy
+}
+
+build_no_games_publish_policy <- function(availability_reason = NA_character_) {
+  list(
+    state = "B",
+    execution_enabled = FALSE,
+    staking_enabled = FALSE,
+    recommendations_enabled = FALSE,
+    structural_reasons = character(),
+    execution_gate_reasons = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
+    advisory = character(),
+    coverage_pct = NA_real_,
+    benchmark_pct = NA_real_,
+    coverage_by_game = tibble::tibble(),
+    disabled_markets = tibble::tibble(),
+    validation_ok = TRUE,
+    validation_checks = tibble::tibble(),
+    windows = tibble::tibble(),
+    governance_rows = tibble::tibble(),
+    dq_rows = tibble::tibble()
+  )
+}
+
+.pick_first_existing_col <- function(df, candidates) {
+  hit <- intersect(candidates, names(df))
+  if (length(hit) == 0) return(NA_character_)
+  hit[[1]]
+}
+
+classify_publish_gate_causes <- function(policy, results = NULL) {
+  reasons <- tolower(as.character(policy$execution_gate_reasons %||% character()))
+  categories <- character(0)
+
+  if (length(reasons) == 0) return(categories)
+  if (any(grepl("rolling brier|rolling logloss", reasons))) {
+    categories <- c(categories, "predictive_drift")
+  }
+  if (any(grepl("rolling clv", reasons))) {
+    categories <- c(categories, "market_alignment_drift")
+  }
+  if (any(grepl("calibration slope|calibration intercept|validation failed", reasons))) {
+    categories <- c(categories, "calibration_drift")
+  }
+  if (any(grepl("coverage|benchmark book|missing market|odds provider", reasons))) {
+    categories <- c(categories, "data_mapping_or_feed")
+  }
+  if (any(grepl("backtest rows too low|resolved outcomes too low|rolling validation has no rows", reasons))) {
+    categories <- c(categories, "historical_data_gap")
+  }
+  if (is.null(results)) return(unique(categories))
+
+  ## Supplemental data-quality signal for unknown player teams in prop feed.
+  pp <- tryCatch({
+    do.call(rbind, lapply(results$results %||% list(), function(g) g$prop_probs %||% NULL))
+  }, error = function(e) NULL)
+  if (!is.null(pp) && is.data.frame(pp) && nrow(pp) > 0 && "team" %in% names(pp)) {
+    unk_n <- sum(toupper(trimws(as.character(pp$team))) %in% c("UNK", "UNKNOWN"), na.rm = TRUE)
+    if (unk_n > 0) categories <- c(categories, "data_mapping_or_feed")
+  }
+
+  unique(categories)
+}
+
+should_trigger_auto_retraining <- function(policy, cause_categories, attempt_n = 0L) {
+  enabled <- if (exists("AUTO_RETRAIN_ON_GOVERNANCE_FAIL")) isTRUE(AUTO_RETRAIN_ON_GOVERNANCE_FAIL) else TRUE
+  max_attempts <- if (exists("AUTO_RETRAIN_MAX_ATTEMPTS")) suppressWarnings(as.integer(AUTO_RETRAIN_MAX_ATTEMPTS)) else 1L
+  if (!enabled) return(FALSE)
+  if (is.na(max_attempts) || max_attempts < 1L) return(FALSE)
+  if (attempt_n >= max_attempts) return(FALSE)
+  if (!identical(as.character(policy$state %||% "A"), "B")) return(FALSE)
+
+  retrain_causes <- c("predictive_drift", "market_alignment_drift", "calibration_drift")
+  any(cause_categories %in% retrain_causes)
+}
+
+run_retraining_pipeline <- function(backtest_file, policy = NULL) {
+  out <- list(
+    attempted = TRUE,
+    success = FALSE,
+    message = NA_character_,
+    models = 0L,
+    train_rows = 0L,
+    resolved_rows = 0L,
+    push_rows = 0L,
+    push_rate = NA_real_,
+    rolling_from = as.Date(NA)
+  )
+  log_file <- if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")
+
+  .write_retrain_log <- function(out_state) {
+    if (!nzchar(log_file)) return(invisible(NULL))
+    dir.create(dirname(log_file), recursive = TRUE, showWarnings = FALSE)
+    row <- tibble::tibble(
+      timestamp_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+      backtest_file = backtest_file,
+      success = isTRUE(out_state$success),
+      models = as.integer(out_state$models %||% 0L),
+      train_rows = as.integer(out_state$train_rows %||% 0L),
+      resolved_rows = as.integer(out_state$resolved_rows %||% 0L),
+      push_rows = as.integer(out_state$push_rows %||% 0L),
+      push_rate = suppressWarnings(as.numeric(out_state$push_rate %||% NA_real_)),
+      rolling_from = as.character(out_state$rolling_from %||% as.Date(NA)),
+      message = as.character(out_state$message %||% NA_character_)
+    )
+    if (file.exists(log_file)) {
+      old <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+      if (!is.null(old) && is.data.frame(old)) row <- dplyr::bind_rows(tibble::as_tibble(old), row)
+    }
+    tryCatch(utils::write.csv(row, log_file, row.names = FALSE), error = function(e) NULL)
+    invisible(NULL)
+  }
+  on.exit(.write_retrain_log(out), add = TRUE)
+
+  if (is.na(backtest_file) || !nzchar(backtest_file) || !file.exists(backtest_file)) {
+    out$message <- "Retraining skipped: backtest CSV unavailable."
+    return(out)
+  }
+
+  if (!exists("fit_gating_calibration_models", mode = "function")) {
+    tryCatch(source(file.path("R", "gating_calibration.R")), error = function(e) NULL)
+  }
+  if (!exists("fit_gating_calibration_models", mode = "function")) {
+    out$message <- "Retraining skipped: gating calibration fitting function unavailable."
+    return(out)
+  }
+
+  bt <- tryCatch(utils::read.csv(backtest_file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(bt) || nrow(bt) == 0) {
+    out$message <- "Retraining skipped: backtest CSV is empty."
+    return(out)
+  }
+
+  if (exists("audit_backtest_integrity", mode = "function")) {
+    integrity <- tryCatch(
+      audit_backtest_integrity(
+        backtest_df = bt,
+        backtest_file = backtest_file,
+        resolve_label_sample = TRUE,
+        write_log = TRUE
+      ),
+      error = function(e) {
+        list(
+          ok = FALSE,
+          critical_messages = sprintf("Integrity audit failed: %s", conditionMessage(e)),
+          warning_messages = character()
+        )
+      }
+    )
+    if (!isTRUE(integrity$ok)) {
+      out$message <- paste(
+        c("Retraining skipped: integrity audit failed.",
+          as.character(integrity$critical_messages %||% character())),
+        collapse = " "
+      )
+      return(out)
+    }
+    if (length(integrity$warning_messages %||% character()) > 0) {
+      base_msg <- as.character(out$message %||% "")
+      if (is.na(base_msg)) base_msg <- ""
+      out$message <- trimws(paste(c(base_msg, as.character(integrity$warning_messages)), collapse = " "))
+    }
+  }
+
+  date_col <- .pick_first_existing_col(bt, c("game_date", "date"))
+  stat_col <- .pick_first_existing_col(bt, c("stat", "stat_type"))
+  pred_col <- .pick_first_existing_col(bt, c("blended_prob_over", "prob_over_recal", "prob_over_cal", "prob_over"))
+  if (is.na(date_col) || is.na(stat_col) || is.na(pred_col) || !"actual_over" %in% names(bt)) {
+    out$message <- "Retraining skipped: backtest schema missing required columns."
+    return(out)
+  }
+
+  pred_df <- tibble::tibble(
+    game_date = as.Date(bt[[date_col]]),
+    stat_type = tolower(as.character(bt[[stat_col]])),
+    pred = suppressWarnings(as.numeric(bt[[pred_col]])),
+    actual = suppressWarnings(as.numeric(bt$actual_over))
+  )
+  if ("actual_push" %in% names(bt)) {
+    push <- suppressWarnings(as.integer(bt$actual_push))
+    out$push_rows <- as.integer(sum(!is.na(push) & push == 1L, na.rm = TRUE))
+    pred_df$actual[!is.na(push) & push == 1L] <- NA_real_
+    out$push_rate <- if (nrow(bt) > 0) out$push_rows / nrow(bt) else NA_real_
+  }
+  pred_df <- pred_df[!is.na(pred_df$game_date) & !is.na(pred_df$pred) & !is.na(pred_df$actual) & pred_df$actual %in% c(0, 1) & !is.na(pred_df$stat_type) & nzchar(pred_df$stat_type), , drop = FALSE]
+  pred_df$pred <- pmin(pmax(pred_df$pred, 1e-6), 1 - 1e-6)
+  out$resolved_rows <- as.integer(nrow(pred_df))
+
+  min_rows <- if (exists("AUTO_RETRAIN_MIN_ROWS")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_ROWS)) else 250L
+  min_resolved <- if (exists("AUTO_RETRAIN_MIN_RESOLVED")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_RESOLVED)) else 150L
+  min_span_days <- if (exists("AUTO_RETRAIN_MIN_SPAN_DAYS")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_SPAN_DAYS)) else 30L
+  if (is.na(min_rows) || min_rows < 1L) min_rows <- 250L
+  if (is.na(min_resolved) || min_resolved < 1L) min_resolved <- 150L
+  if (is.na(min_span_days) || min_span_days < 1L) min_span_days <- 30L
+
+  if (nrow(pred_df) < min_rows || out$resolved_rows < min_resolved) {
+    out$message <- sprintf(
+      "Retraining skipped: insufficient resolved backtest rows (%d; min rows=%d, min resolved=%d).",
+      out$resolved_rows, min_rows, min_resolved
+    )
+    return(out)
+  }
+
+  rolling_from <- as.Date(NA)
+  if (!is.null(policy) && is.data.frame(policy$windows) && nrow(policy$windows) > 0 && "window" %in% names(policy$windows) && "from" %in% names(policy$windows)) {
+    rr <- policy$windows[policy$windows$window == "rolling", , drop = FALSE]
+    if (nrow(rr) > 0) rolling_from <- as.Date(rr$from[[1]])
+  }
+  out$rolling_from <- rolling_from
+
+  train_df <- pred_df
+  exclude_roll <- if (exists("AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW")) isTRUE(AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW) else TRUE
+  if (exclude_roll && !is.na(rolling_from)) {
+    prior_df <- pred_df[pred_df$game_date < rolling_from, , drop = FALSE]
+    if (nrow(prior_df) >= min_rows) {
+      train_df <- prior_df
+    }
+  }
+  out$train_rows <- as.integer(nrow(train_df))
+  if (nrow(train_df) < min_rows) {
+    out$message <- sprintf("Retraining skipped: training window too small after split (%d < %d).", nrow(train_df), min_rows)
+    return(out)
+  }
+  span_days <- suppressWarnings(as.integer(max(train_df$game_date, na.rm = TRUE) - min(train_df$game_date, na.rm = TRUE) + 1L))
+  if (is.na(span_days) || span_days < min_span_days) {
+    span_show <- ifelse(is.na(span_days), 0L, span_days)
+    out$message <- sprintf("Retraining skipped: insufficient training date span (%d < %d days).", span_show, min_span_days)
+    return(out)
+  }
+
+  model_dir <- if (exists("GATING_CALIBRATION_MODEL_DIR")) as.character(GATING_CALIBRATION_MODEL_DIR) else file.path("calibration", "calibration_models", "gating")
+  if (!nzchar(model_dir)) model_dir <- file.path("calibration", "calibration_models", "gating")
+  dir.create(model_dir, recursive = TRUE, showWarnings = FALSE)
+
+  idx <- tryCatch(
+    fit_gating_calibration_models(
+      predictions_df = train_df,
+      output_dir = model_dir,
+      stat_col = "stat_type",
+      pred_col = "pred",
+      actual_col = "actual",
+      date_col = "game_date",
+      methods = if (exists("GATING_CALIBRATION_METHODS")) as.character(GATING_CALIBRATION_METHODS) else c("logistic", "beta")
+    ),
+    error = function(e) {
+      out$message <<- sprintf("Retraining failed: %s", conditionMessage(e))
+      tibble::tibble()
+    }
+  )
+
+  ## Validate fitted models are actually usable for prediction.
+  if (is.data.frame(idx) && nrow(idx) > 0 && exists("predict_gating_calibrator", mode = "function")) {
+    valid <- logical(nrow(idx))
+    for (i in seq_len(nrow(idx))) {
+      mf <- as.character(idx$model_file[[i]] %||% "")
+      if (!nzchar(mf) || !file.exists(mf)) {
+        valid[i] <- FALSE
+        next
+      }
+      valid[i] <- isTRUE(tryCatch({
+        cal <- readRDS(mf)
+        p <- predict_gating_calibrator(cal, c(0.25, 0.50, 0.75))
+        all(is.finite(p)) && all(p >= 0) && all(p <= 1)
+      }, error = function(e) FALSE))
+    }
+    idx <- idx[valid, , drop = FALSE]
+    tryCatch(saveRDS(idx, file.path(model_dir, "gating_calibration_index.rds")), error = function(e) NULL)
+  }
+
+  out$models <- as.integer(if (is.data.frame(idx)) nrow(idx) else 0L)
+  out$success <- out$models > 0
+  if (is.na(out$message) || !nzchar(as.character(out$message))) {
+    out$message <- if (out$success) {
+      sprintf("Retraining completed: %d gating calibration model(s) fit.", out$models)
+    } else {
+      "Retraining completed but produced no gating calibration models."
+    }
+  }
+
+  out
+}
+
+append_retraining_telemetry <- function(policy, retrain_info, cause_categories = character()) {
+  if (is.null(policy)) return(policy)
+  gov <- policy$governance_rows %||% tibble::tibble(metric = character(), value = character())
+  if (!all(c("metric", "value") %in% names(gov))) gov <- tibble::tibble(metric = character(), value = character())
+
+  cause_msg <- if (length(cause_categories) > 0) paste(unique(cause_categories), collapse = ", ") else "none_detected"
+  retrain_state <- if (!isTRUE(retrain_info$attempted)) "not_attempted" else if (isTRUE(retrain_info$success)) "success" else "failed"
+
+  gov_add <- tibble::tibble(
+    metric = c(
+      "Gate Cause Assessment",
+      "Auto Retraining Triggered",
+      "Auto Retraining Result",
+      "Auto Retraining Models",
+      "Auto Retraining Train Rows",
+      "Auto Retraining Push Rows",
+      "Auto Retraining Push Rate"
+    ),
+    value = c(
+      cause_msg,
+      ifelse(isTRUE(retrain_info$triggered), "yes", "no"),
+      retrain_state,
+      as.character(as.integer(retrain_info$models %||% 0L)),
+      as.character(as.integer(retrain_info$train_rows %||% 0L)),
+      as.character(as.integer(retrain_info$push_rows %||% 0L)),
+      ifelse(!is.na(suppressWarnings(as.numeric(retrain_info$push_rate %||% NA_real_))),
+             sprintf("%.4f", suppressWarnings(as.numeric(retrain_info$push_rate %||% NA_real_))), "NA")
+    )
+  )
+  if (!is.null(retrain_info$message) && nzchar(as.character(retrain_info$message))) {
+    gov_add <- dplyr::bind_rows(gov_add, tibble::tibble(metric = "Auto Retraining Notes", value = as.character(retrain_info$message)))
+  }
+  policy$governance_rows <- dplyr::bind_rows(gov, gov_add)
+
+  dq <- policy$dq_rows %||% tibble::tibble(severity = character(), category = character(), message = character())
+  if (!all(c("severity", "category", "message") %in% names(dq))) {
+    dq <- tibble::tibble(severity = character(), category = character(), message = character())
+  }
+  if (isTRUE(retrain_info$attempted) && !isTRUE(retrain_info$success)) {
+    dq <- dplyr::bind_rows(dq, tibble::tibble(
+      severity = "warning",
+      category = "auto_retraining",
+      message = as.character(retrain_info$message %||% "Automatic retraining attempt failed.")
+    ))
+  }
+  policy$dq_rows <- dq
+  policy
+}
+
+.parse_dated_files <- function(dir_path, pattern, date_regex) {
+  if (is.null(dir_path) || !nzchar(as.character(dir_path)) || !dir.exists(dir_path)) return(as.Date(character()))
+  files <- list.files(dir_path, pattern = pattern, full.names = FALSE)
+  if (length(files) == 0) return(as.Date(character()))
+  d <- as.Date(sub(date_regex, "\\1", files))
+  d[!is.na(d)]
+}
+
+append_backfill_log <- function(entry,
+                                log_file = if (exists("BACKTEST_BACKFILL_LOG_FILE")) as.character(BACKTEST_BACKFILL_LOG_FILE) else file.path("run_logs", "backfill_log.csv")) {
+  if (is.null(entry) || !is.list(entry) || !nzchar(as.character(log_file %||% ""))) return(invisible(NULL))
+  dir.create(dirname(log_file), recursive = TRUE, showWarnings = FALSE)
+  row <- tibble::tibble(
+    timestamp_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    end_date = as.character(entry$end_date %||% as.Date(NA)),
+    attempts = as.integer(entry$attempts %||% 0L),
+    success_dates = as.integer(entry$success_dates %||% 0L),
+    attempted_dates = paste(as.character(entry$attempted_dates %||% ""), collapse = ";"),
+    message = as.character(entry$message %||% "")
+  )
+  if (file.exists(log_file)) {
+    old <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+    if (!is.null(old) && is.data.frame(old) && nrow(old) > 0) row <- dplyr::bind_rows(tibble::as_tibble(old), row)
+  }
+  tryCatch(utils::write.csv(row, log_file, row.names = FALSE), error = function(e) NULL)
+  invisible(NULL)
+}
+
+attempt_backfill_snapshots <- function(end_date,
+                                       snapshot_dir = file.path("data", "snapshots"),
+                                       cache_dir = file.path("data", "cache")) {
+  out <- list(
+    attempted = FALSE,
+    attempts = 0L,
+    success_dates = 0L,
+    attempted_dates = character(),
+    end_date = as.Date(end_date),
+    message = "Backfill not attempted."
+  )
+  enabled <- if (exists("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED")) {
+    isTRUE(BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED)
+  } else {
+    FALSE
+  }
+  if (!enabled || is.na(end_date)) return(out)
+
+  lookback_days <- if (exists("BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS")) suppressWarnings(as.integer(BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS)) else 30L
+  max_dates <- if (exists("BACKTEST_AUTO_BACKFILL_MAX_DATES")) suppressWarnings(as.integer(BACKTEST_AUTO_BACKFILL_MAX_DATES)) else 14L
+  sims <- if (exists("BACKTEST_AUTO_BACKFILL_SIMS")) suppressWarnings(as.integer(BACKTEST_AUTO_BACKFILL_SIMS)) else if (exists("BACKTEST_TRIALS")) suppressWarnings(as.integer(BACKTEST_TRIALS)) else suppressWarnings(as.integer(SIMULATION_COUNT))
+  if (is.na(lookback_days) || lookback_days < 1L) lookback_days <- 30L
+  if (is.na(max_dates) || max_dates < 1L) max_dates <- 14L
+  if (is.na(sims) || sims < 100L) sims <- if (exists("BACKTEST_TRIALS")) BACKTEST_TRIALS else SIMULATION_COUNT
+
+  start_date <- as.Date(end_date) - (lookback_days - 1L)
+  snap_dates <- .parse_dated_files(
+    snapshot_dir,
+    pattern = "^simulation_results_\\d{4}-\\d{2}-\\d{2}\\.rds$",
+    date_regex = "^simulation_results_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
+  )
+  cache_dates <- .parse_dated_files(
+    cache_dir,
+    pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
+    date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
+  )
+  candidate_dates <- sort(unique(cache_dates[cache_dates >= start_date & cache_dates <= as.Date(end_date)]), decreasing = TRUE)
+  if (length(candidate_dates) == 0L) {
+    out$message <- "Backfill skipped: no cached prop dates available in lookback window."
+    return(out)
+  }
+  missing_dates <- candidate_dates[!(candidate_dates %in% snap_dates)]
+  if (length(missing_dates) == 0L) {
+    out$message <- "Backfill skipped: snapshots already present for cached dates."
+    return(out)
+  }
+  fill_dates <- head(missing_dates, max_dates)
+  out$attempted <- TRUE
+  out$attempts <- as.integer(length(fill_dates))
+  out$attempted_dates <- as.character(fill_dates)
+
+  ok <- 0L
+  for (d in fill_dates) {
+    res <- tryCatch(
+      score_games_today(
+        date = as.Date(d),
+        n_sim = as.integer(sims),
+        force_refresh = FALSE,
+        live_mode = FALSE,
+        hide_finished = FALSE
+      ),
+      error = function(e) NULL
+    )
+    if (!is.null(res) && is.list(res) && length(res$results %||% list()) > 0L) ok <- ok + 1L
+  }
+  out$success_dates <- as.integer(ok)
+  out$message <- sprintf(
+    "Backfill attempted on %d date(s); %d produced game snapshots.",
+    out$attempts, out$success_dates
+  )
+  out
 }
 
 export_artifacts <- function(results, html_path, run_date, n_games, total_props, pos_ev, cycle_idx = 1L) {
@@ -356,6 +844,159 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   total_props <- count_total_props(results)
   pos_ev <- count_positive_ev(results)
   schedule_date_used <- as.Date(results$schedule_date_used %||% run_date)
+  availability_reason <- as.character(results$availability_reason %||% NA_character_)
+  if (length(availability_reason) == 0) availability_reason <- NA_character_
+  no_games_available <- n_games == 0L
+
+  compute_backtest_meta <- function(no_games_flag, sched_date) {
+    meta <- list(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_)
+    if (isTRUE(no_games_flag) || is.na(sched_date) || !exists("build_backtest_csv_from_snapshots", mode = "function")) {
+      return(meta)
+    }
+    bt_end <- min(Sys.Date() - 1, as.Date(sched_date))
+    meta <- tryCatch(
+      build_backtest_csv_from_snapshots(
+        snapshot_dir = file.path("data", "snapshots"),
+        out_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+        end_date = bt_end
+      ),
+      error = function(e) {
+        message(sprintf("Backtest archive build failed: %s", conditionMessage(e)))
+        meta
+      }
+    )
+
+    min_pub_rows <- if (exists("PUBLISH_MIN_BACKTEST_ROWS")) suppressWarnings(as.integer(PUBLISH_MIN_BACKTEST_ROWS)) else 0L
+    min_pub_res <- if (exists("PUBLISH_MIN_BACKTEST_RESOLVED")) suppressWarnings(as.integer(PUBLISH_MIN_BACKTEST_RESOLVED)) else 0L
+    min_re_rows <- if (exists("AUTO_RETRAIN_MIN_ROWS")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_ROWS)) else 0L
+    min_re_res <- if (exists("AUTO_RETRAIN_MIN_RESOLVED")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_RESOLVED)) else 0L
+    target_rows <- max(c(0L, min_pub_rows, min_re_rows), na.rm = TRUE)
+    target_res <- max(c(0L, min_pub_res, min_re_res), na.rm = TRUE)
+    rows_now <- suppressWarnings(as.integer(meta$rows %||% 0L))
+    resolved_now <- suppressWarnings(as.integer(meta$resolved_rows %||% 0L))
+    min_span <- if (exists("AUTO_RETRAIN_MIN_SPAN_DAYS")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_SPAN_DAYS)) else 0L
+    if (is.na(min_span) || min_span < 0L) min_span <- 0L
+    span_days <- NA_integer_
+    if (!is.na(meta$file %||% NA_character_) && nzchar(meta$file %||% "") && file.exists(meta$file)) {
+      span_days <- tryCatch({
+        bt <- utils::read.csv(meta$file, stringsAsFactors = FALSE)
+        if (!is.data.frame(bt) || nrow(bt) == 0) return(0L)
+        d <- if ("game_date" %in% names(bt)) as.Date(bt$game_date) else if ("date" %in% names(bt)) as.Date(bt$date) else as.Date(NA)
+        d <- d[!is.na(d)]
+        if (length(d) == 0) return(0L)
+        as.integer(max(d) - min(d) + 1L)
+      }, error = function(e) NA_integer_)
+    }
+    span_short <- !is.na(span_days) && min_span > 0L && span_days < min_span
+    needs_backfill <- (target_rows > 0L && rows_now < target_rows) || (target_res > 0L && resolved_now < target_res) || span_short
+
+    if (needs_backfill) {
+      bf <- attempt_backfill_snapshots(end_date = bt_end)
+      if (span_short) {
+        bf$message <- paste(
+          bf$message,
+          sprintf("Detected short retraining span (%d < %d days).", as.integer(span_days), as.integer(min_span))
+        )
+      }
+      append_backfill_log(bf)
+      if (isTRUE(bf$attempted) && as.integer(bf$success_dates %||% 0L) > 0L) {
+        meta <- tryCatch(
+          build_backtest_csv_from_snapshots(
+            snapshot_dir = file.path("data", "snapshots"),
+            out_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+            end_date = bt_end
+          ),
+          error = function(e) meta
+        )
+      }
+      meta$backfill <- bf
+    }
+    meta
+  }
+
+  backtest_meta <- compute_backtest_meta(no_games_available, schedule_date_used)
+  policy <- if (isTRUE(no_games_available)) {
+    build_no_games_publish_policy(availability_reason = availability_reason)
+  } else {
+    validate_publish_readiness(results, backtest_meta = backtest_meta)
+  }
+
+  cause_categories <- classify_publish_gate_causes(policy, results = results)
+  retrain_info <- list(
+    triggered = FALSE,
+    attempted = FALSE,
+    success = FALSE,
+    message = "Not triggered.",
+    models = 0L,
+    train_rows = 0L,
+    resolved_rows = 0L,
+    push_rows = 0L,
+    push_rate = NA_real_
+  )
+
+  retrain_attempt <- 0L
+  while (!isTRUE(no_games_available) &&
+         should_trigger_auto_retraining(policy, cause_categories, attempt_n = retrain_attempt)) {
+    retrain_attempt <- retrain_attempt + 1L
+    retrain_info$triggered <- TRUE
+    retrain_out <- run_retraining_pipeline(
+      backtest_file = backtest_meta$file %||% latest_backtest_file(),
+      policy = policy
+    )
+    retrain_info$attempted <- TRUE
+    retrain_info$success <- isTRUE(retrain_out$success)
+    retrain_msg <- as.character(retrain_out$message %||% "")
+    if (is.na(retrain_msg) || !nzchar(retrain_msg)) retrain_msg <- "Retraining attempted."
+    retrain_info$message <- retrain_msg
+    retrain_info$models <- as.integer(retrain_out$models %||% 0L)
+    retrain_info$train_rows <- as.integer(retrain_out$train_rows %||% 0L)
+    retrain_info$resolved_rows <- as.integer(retrain_out$resolved_rows %||% 0L)
+    retrain_info$push_rows <- as.integer(retrain_out$push_rows %||% 0L)
+    retrain_info$push_rate <- suppressWarnings(as.numeric(retrain_out$push_rate %||% NA_real_))
+
+    if (!isTRUE(retrain_out$success)) break
+
+    ## Re-run scoring so new calibration models are applied to current slate output.
+    results <- score_games_today(
+      date = run_date,
+      n_sim = SIMULATION_COUNT,
+      force_refresh = FALSE,
+      live_mode = live_mode,
+      hide_finished = LIVE_HIDE_FINISHED_GAMES
+    )
+    if (nrow(live_games_input) > 0) {
+      results <- apply_live_overrides(results, live_games_input, live_players_input)
+    }
+
+    n_games <- length(results$results)
+    total_props <- count_total_props(results)
+    pos_ev <- count_positive_ev(results)
+    schedule_date_used <- as.Date(results$schedule_date_used %||% run_date)
+    availability_reason <- as.character(results$availability_reason %||% NA_character_)
+    if (length(availability_reason) == 0) availability_reason <- NA_character_
+    no_games_available <- n_games == 0L
+
+    backtest_meta <- compute_backtest_meta(no_games_available, schedule_date_used)
+    policy <- if (isTRUE(no_games_available)) {
+      build_no_games_publish_policy(availability_reason = availability_reason)
+    } else {
+      validate_publish_readiness(results, backtest_meta = backtest_meta)
+    }
+    cause_categories <- classify_publish_gate_causes(policy, results = results)
+
+    if (identical(as.character(policy$state %||% "B"), "A")) {
+      retrain_info$message <- paste(retrain_info$message, "Governance gates now compliant.")
+      break
+    }
+    retrain_info$message <- paste(retrain_info$message, "Governance still non-compliant after retraining.")
+  }
+
+  policy <- append_retraining_telemetry(policy, retrain_info, cause_categories = cause_categories)
+  results$publish_policy <- policy
+  results$execution_enabled <- isTRUE(policy$execution_enabled)
+  results$staking_enabled <- isTRUE(policy$staking_enabled)
+  results$recommendations_enabled <- isTRUE(policy$recommendations_enabled)
+  results$publish_state <- as.character(policy$state %||% "A")
 
   report_dir <- OUTPUT_DIR
   dir.create(report_dir, showWarnings = FALSE, recursive = TRUE)
@@ -385,7 +1026,21 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     total_props = total_props,
     pos_ev = pos_ev,
     html_path = html_path,
-    schedule_date_used = schedule_date_used
+    schedule_date_used = schedule_date_used,
+    availability_reason = availability_reason,
+    backtest_file = backtest_meta$file %||% NA_character_,
+    backtest_rows = backtest_meta$rows %||% 0L,
+    backtest_resolved = backtest_meta$resolved_rows %||% 0L,
+    backfill_attempted = !is.null(backtest_meta$backfill),
+    backfill_message = as.character((backtest_meta$backfill %||% list())$message %||% ""),
+    publish_state = as.character(policy$state %||% "A"),
+    execution_enabled = isTRUE(policy$execution_enabled),
+    staking_enabled = isTRUE(policy$staking_enabled),
+    publish_gate_reasons = as.character(paste(unique(policy$execution_gate_reasons %||% character()), collapse = "; ")),
+    retrain_attempted = isTRUE(retrain_info$attempted),
+    retrain_success = isTRUE(retrain_info$success),
+    retrain_message = as.character(retrain_info$message %||% ""),
+    retrain_models = as.integer(retrain_info$models %||% 0L)
   )
 }
 
@@ -414,12 +1069,40 @@ tryCatch({
     if (!is.na(out$schedule_date_used) && as.Date(out$schedule_date_used) != as.Date(run_date)) {
       cat(sprintf("  Data date used:  %s (requested %s)\n", as.Date(out$schedule_date_used), as.Date(run_date)))
     }
+    if (!is.na(out$availability_reason %||% NA_character_) && nzchar(out$availability_reason %||% "")) {
+      cat(sprintf("  Availability:   %s\n", out$availability_reason))
+    }
+    if (!is.na(out$backtest_file %||% NA_character_) && nzchar(out$backtest_file %||% "")) {
+      cat(sprintf("  Backtest CSV:   %s (%d rows; %d resolved)\n",
+                  out$backtest_file, as.integer(out$backtest_rows %||% 0L), as.integer(out$backtest_resolved %||% 0L)))
+    }
+    if (isTRUE(out$backfill_attempted) && nzchar(out$backfill_message %||% "")) {
+      cat(sprintf("  Backfill:       %s\n", out$backfill_message))
+    }
+    cat(sprintf("  Publish state:  %s\n", out$publish_state %||% "A"))
+    cat(sprintf("  Execution:      %s\n", ifelse(isTRUE(out$execution_enabled), "ENABLED", "DISABLED")))
+    cat(sprintf("  Staking:        %s\n", ifelse(isTRUE(out$staking_enabled), "ENABLED", "DISABLED")))
+    if (nzchar(out$publish_gate_reasons %||% "")) {
+      cat(sprintf("  Publish gates:  %s\n", out$publish_gate_reasons))
+    }
+    if (isTRUE(out$retrain_attempted)) {
+      cat(sprintf("  Retraining:     %s (%d models)\n",
+                  ifelse(isTRUE(out$retrain_success), "SUCCESS", "FAILED"),
+                  as.integer(out$retrain_models %||% 0L)))
+      if (nzchar(out$retrain_message %||% "")) {
+        cat(sprintf("  Retrain notes:  %s\n", out$retrain_message))
+      }
+    }
     cat(sprintf("  Cycle elapsed:   %.1f sec\n", cycle_elapsed))
     if (!is.null(out$html_path)) cat(sprintf("  Report:          %s\n", out$html_path))
 
     if (!watch_mode) break
     if (out$n_games == 0) {
-      cat("  No active games remain. Stopping watch mode.\n")
+      if (!is.na(out$availability_reason %||% NA_character_) && nzchar(out$availability_reason %||% "")) {
+        cat("  No games available. Stopping watch mode.\n")
+      } else {
+        cat("  No active games remain. Stopping watch mode.\n")
+      }
       break
     }
     if (max_cycles > 0 && cycle >= max_cycles) {
@@ -448,8 +1131,34 @@ tryCatch({
   }
   cat(sprintf("  Watch mode:      %s\n", if (watch_mode) "ON" else "OFF"))
   cat(sprintf("  Games simulated: %d\n", last_cycle$n_games %||% 0L))
+  if (!is.null(last_cycle$availability_reason) &&
+      !is.na(last_cycle$availability_reason) &&
+      nzchar(last_cycle$availability_reason)) {
+    cat(sprintf("  Availability:    %s\n", last_cycle$availability_reason))
+  }
   cat(sprintf("  Props analyzed:  %d\n", last_cycle$total_props %||% 0L))
   cat(sprintf("  Positive EV:     %d\n", last_cycle$pos_ev %||% 0L))
+  if (!is.null(last_cycle$backtest_file) && !is.na(last_cycle$backtest_file) && nzchar(last_cycle$backtest_file)) {
+    cat(sprintf("  Backtest CSV:    %s (%d rows; %d resolved)\n",
+                last_cycle$backtest_file, as.integer(last_cycle$backtest_rows %||% 0L), as.integer(last_cycle$backtest_resolved %||% 0L)))
+  }
+  if (isTRUE(last_cycle$backfill_attempted) && nzchar(last_cycle$backfill_message %||% "")) {
+    cat(sprintf("  Backfill:        %s\n", last_cycle$backfill_message))
+  }
+  cat(sprintf("  Publish state:   %s\n", last_cycle$publish_state %||% "A"))
+  cat(sprintf("  Execution:       %s\n", ifelse(isTRUE(last_cycle$execution_enabled), "ENABLED", "DISABLED")))
+  cat(sprintf("  Staking:         %s\n", ifelse(isTRUE(last_cycle$staking_enabled), "ENABLED", "DISABLED")))
+  if (!is.null(last_cycle$publish_gate_reasons) && nzchar(last_cycle$publish_gate_reasons %||% "")) {
+    cat(sprintf("  Publish gates:   %s\n", last_cycle$publish_gate_reasons))
+  }
+  if (isTRUE(last_cycle$retrain_attempted)) {
+    cat(sprintf("  Retraining:      %s (%d models)\n",
+                ifelse(isTRUE(last_cycle$retrain_success), "SUCCESS", "FAILED"),
+                as.integer(last_cycle$retrain_models %||% 0L)))
+    if (!is.null(last_cycle$retrain_message) && nzchar(last_cycle$retrain_message %||% "")) {
+      cat(sprintf("  Retrain notes:   %s\n", last_cycle$retrain_message))
+    }
+  }
   cat(sprintf("  Elapsed time:    %.1f seconds\n", elapsed))
   if (!is.null(last_cycle$html_path)) cat(sprintf("  Report:          %s\n", last_cycle$html_path))
   cat("=================================================================\n")

@@ -37,6 +37,46 @@ test_that("resolve_player_ids is deterministic across repeated calls", {
   expect_true(grepl("^ply_|^[0-9]+$", out1$player_id[[1]]))
 })
 
+test_that(".deterministic_player_hash returns row-wise hashes for vector input", {
+  skip_if_not(exists(".deterministic_player_hash", mode = "function"))
+
+  ids <- .deterministic_player_hash(
+    name = c("Alpha Star", "Beta Guard"),
+    team = c("BOS", "LAL")
+  )
+
+  expect_equal(length(ids), 2L)
+  expect_true(all(grepl("^ply_", ids)))
+  expect_false(identical(ids[[1]], ids[[2]]))
+})
+
+test_that("resolve_player_ids ignores internal ply_* source ids for props", {
+  skip_if_not(exists("resolve_player_ids", mode = "function"))
+
+  tmp_dir <- tempfile("registry_test_internal_")
+  dir.create(tmp_dir, recursive = TRUE)
+  old_players <- get(".registry_players_path", envir = .GlobalEnv)
+  old_teams <- get(".registry_teams_path", envir = .GlobalEnv)
+  assign(".registry_players_path", file.path(tmp_dir, "registry_players.csv"), envir = .GlobalEnv)
+  assign(".registry_teams_path", file.path(tmp_dir, "registry_teams.csv"), envir = .GlobalEnv)
+  on.exit({
+    assign(".registry_players_path", old_players, envir = .GlobalEnv)
+    assign(".registry_teams_path", old_teams, envir = .GlobalEnv)
+    unlink(tmp_dir, recursive = TRUE, force = TRUE)
+  }, add = TRUE)
+
+  raw <- data.frame(
+    player_id = c("ply_aaaaaaaaaaaa", "ply_aaaaaaaaaaaa"),
+    player_name = c("Alpha Star", "Beta Guard"),
+    team = c("BOS", "LAL"),
+    stringsAsFactors = FALSE
+  )
+
+  out <- resolve_player_ids(raw)
+  expect_equal(length(unique(out$player_id)), 2L)
+  expect_true(all(grepl("^ply_", out$player_id)))
+})
+
 test_that("normalize_player_props_schema returns canonical columns", {
   skip_if_not(exists("normalize_player_props_schema", mode = "function"))
 

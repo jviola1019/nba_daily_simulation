@@ -94,6 +94,21 @@ CALIBRATION_METHOD <- "iso"
 ## Pre-trained ensemble calibration model path
 ENSEMBLE_CALIBRATION_FILE <- "calibration/calibration_models/ensemble_calibration_nba.rds"
 
+## Post-shrinkage gating calibration (institutional publish layer).
+## This calibrates the published probability after market blending.
+GATING_CALIBRATION_ENABLED <- TRUE
+GATING_CALIBRATION_METHODS <- c("logistic", "beta")
+GATING_CALIBRATION_MODEL_DIR <- file.path("calibration", "calibration_models", "gating")
+GATING_CALIBRATION_MIN_ROWS <- 75L
+
+## Backtest label policy for pushes (stat == line).
+## "exclude" = remove from Bernoulli metrics/calibration (recommended).
+## "half" = map push to 0.5.
+## "under" = map push to 0.
+BACKTEST_PUSH_POLICY <- "exclude"
+BACKTEST_INTEGRITY_SAMPLE_N <- 50L
+BACKTEST_INTEGRITY_LOG_FILE <- file.path("run_logs", "integrity_audit_log.csv")
+
 ## =============================================================================
 ## MARKET INTEGRATION / SHRINKAGE
 ## =============================================================================
@@ -185,6 +200,21 @@ ODDS_API_MARKETS <- c("player_points", "player_rebounds", "player_assists")
 
 ## Preferred bookmakers (order matters — first match preferred)
 ODDS_API_BOOKMAKERS <- c("draftkings", "fanduel", "betmgm", "caesars")
+## Player-prop source priority. The first source is treated as operational
+## primary and can be promoted/failover at runtime when unavailable.
+## Supported: "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive"
+PROP_LINE_SOURCES <- c("rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
+## Keep all bookmaker rows in market outputs (TRUE) or collapse to best-book
+## per market key using ODDS_API_BOOKMAKERS priority (FALSE).
+INCLUDE_ALL_BOOKMAKER_LINES <- TRUE
+## Multi-source game-line ingestion priority for team markets.
+## Supported: "odds_api", "espn"
+GAME_LINE_SOURCES <- c("espn", "odds_api")
+## Feed health and source-switch governance log.
+FEED_HEALTH_LOG_FILE <- file.path("run_logs", "feed_health_log.csv")
+## Require historical player logs before running projections. When TRUE,
+## score runs hard-stop if no historical logs are available after provider retries.
+REQUIRE_HISTORICAL_LOGS <- TRUE
 
 ## Sport key for The Odds API
 ODDS_API_SPORT <- "basketball_nba"
@@ -312,6 +342,77 @@ OUTPUT_DIR <- "output"
 SAVE_DETAILED_RESULTS <- TRUE
 GENERATE_HTML_REPORTS <- TRUE
 VERBOSE <- TRUE
+## Statistics panel settings (reporting/backtest diagnostics)
+STATS_LOOKBACK_DAYS <- 180L
+STATS_K_FOLDS <- 5L
+SEASON_BACKTEST_RESULTS_DIR <- file.path("backtest", "results")
+## Maximum day span to fetch via ESPN summary fallback provider when primary
+## historical APIs are unavailable.
+ESPN_LOG_PROVIDER_MAX_DAYS <- 60L
+## Pre-publish hard gate: require complete data coverage before writing report.
+PUBLISH_REQUIRE_COMPLETE_DATA <- TRUE
+## Minimum prop rows expected per active game before publish.
+PUBLISH_MIN_PROPS_PER_GAME <- 5L
+## Require team markets table before publish.
+PUBLISH_REQUIRE_TEAM_MARKETS <- TRUE
+## Require at least one backtest CSV before publish.
+PUBLISH_REQUIRE_BACKTEST_CSV <- TRUE
+## Backtest CSV minimum row and resolved-outcome thresholds for publish.
+PUBLISH_MIN_BACKTEST_ROWS <- 50L
+PUBLISH_MIN_BACKTEST_RESOLVED <- 25L
+## Institutional publish-state policy.
+## State A: execution enabled
+## State B: research-only publish (execution disabled)
+## State C: hard-fail (structural integrity failure)
+PUBLISH_REQUIRED_GAME_COVERAGE_PCT <- 0.95
+PUBLISH_PRIMARY_BOOKS <- c("draftkings", "fanduel", "betmgm", "caesars")
+PUBLISH_BENCHMARK_BOOK <- "draftkings"
+PUBLISH_REQUIRE_BENCHMARK_BOOK <- TRUE
+PUBLISH_REQUIRED_PLAYER_MARKETS <- c("points", "rebounds", "assists")
+PUBLISH_REQUIRED_TEAM_MARKETS <- c("team_totals", "spreads", "h2h")
+## Rolling integrity window: use last 30 days OR last 200 slates (larger sample).
+PUBLISH_ROLLING_DAYS <- 30L
+PUBLISH_ROLLING_SLATES <- 200L
+PUBLISH_ROLLING_MAX_BRIER <- 0.27
+PUBLISH_ROLLING_MAX_LOGLOSS <- 0.70
+PUBLISH_ROLLING_MIN_CLV_DELTA <- 0.00
+PUBLISH_CALIBRATION_SLOPE_MIN <- 0.75
+PUBLISH_CALIBRATION_SLOPE_MAX <- 1.25
+PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX <- 0.20
+## Governance anchor period (fixed benchmark window).
+PUBLISH_BENCHMARK_PERIOD_START <- as.Date("2024-10-01")
+PUBLISH_BENCHMARK_PERIOD_END <- as.Date("2025-06-30")
+## Benchmark-book usage policy.
+SHRINKAGE_USE_BENCHMARK_BOOK <- TRUE
+SHRINKAGE_BENCHMARK_BOOK <- "draftkings"
+BACKTEST_BENCHMARK_BOOK <- "draftkings"
+BACKTEST_REQUIRE_BENCHMARK_BOOK <- TRUE
+## Automatic retraining/recalibration when governance gates fail.
+AUTO_RETRAIN_ON_GOVERNANCE_FAIL <- TRUE
+AUTO_RETRAIN_MAX_ATTEMPTS <- 1L
+AUTO_RETRAIN_MIN_ROWS <- 250L
+AUTO_RETRAIN_MIN_RESOLVED <- 150L
+AUTO_RETRAIN_MIN_SPAN_DAYS <- 30L
+AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW <- TRUE
+AUTO_RETRAIN_MODEL_DIR <- file.path("calibration", "calibration_models")
+AUTO_RETRAIN_LOG_FILE <- file.path("run_logs", "retraining_log.csv")
+AUTO_RETRAIN_SKIP_WARN_AFTER <- 1L
+AUTO_RETRAIN_SKIP_SEVERE_AFTER <- 3L
+AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER <- 7L
+AUTO_RETRAIN_STALE_DAYS_HARD_FAIL <- 14L
+## Reuse last-known-good calibration models when fresh retraining is skipped.
+GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK <- TRUE
+## During retraining-pending periods, dampen published research probabilities by
+## increasing effective market shrinkage toward this target.
+RESEARCH_PENDING_SHRINKAGE_ENABLE <- TRUE
+RESEARCH_PENDING_SHRINKAGE_TARGET <- 0.75
+## When resolved backtest volume is low, optionally backfill missing historical
+## snapshots from cached historical lines and box scores.
+BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED <- TRUE
+BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS <- 30L
+BACKTEST_AUTO_BACKFILL_MAX_DATES <- 14L
+BACKTEST_AUTO_BACKFILL_SIMS <- BACKTEST_TRIALS
+BACKTEST_BACKFILL_LOG_FILE <- file.path("run_logs", "backfill_log.csv")
 
 ## Watch mode defaults
 WATCH_POLL_SECONDS_DEFAULT <- 120
@@ -345,6 +446,9 @@ TIMEZONE <- "America/New_York"
 ## Default run-date cutoff hour (local TIMEZONE). Before this hour, default
 ## date resolves to prior day unless a date is explicitly passed on CLI.
 DEFAULT_RUN_DATE_CUTOFF_HOUR <- 6L
+## When requested/default run date has no games, search forward this many days
+## for the next available NBA slate before hard-stopping.
+NEXT_GAME_LOOKAHEAD_DAYS <- 7L
 
 ## =============================================================================
 ## CONFIGURATION VALIDATION
@@ -394,6 +498,33 @@ DEFAULT_RUN_DATE_CUTOFF_HOUR <- 6L
   if (!is.numeric(ODDS_CACHE_TTL_MINUTES_LIVE) || ODDS_CACHE_TTL_MINUTES_LIVE < 0) {
     errors <- c(errors, sprintf("ODDS_CACHE_TTL_MINUTES_LIVE=%s is invalid. Must be >= 0.", ODDS_CACHE_TTL_MINUTES_LIVE))
   }
+  if (!is.logical(INCLUDE_ALL_BOOKMAKER_LINES) || length(INCLUDE_ALL_BOOKMAKER_LINES) != 1) {
+    errors <- c(errors, sprintf("INCLUDE_ALL_BOOKMAKER_LINES=%s is invalid. Must be TRUE/FALSE.", INCLUDE_ALL_BOOKMAKER_LINES))
+  }
+  if (!is.character(PROP_LINE_SOURCES) || length(PROP_LINE_SOURCES) < 1) {
+    errors <- c(errors, "PROP_LINE_SOURCES must be a non-empty character vector.")
+  } else {
+    allowed_prop_sources <- c("rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive")
+    bad_prop_sources <- setdiff(tolower(PROP_LINE_SOURCES), allowed_prop_sources)
+    if (length(bad_prop_sources) > 0) {
+      errors <- c(errors, sprintf("PROP_LINE_SOURCES has unsupported source(s): %s", paste(bad_prop_sources, collapse = ", ")))
+    }
+  }
+  if (!is.character(GAME_LINE_SOURCES) || length(GAME_LINE_SOURCES) < 1) {
+    errors <- c(errors, "GAME_LINE_SOURCES must be a non-empty character vector.")
+  } else {
+    allowed_sources <- c("odds_api", "espn")
+    bad_sources <- setdiff(tolower(GAME_LINE_SOURCES), allowed_sources)
+    if (length(bad_sources) > 0) {
+      errors <- c(errors, sprintf("GAME_LINE_SOURCES has unsupported source(s): %s", paste(bad_sources, collapse = ", ")))
+    }
+  }
+  if (!is.logical(REQUIRE_HISTORICAL_LOGS) || length(REQUIRE_HISTORICAL_LOGS) != 1) {
+    errors <- c(errors, sprintf("REQUIRE_HISTORICAL_LOGS=%s is invalid. Must be TRUE/FALSE.", REQUIRE_HISTORICAL_LOGS))
+  }
+  if (!is.character(FEED_HEALTH_LOG_FILE) || length(FEED_HEALTH_LOG_FILE) != 1 || !nzchar(FEED_HEALTH_LOG_FILE)) {
+    errors <- c(errors, "FEED_HEALTH_LOG_FILE must be a single non-empty path string.")
+  }
   if (!is.logical(LIVE_HIDE_FINISHED_GAMES) || length(LIVE_HIDE_FINISHED_GAMES) != 1) {
     errors <- c(errors, sprintf("LIVE_HIDE_FINISHED_GAMES=%s is invalid. Must be TRUE/FALSE.", LIVE_HIDE_FINISHED_GAMES))
   }
@@ -406,9 +537,195 @@ DEFAULT_RUN_DATE_CUTOFF_HOUR <- 6L
   if (!is.numeric(LIVE_BASE_PPM) || LIVE_BASE_PPM <= 0) {
     errors <- c(errors, sprintf("LIVE_BASE_PPM=%s is invalid. Must be > 0.", LIVE_BASE_PPM))
   }
+  if (!is.numeric(STATS_LOOKBACK_DAYS) || STATS_LOOKBACK_DAYS < 30) {
+    warnings <- c(warnings, sprintf("STATS_LOOKBACK_DAYS=%s is low. Recommend >= 30 for stable diagnostics.", STATS_LOOKBACK_DAYS))
+  }
+  if (!is.numeric(STATS_K_FOLDS) || STATS_K_FOLDS < 2) {
+    errors <- c(errors, sprintf("STATS_K_FOLDS=%s is invalid. Must be >= 2.", STATS_K_FOLDS))
+  }
+  if (!is.character(SEASON_BACKTEST_RESULTS_DIR) || !nzchar(SEASON_BACKTEST_RESULTS_DIR)) {
+    errors <- c(errors, "SEASON_BACKTEST_RESULTS_DIR must be a non-empty character path.")
+  }
+  if (!is.numeric(ESPN_LOG_PROVIDER_MAX_DAYS) || ESPN_LOG_PROVIDER_MAX_DAYS < 7) {
+    errors <- c(errors, sprintf("ESPN_LOG_PROVIDER_MAX_DAYS=%s is invalid. Must be >= 7.", ESPN_LOG_PROVIDER_MAX_DAYS))
+  }
+  if (!is.logical(PUBLISH_REQUIRE_COMPLETE_DATA) || length(PUBLISH_REQUIRE_COMPLETE_DATA) != 1) {
+    errors <- c(errors, sprintf("PUBLISH_REQUIRE_COMPLETE_DATA=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_COMPLETE_DATA))
+  }
+  if (!is.numeric(PUBLISH_MIN_PROPS_PER_GAME) || PUBLISH_MIN_PROPS_PER_GAME < 1) {
+    errors <- c(errors, sprintf("PUBLISH_MIN_PROPS_PER_GAME=%s is invalid. Must be >= 1.", PUBLISH_MIN_PROPS_PER_GAME))
+  }
+  if (!is.logical(PUBLISH_REQUIRE_TEAM_MARKETS) || length(PUBLISH_REQUIRE_TEAM_MARKETS) != 1) {
+    errors <- c(errors, sprintf("PUBLISH_REQUIRE_TEAM_MARKETS=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_TEAM_MARKETS))
+  }
+  if (!is.logical(PUBLISH_REQUIRE_BACKTEST_CSV) || length(PUBLISH_REQUIRE_BACKTEST_CSV) != 1) {
+    errors <- c(errors, sprintf("PUBLISH_REQUIRE_BACKTEST_CSV=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_BACKTEST_CSV))
+  }
+  if (!is.numeric(PUBLISH_MIN_BACKTEST_ROWS) || PUBLISH_MIN_BACKTEST_ROWS < 0) {
+    errors <- c(errors, sprintf("PUBLISH_MIN_BACKTEST_ROWS=%s is invalid. Must be >= 0.", PUBLISH_MIN_BACKTEST_ROWS))
+  }
+  if (!is.numeric(PUBLISH_MIN_BACKTEST_RESOLVED) || PUBLISH_MIN_BACKTEST_RESOLVED < 0) {
+    errors <- c(errors, sprintf("PUBLISH_MIN_BACKTEST_RESOLVED=%s is invalid. Must be >= 0.", PUBLISH_MIN_BACKTEST_RESOLVED))
+  }
+  if (!is.numeric(PUBLISH_REQUIRED_GAME_COVERAGE_PCT) || PUBLISH_REQUIRED_GAME_COVERAGE_PCT <= 0 || PUBLISH_REQUIRED_GAME_COVERAGE_PCT > 1) {
+    errors <- c(errors, sprintf("PUBLISH_REQUIRED_GAME_COVERAGE_PCT=%s is invalid. Must be in (0, 1].", PUBLISH_REQUIRED_GAME_COVERAGE_PCT))
+  }
+  if (!is.character(PUBLISH_PRIMARY_BOOKS) || length(PUBLISH_PRIMARY_BOOKS) < 1) {
+    errors <- c(errors, "PUBLISH_PRIMARY_BOOKS must be a non-empty character vector.")
+  }
+  if (!is.character(PUBLISH_BENCHMARK_BOOK) || length(PUBLISH_BENCHMARK_BOOK) != 1 || !nzchar(PUBLISH_BENCHMARK_BOOK)) {
+    errors <- c(errors, "PUBLISH_BENCHMARK_BOOK must be a single non-empty string.")
+  }
+  if (!is.logical(PUBLISH_REQUIRE_BENCHMARK_BOOK) || length(PUBLISH_REQUIRE_BENCHMARK_BOOK) != 1) {
+    errors <- c(errors, sprintf("PUBLISH_REQUIRE_BENCHMARK_BOOK=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_BENCHMARK_BOOK))
+  }
+  if (!is.character(PUBLISH_REQUIRED_PLAYER_MARKETS) || length(PUBLISH_REQUIRED_PLAYER_MARKETS) < 1) {
+    errors <- c(errors, "PUBLISH_REQUIRED_PLAYER_MARKETS must be a non-empty character vector.")
+  }
+  if (!is.character(PUBLISH_REQUIRED_TEAM_MARKETS) || length(PUBLISH_REQUIRED_TEAM_MARKETS) < 1) {
+    errors <- c(errors, "PUBLISH_REQUIRED_TEAM_MARKETS must be a non-empty character vector.")
+  }
+  if (!is.numeric(PUBLISH_ROLLING_DAYS) || PUBLISH_ROLLING_DAYS < 1) {
+    errors <- c(errors, sprintf("PUBLISH_ROLLING_DAYS=%s is invalid. Must be >= 1.", PUBLISH_ROLLING_DAYS))
+  }
+  if (!is.numeric(PUBLISH_ROLLING_SLATES) || PUBLISH_ROLLING_SLATES < 1) {
+    errors <- c(errors, sprintf("PUBLISH_ROLLING_SLATES=%s is invalid. Must be >= 1.", PUBLISH_ROLLING_SLATES))
+  }
+  if (!is.numeric(PUBLISH_ROLLING_MAX_BRIER) || PUBLISH_ROLLING_MAX_BRIER <= 0) {
+    errors <- c(errors, sprintf("PUBLISH_ROLLING_MAX_BRIER=%s is invalid. Must be > 0.", PUBLISH_ROLLING_MAX_BRIER))
+  }
+  if (!is.numeric(PUBLISH_ROLLING_MAX_LOGLOSS) || PUBLISH_ROLLING_MAX_LOGLOSS <= 0) {
+    errors <- c(errors, sprintf("PUBLISH_ROLLING_MAX_LOGLOSS=%s is invalid. Must be > 0.", PUBLISH_ROLLING_MAX_LOGLOSS))
+  }
+  if (!is.numeric(PUBLISH_ROLLING_MIN_CLV_DELTA)) {
+    errors <- c(errors, sprintf("PUBLISH_ROLLING_MIN_CLV_DELTA=%s is invalid. Must be numeric.", PUBLISH_ROLLING_MIN_CLV_DELTA))
+  }
+  if (!is.numeric(PUBLISH_CALIBRATION_SLOPE_MIN) || !is.numeric(PUBLISH_CALIBRATION_SLOPE_MAX) ||
+      PUBLISH_CALIBRATION_SLOPE_MIN <= 0 || PUBLISH_CALIBRATION_SLOPE_MAX <= 0 ||
+      PUBLISH_CALIBRATION_SLOPE_MIN > PUBLISH_CALIBRATION_SLOPE_MAX) {
+    errors <- c(errors, sprintf("Calibration slope bounds invalid: min=%s max=%s.", PUBLISH_CALIBRATION_SLOPE_MIN, PUBLISH_CALIBRATION_SLOPE_MAX))
+  }
+  if (!is.numeric(PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX) || PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX < 0) {
+    errors <- c(errors, sprintf("PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX=%s is invalid. Must be >= 0.", PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX))
+  }
+  if (!inherits(PUBLISH_BENCHMARK_PERIOD_START, "Date") || !inherits(PUBLISH_BENCHMARK_PERIOD_END, "Date") ||
+      is.na(PUBLISH_BENCHMARK_PERIOD_START) || is.na(PUBLISH_BENCHMARK_PERIOD_END) ||
+      PUBLISH_BENCHMARK_PERIOD_START > PUBLISH_BENCHMARK_PERIOD_END) {
+    errors <- c(errors, "PUBLISH_BENCHMARK_PERIOD_START/END must be valid Dates with start <= end.")
+  }
+  if (!is.logical(AUTO_RETRAIN_ON_GOVERNANCE_FAIL) || length(AUTO_RETRAIN_ON_GOVERNANCE_FAIL) != 1) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_ON_GOVERNANCE_FAIL=%s is invalid. Must be TRUE/FALSE.", AUTO_RETRAIN_ON_GOVERNANCE_FAIL))
+  }
+  if (!is.numeric(AUTO_RETRAIN_MAX_ATTEMPTS) || AUTO_RETRAIN_MAX_ATTEMPTS < 0) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_MAX_ATTEMPTS=%s is invalid. Must be >= 0.", AUTO_RETRAIN_MAX_ATTEMPTS))
+  }
+  if (!is.numeric(AUTO_RETRAIN_MIN_ROWS) || AUTO_RETRAIN_MIN_ROWS < 1) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_MIN_ROWS=%s is invalid. Must be >= 1.", AUTO_RETRAIN_MIN_ROWS))
+  }
+  if (!is.numeric(AUTO_RETRAIN_MIN_RESOLVED) || AUTO_RETRAIN_MIN_RESOLVED < 1) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_MIN_RESOLVED=%s is invalid. Must be >= 1.", AUTO_RETRAIN_MIN_RESOLVED))
+  }
+  if (!is.numeric(AUTO_RETRAIN_MIN_SPAN_DAYS) || AUTO_RETRAIN_MIN_SPAN_DAYS < 1) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_MIN_SPAN_DAYS=%s is invalid. Must be >= 1.", AUTO_RETRAIN_MIN_SPAN_DAYS))
+  }
+  if (!is.logical(AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW) || length(AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW) != 1) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW=%s is invalid. Must be TRUE/FALSE.", AUTO_RETRAIN_EXCLUDE_ROLLING_WINDOW))
+  }
+  if (!is.character(AUTO_RETRAIN_MODEL_DIR) || length(AUTO_RETRAIN_MODEL_DIR) != 1 || !nzchar(AUTO_RETRAIN_MODEL_DIR)) {
+    errors <- c(errors, "AUTO_RETRAIN_MODEL_DIR must be a single non-empty string.")
+  }
+  if (!is.character(AUTO_RETRAIN_LOG_FILE) || length(AUTO_RETRAIN_LOG_FILE) != 1 || !nzchar(AUTO_RETRAIN_LOG_FILE)) {
+    errors <- c(errors, "AUTO_RETRAIN_LOG_FILE must be a single non-empty string.")
+  }
+  if (!is.numeric(AUTO_RETRAIN_SKIP_WARN_AFTER) || AUTO_RETRAIN_SKIP_WARN_AFTER < 0) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_SKIP_WARN_AFTER=%s is invalid. Must be >= 0.", AUTO_RETRAIN_SKIP_WARN_AFTER))
+  }
+  if (!is.numeric(AUTO_RETRAIN_SKIP_SEVERE_AFTER) || AUTO_RETRAIN_SKIP_SEVERE_AFTER < 0) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_SKIP_SEVERE_AFTER=%s is invalid. Must be >= 0.", AUTO_RETRAIN_SKIP_SEVERE_AFTER))
+  }
+  if (!is.numeric(AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER) || AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER < 0) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER=%s is invalid. Must be >= 0.", AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER))
+  }
+  if (!is.numeric(AUTO_RETRAIN_STALE_DAYS_HARD_FAIL) || AUTO_RETRAIN_STALE_DAYS_HARD_FAIL < 1) {
+    errors <- c(errors, sprintf("AUTO_RETRAIN_STALE_DAYS_HARD_FAIL=%s is invalid. Must be >= 1.", AUTO_RETRAIN_STALE_DAYS_HARD_FAIL))
+  }
+  if (AUTO_RETRAIN_SKIP_WARN_AFTER > AUTO_RETRAIN_SKIP_SEVERE_AFTER ||
+      AUTO_RETRAIN_SKIP_SEVERE_AFTER > AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER) {
+    errors <- c(errors, sprintf(
+      "Retraining skip escalation is invalid: warn=%s severe=%s hard_fail=%s.",
+      AUTO_RETRAIN_SKIP_WARN_AFTER, AUTO_RETRAIN_SKIP_SEVERE_AFTER, AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER
+    ))
+  }
+  if (!is.logical(GATING_CALIBRATION_ENABLED) || length(GATING_CALIBRATION_ENABLED) != 1) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_ENABLED=%s is invalid. Must be TRUE/FALSE.", GATING_CALIBRATION_ENABLED))
+  }
+  if (!is.character(GATING_CALIBRATION_METHODS) || length(GATING_CALIBRATION_METHODS) < 1) {
+    errors <- c(errors, "GATING_CALIBRATION_METHODS must be a non-empty character vector.")
+  } else {
+    bad_gcal_methods <- setdiff(tolower(GATING_CALIBRATION_METHODS), c("logistic", "beta"))
+    if (length(bad_gcal_methods) > 0) {
+      errors <- c(errors, sprintf("Unsupported GATING_CALIBRATION_METHODS: %s", paste(bad_gcal_methods, collapse = ", ")))
+    }
+  }
+  if (!is.character(GATING_CALIBRATION_MODEL_DIR) || length(GATING_CALIBRATION_MODEL_DIR) != 1 || !nzchar(GATING_CALIBRATION_MODEL_DIR)) {
+    errors <- c(errors, "GATING_CALIBRATION_MODEL_DIR must be a single non-empty string.")
+  }
+  if (!is.numeric(GATING_CALIBRATION_MIN_ROWS) || GATING_CALIBRATION_MIN_ROWS < 30) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_MIN_ROWS=%s is invalid. Must be >= 30.", GATING_CALIBRATION_MIN_ROWS))
+  }
+  if (!is.logical(GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK) || length(GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK) != 1) {
+    errors <- c(errors, sprintf("GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK=%s is invalid. Must be TRUE/FALSE.", GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK))
+  }
+  if (!is.logical(RESEARCH_PENDING_SHRINKAGE_ENABLE) || length(RESEARCH_PENDING_SHRINKAGE_ENABLE) != 1) {
+    errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_ENABLE=%s is invalid. Must be TRUE/FALSE.", RESEARCH_PENDING_SHRINKAGE_ENABLE))
+  }
+  if (!is.numeric(RESEARCH_PENDING_SHRINKAGE_TARGET) ||
+      RESEARCH_PENDING_SHRINKAGE_TARGET < 0 || RESEARCH_PENDING_SHRINKAGE_TARGET > 1) {
+    errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_TARGET=%s is invalid. Must be in [0,1].", RESEARCH_PENDING_SHRINKAGE_TARGET))
+  }
+  if (!is.logical(BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED) || length(BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED) != 1) {
+    errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED=%s is invalid. Must be TRUE/FALSE.", BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED))
+  }
+  if (!is.numeric(BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS) || BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS < 1) {
+    errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS=%s is invalid. Must be >= 1.", BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS))
+  }
+  if (!is.numeric(BACKTEST_AUTO_BACKFILL_MAX_DATES) || BACKTEST_AUTO_BACKFILL_MAX_DATES < 1) {
+    errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_MAX_DATES=%s is invalid. Must be >= 1.", BACKTEST_AUTO_BACKFILL_MAX_DATES))
+  }
+  if (!is.numeric(BACKTEST_AUTO_BACKFILL_SIMS) || BACKTEST_AUTO_BACKFILL_SIMS < 100) {
+    errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_SIMS=%s is invalid. Must be >= 100.", BACKTEST_AUTO_BACKFILL_SIMS))
+  }
+  if (!is.character(BACKTEST_BACKFILL_LOG_FILE) || length(BACKTEST_BACKFILL_LOG_FILE) != 1 || !nzchar(BACKTEST_BACKFILL_LOG_FILE)) {
+    errors <- c(errors, "BACKTEST_BACKFILL_LOG_FILE must be a single non-empty string.")
+  }
+  if (!is.character(BACKTEST_PUSH_POLICY) || length(BACKTEST_PUSH_POLICY) != 1 ||
+      !tolower(BACKTEST_PUSH_POLICY) %in% c("exclude", "half", "under")) {
+    errors <- c(errors, sprintf("BACKTEST_PUSH_POLICY='%s' is invalid. Must be exclude/half/under.", BACKTEST_PUSH_POLICY))
+  }
+  if (!is.numeric(BACKTEST_INTEGRITY_SAMPLE_N) || BACKTEST_INTEGRITY_SAMPLE_N < 1) {
+    errors <- c(errors, sprintf("BACKTEST_INTEGRITY_SAMPLE_N=%s is invalid. Must be >= 1.", BACKTEST_INTEGRITY_SAMPLE_N))
+  }
+  if (!is.character(BACKTEST_INTEGRITY_LOG_FILE) || length(BACKTEST_INTEGRITY_LOG_FILE) != 1 || !nzchar(BACKTEST_INTEGRITY_LOG_FILE)) {
+    errors <- c(errors, "BACKTEST_INTEGRITY_LOG_FILE must be a single non-empty string.")
+  }
+  if (!is.logical(SHRINKAGE_USE_BENCHMARK_BOOK) || length(SHRINKAGE_USE_BENCHMARK_BOOK) != 1) {
+    errors <- c(errors, sprintf("SHRINKAGE_USE_BENCHMARK_BOOK=%s is invalid. Must be TRUE/FALSE.", SHRINKAGE_USE_BENCHMARK_BOOK))
+  }
+  if (!is.character(SHRINKAGE_BENCHMARK_BOOK) || length(SHRINKAGE_BENCHMARK_BOOK) != 1 || !nzchar(SHRINKAGE_BENCHMARK_BOOK)) {
+    errors <- c(errors, "SHRINKAGE_BENCHMARK_BOOK must be a single non-empty string.")
+  }
+  if (!is.character(BACKTEST_BENCHMARK_BOOK) || length(BACKTEST_BENCHMARK_BOOK) != 1 || !nzchar(BACKTEST_BENCHMARK_BOOK)) {
+    errors <- c(errors, "BACKTEST_BENCHMARK_BOOK must be a single non-empty string.")
+  }
+  if (!is.logical(BACKTEST_REQUIRE_BENCHMARK_BOOK) || length(BACKTEST_REQUIRE_BENCHMARK_BOOK) != 1) {
+    errors <- c(errors, sprintf("BACKTEST_REQUIRE_BENCHMARK_BOOK=%s is invalid. Must be TRUE/FALSE.", BACKTEST_REQUIRE_BENCHMARK_BOOK))
+  }
   if (!is.numeric(DEFAULT_RUN_DATE_CUTOFF_HOUR) ||
       DEFAULT_RUN_DATE_CUTOFF_HOUR < 0 || DEFAULT_RUN_DATE_CUTOFF_HOUR > 23) {
     errors <- c(errors, sprintf("DEFAULT_RUN_DATE_CUTOFF_HOUR=%s is invalid. Must be integer 0-23.", DEFAULT_RUN_DATE_CUTOFF_HOUR))
+  }
+  if (!is.numeric(NEXT_GAME_LOOKAHEAD_DAYS) || NEXT_GAME_LOOKAHEAD_DAYS < 1) {
+    errors <- c(errors, sprintf("NEXT_GAME_LOOKAHEAD_DAYS=%s is invalid. Must be >= 1.", NEXT_GAME_LOOKAHEAD_DAYS))
   }
   if (!CALIBRATION_METHOD %in% c("iso", "spline", "platt", "beta", "ensemble")) {
     errors <- c(errors, sprintf("CALIBRATION_METHOD='%s' is invalid.", CALIBRATION_METHOD))
@@ -454,6 +771,8 @@ if (interactive() || getOption("nba_sim.show_config", default = FALSE)) {
   cat(sprintf("  Max stake:       %.1f%%\n", MAX_STAKE * 100))
   cat(sprintf("  Injury mode:     %s\n", INJURY_MODE))
   cat(sprintf("  Min minutes:     %d\n", MIN_PROJECTED_MINUTES))
+  cat(sprintf("  Require logs:    %s\n", ifelse(REQUIRE_HISTORICAL_LOGS, "TRUE", "FALSE")))
+  cat(sprintf("  Publish gate:    %s\n", ifelse(PUBLISH_REQUIRE_COMPLETE_DATA, "TRUE", "FALSE")))
   cat(sprintf("  Live hide final: %s\n", ifelse(LIVE_HIDE_FINISHED_GAMES, "TRUE", "FALSE")))
   cat(sprintf("  Watch poll sec:  %d\n", WATCH_POLL_SECONDS_DEFAULT))
   cat("============================================\n\n")

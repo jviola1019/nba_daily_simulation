@@ -19,6 +19,8 @@ local({
   base_dir <- dirname(sys.frame(1)$ofile %||% getwd())
   for (src in c(
     file.path(base_dir, "R", "nba_utils.R"),
+    file.path(base_dir, "R", "publish_policy.R"),
+    file.path(base_dir, "R", "statistics_report.R"),
     file.path(base_dir, "NBAmetrics.R")
   )) {
     if (file.exists(src)) {
@@ -49,8 +51,8 @@ normalize_player_display <- function(prop_probs) {
     "game_id", "matchup", "player_id", "player_name", "team", "opponent",
     "stat_type", "line",
     "odds_over", "odds_under",
-    "prob_over", "prob_over_cal", "market_prob_over", "blended_prob_over", "ev_over", "stake_units_over", "stake_usd_over",
-    "prob_under", "market_prob_under", "blended_prob_under", "ev_under", "stake_units_under", "stake_usd_under",
+    "prob_over", "prob_over_cal", "market_prob_over", "blended_prob_over", "prob_over_recal", "ev_over", "stake_units_over", "stake_usd_over",
+    "prob_under", "market_prob_under", "blended_prob_under", "prob_under_recal", "ev_under", "stake_units_under", "stake_usd_under",
     "bookmaker", "last_update_utc", "is_stale"
   )
 
@@ -65,42 +67,67 @@ build_player_prop_table <- function(prop_probs) {
 
 build_player_recommendations <- function(player_table) {
   if (is.null(player_table) || nrow(player_table) == 0) return(tibble())
+  n <- nrow(player_table)
+  num_col <- function(nm) {
+    if (nm %in% names(player_table)) suppressWarnings(as.numeric(player_table[[nm]])) else rep(NA_real_, n)
+  }
+  chr_col <- function(nm) {
+    if (nm %in% names(player_table)) as.character(player_table[[nm]]) else rep(NA_character_, n)
+  }
+  lgl_col <- function(nm) {
+    if (nm %in% names(player_table)) as.logical(player_table[[nm]]) else rep(FALSE, n)
+  }
 
-  over <- player_table %>%
-    transmute(
-      recommendation_type = "player_prop",
-      selection = sprintf("%s %s Over %.1f", player_name, toupper(stat_type), line),
-      side = "over",
-      line = line,
-      odds = odds_over,
-      market_prob = market_prob_over,
-      model_prob = blended_prob_over,
-      ev = ev_over,
-      edge = blended_prob_over - market_prob_over,
-      stake_units = stake_units_over,
-      stake_usd = stake_usd_over,
-      bookmaker = bookmaker,
-      last_update_utc = last_update_utc,
-      is_stale = is_stale
-    )
+  stat <- tolower(chr_col("stat_type"))
+  line <- num_col("line")
+  player <- chr_col("player_name")
 
-  under <- player_table %>%
-    transmute(
-      recommendation_type = "player_prop",
-      selection = sprintf("%s %s Under %.1f", player_name, toupper(stat_type), line),
-      side = "under",
-      line = line,
-      odds = odds_under,
-      market_prob = market_prob_under,
-      model_prob = blended_prob_under,
-      ev = ev_under,
-      edge = blended_prob_under - market_prob_under,
-      stake_units = stake_units_under,
-      stake_usd = stake_usd_under,
-      bookmaker = bookmaker,
-      last_update_utc = last_update_utc,
-      is_stale = is_stale
-    )
+  model_prob_over <- dplyr::coalesce(num_col("prob_over_recal"), num_col("blended_prob_over"), num_col("prob_over_cal"), num_col("prob_over"))
+  model_prob_under <- dplyr::coalesce(num_col("prob_under_recal"), num_col("blended_prob_under"), num_col("prob_under"))
+  market_prob_over <- num_col("market_prob_over")
+  market_prob_under <- num_col("market_prob_under")
+
+  over <- tibble(
+    game_id = chr_col("game_id"),
+    market_key = paste0("player_", stat),
+    market_type = "player_prop",
+    stat_type = stat,
+    recommendation_type = "player_prop",
+    selection = sprintf("%s %s Over %.1f", player, toupper(stat), line),
+    side = "over",
+    line = line,
+    odds = num_col("odds_over"),
+    market_prob = market_prob_over,
+    model_prob = model_prob_over,
+    ev = num_col("ev_over"),
+    edge = model_prob_over - market_prob_over,
+    stake_units = num_col("stake_units_over"),
+    stake_usd = num_col("stake_usd_over"),
+    bookmaker = chr_col("bookmaker"),
+    last_update_utc = chr_col("last_update_utc"),
+    is_stale = lgl_col("is_stale")
+  )
+
+  under <- tibble(
+    game_id = chr_col("game_id"),
+    market_key = paste0("player_", stat),
+    market_type = "player_prop",
+    stat_type = stat,
+    recommendation_type = "player_prop",
+    selection = sprintf("%s %s Under %.1f", player, toupper(stat), line),
+    side = "under",
+    line = line,
+    odds = num_col("odds_under"),
+    market_prob = market_prob_under,
+    model_prob = model_prob_under,
+    ev = num_col("ev_under"),
+    edge = model_prob_under - market_prob_under,
+    stake_units = num_col("stake_units_under"),
+    stake_usd = num_col("stake_usd_under"),
+    bookmaker = chr_col("bookmaker"),
+    last_update_utc = chr_col("last_update_utc"),
+    is_stale = lgl_col("is_stale")
+  )
 
   bind_rows(over, under) %>%
     filter(!is.na(ev), ev > 0) %>%
@@ -130,8 +157,15 @@ build_team_recommendations <- function(team_table) {
   team_table %>%
     filter(!is.na(ev), ev > 0) %>%
     transmute(
+      game_id = as.character(game_id %||% event_id %||% NA_character_),
+      market_key = .pp_market_key_from_team(market_type),
+      market_type = tolower(as.character(market_type)),
       recommendation_type = "team_market",
-      selection = sprintf("%s @ %s | %s %s", away_team, home_team, toupper(market_type), side),
+      selection = ifelse(
+        !is.na(line),
+        sprintf("%s @ %s | %s %s %.1f", away_team, home_team, toupper(market_type), side, as.numeric(line)),
+        sprintf("%s @ %s | %s %s", away_team, home_team, toupper(market_type), side)
+      ),
       side = side,
       line = line,
       odds = odds,
@@ -146,6 +180,23 @@ build_team_recommendations <- function(team_table) {
       is_stale = is_stale
     ) %>%
     arrange(desc(ev))
+}
+
+.select_best_price_by_market <- function(df) {
+  if (is.null(df) || nrow(df) == 0) return(df)
+  if (!exists("american_to_decimal", mode = "function")) return(df)
+  group_cols <- intersect(c("scope", "game_id", "market_key", "selection", "side", "line"), names(df))
+  if (length(group_cols) == 0) return(df)
+  df %>%
+    mutate(
+      .dec = suppressWarnings(as.numeric(american_to_decimal(odds))),
+      .dec = ifelse(is.na(.dec) | !is.finite(.dec), -Inf, .dec)
+    ) %>%
+    group_by(across(all_of(group_cols))) %>%
+    arrange(desc(.dec), .by_group = TRUE) %>%
+    slice(1L) %>%
+    ungroup() %>%
+    dplyr::select(-.dec)
 }
 
 render_table_gt <- function(df, title = "Table", subtitle = NULL) {
@@ -185,10 +236,12 @@ build_data_quality_panel <- function(all_props, team_table, excluded_rows, fresh
   props <- all_props %||% tibble()
   teams <- team_table %||% tibble()
   excluded <- excluded_rows %||% tibble()
+  if (!"bookmaker" %in% names(props)) props$bookmaker <- NA_character_
+  if (!"bookmaker" %in% names(teams)) teams$bookmaker <- NA_character_
 
   book_cov <- bind_rows(
-    props %>% transmute(bookmaker = bookmaker, source_type = "player_props"),
-    teams %>% transmute(bookmaker = bookmaker, source_type = "team_markets")
+    props %>% transmute(bookmaker = as.character(bookmaker), source_type = "player_props"),
+    teams %>% transmute(bookmaker = as.character(bookmaker), source_type = "team_markets")
   ) %>%
     filter(!is.na(bookmaker), nzchar(bookmaker)) %>%
     count(source_type, bookmaker, sort = TRUE)
@@ -753,6 +806,7 @@ validate_outputs <- function(props_df,
   bookmaker = "Book", is_stale = "Stale?", matchup = "Matchup",
   home_team = "Home", away_team = "Away",
   market_type = "Market", side = "Side", odds = "Odds",
+  market_key = "Market Key",
   market_prob = "Mkt Prob", model_prob = "Model Prob",
   blended_prob = "Blended", ev = "EV", edge = "Edge",
   stake_units = "Stake (U)", stake_usd = "Stake ($)",
@@ -819,7 +873,12 @@ validate_outputs <- function(props_df,
   )
 }
 
-.build_recommendation_table <- function(player_table, team_table, live_table = tibble()) {
+.build_recommendation_table <- function(player_table,
+                                        team_table,
+                                        live_table = tibble(),
+                                        execution_enabled = TRUE,
+                                        staking_enabled = TRUE,
+                                        disabled_markets = tibble(game_id = character(), market_key = character())) {
   player_recs <- build_player_recommendations(player_table) %>%
     mutate(scope = "pregame_player")
   team_recs <- build_team_recommendations(team_table) %>%
@@ -839,9 +898,15 @@ validate_outputs <- function(props_df,
     if (!"stake_units" %in% names(lt)) lt$stake_units <- NA_real_
     if (!"stake_usd" %in% names(lt)) lt$stake_usd <- NA_real_
     if (!"live_type" %in% names(lt)) lt$live_type <- "live_market"
+    if (!"game_id" %in% names(lt)) lt$game_id <- NA_character_
+    if (!"market_type" %in% names(lt)) lt$market_type <- NA_character_
+    if (!"market_key" %in% names(lt)) lt$market_key <- tolower(as.character(lt$market_type))
     if (all(c("ev", "market_prob", "model_prob", "odds") %in% names(lt))) {
       live_recs <- lt %>%
         mutate(
+          game_id = as.character(game_id),
+          market_type = tolower(as.character(market_type)),
+          market_key = tolower(as.character(market_key)),
           ev = suppressWarnings(as.numeric(ev)),
           market_prob = suppressWarnings(as.numeric(market_prob)),
           model_prob = suppressWarnings(as.numeric(model_prob)),
@@ -856,6 +921,7 @@ validate_outputs <- function(props_df,
           scope = "live"
         ) %>%
         dplyr::select(any_of(c(
+          "game_id", "market_key", "market_type",
           "recommendation_type", "selection", "side", "line", "odds",
           "market_prob", "model_prob", "ev", "edge",
           "stake_units", "stake_usd", "bookmaker", "last_update_utc", "is_stale", "scope"
@@ -863,24 +929,72 @@ validate_outputs <- function(props_df,
     }
   }
 
-  out <- bind_rows(player_recs, team_recs, live_recs) %>%
+  out <- bind_rows(player_recs, team_recs, live_recs)
+
+  required_cols <- c(
+    "game_id", "market_key", "market_type",
+    "recommendation_type", "selection", "side", "line", "odds",
+    "market_prob", "model_prob", "ev", "edge",
+    "stake_units", "stake_usd", "bookmaker", "last_update_utc", "is_stale", "scope"
+  )
+  numeric_cols <- c("line", "odds", "market_prob", "model_prob", "ev", "edge", "stake_units", "stake_usd")
+  logical_cols <- c("is_stale")
+  for (nm in required_cols) {
+    if (!nm %in% names(out)) {
+      if (nm %in% numeric_cols) {
+        out[[nm]] <- NA_real_
+      } else if (nm %in% logical_cols) {
+        out[[nm]] <- FALSE
+      } else {
+        out[[nm]] <- NA_character_
+      }
+    }
+  }
+  out$game_id <- as.character(out$game_id)
+  out$market_key <- tolower(as.character(out$market_key))
+  out$market_type <- tolower(as.character(out$market_type))
+
+  if (!is.null(disabled_markets) && nrow(disabled_markets) > 0 &&
+      all(c("game_id", "market_key") %in% names(disabled_markets))) {
+    dm <- disabled_markets %>%
+      mutate(
+        game_id = as.character(game_id),
+        market_key = tolower(as.character(market_key))
+      ) %>%
+      distinct(game_id, market_key)
+    out <- out %>% anti_join(dm, by = c("game_id", "market_key"))
+  }
+  out <- .select_best_price_by_market(out)
+
+  out <- out %>%
     mutate(
-      selection = if ("selection" %in% names(.)) as.character(selection) else ""
+      selection = as.character(selection)
     ) %>%
     mutate(
       warning_implausible_edge = ifelse(!is.na(edge) & edge > (if (exists("MAX_EDGE")) MAX_EDGE else 0.10), "yes", "no"),
       warning_stale_price = ifelse(!is.na(is_stale) & is_stale, "yes", "no"),
       warning_low_liquidity = ifelse(!is.na(odds) & abs(as.numeric(odds)) > 600, "yes", "no"),
-      warning_injury_uncertainty = ifelse(grepl("questionable|doubtful", tolower(selection)), "yes", "no"),
-      rationale = sprintf(
-        "Blended P %.3f vs Market P %.3f; EV %.3f",
-        as.numeric(model_prob),
-        as.numeric(market_prob),
-        as.numeric(ev)
+      warning_injury_uncertainty = ifelse(!is.na(selection) & grepl("questionable|doubtful", tolower(selection)), "yes", "no"),
+      rationale = ifelse(
+        !is.na(model_prob) & !is.na(market_prob) & !is.na(ev),
+        sprintf(
+          "Blended P %.3f vs Market P %.3f; EV %.3f",
+          as.numeric(model_prob),
+          as.numeric(market_prob),
+          as.numeric(ev)
+        ),
+        ""
       )
     ) %>%
     filter(!is.na(ev), ev > 0) %>%
     arrange(desc(ev))
+
+  if (!isTRUE(staking_enabled)) {
+    for (nm in intersect(c("stake_units", "stake_usd"), names(out))) out[[nm]] <- NA_real_
+  }
+  if (!isTRUE(execution_enabled)) {
+    return(tibble())
+  }
 
   out
 }
@@ -891,24 +1005,74 @@ render_nba_latest_html <- function(results,
   run_date <- as.Date(run_date)
   dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
 
+  publish_policy <- results$publish_policy %||% list(
+    state = "A",
+    execution_enabled = TRUE,
+    staking_enabled = TRUE,
+    recommendations_enabled = TRUE,
+    disabled_markets = tibble(),
+    dq_rows = tibble(),
+    governance_rows = tibble()
+  )
+  publish_state <- as.character(publish_policy$state %||% "A")
+  execution_enabled <- isTRUE(publish_policy$execution_enabled %||% TRUE)
+  staking_enabled <- isTRUE(publish_policy$staking_enabled %||% TRUE)
+  recommendations_enabled <- isTRUE(publish_policy$recommendations_enabled %||% execution_enabled)
+  disabled_markets <- publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
+  state_label <- dplyr::case_when(
+    publish_state == "A" ~ "State A - Full Publish (Execution Ready)",
+    publish_state == "B" ~ "State B - Research-Only Publish",
+    publish_state == "C" ~ "State C - Hard Fail",
+    TRUE ~ paste("State", publish_state)
+  )
+
   player_table <- .sanitize_unknown_strings(.collect_player_table(results))
   team_table <- .sanitize_unknown_strings(build_team_market_table(results$team_market_table %||% tibble()))
   live_table <- .sanitize_unknown_strings(.collect_live_table(results))
+
+  if (!isTRUE(staking_enabled)) {
+    for (nm in intersect(c("stake_units_over", "stake_usd_over", "stake_units_under", "stake_usd_under"), names(player_table))) {
+      player_table[[nm]] <- NA_real_
+    }
+    for (nm in intersect(c("stake_units", "stake_usd"), names(team_table))) {
+      team_table[[nm]] <- NA_real_
+    }
+    for (nm in intersect(c("stake_units", "stake_usd"), names(live_table))) {
+      live_table[[nm]] <- NA_real_
+    }
+  }
 
   ## Strip internal IDs from display tables (keep originals for validation)
   player_table_display <- .strip_id_cols(player_table)
   team_table_display <- .strip_id_cols(team_table)
   live_table_display <- .strip_id_cols(live_table)
 
-  recommendations <- .sanitize_unknown_strings(.build_recommendation_table(player_table, team_table, live_table))
-  best_recs <- recommendations %>% slice_head(n = 25)
+  recommendations <- .sanitize_unknown_strings(.build_recommendation_table(
+    player_table,
+    team_table,
+    live_table,
+    execution_enabled = isTRUE(recommendations_enabled),
+    staking_enabled = isTRUE(staking_enabled),
+    disabled_markets = disabled_markets
+  ))
+  if (!isTRUE(recommendations_enabled)) {
+    best_recs <- tibble()
+  } else {
+    best_recs <- recommendations %>% slice_head(n = 25)
+  }
+
+  validation_hard_fail <- if (!is.null(publish_policy$state)) {
+    identical(as.character(publish_policy$state), "C")
+  } else {
+    TRUE
+  }
 
   validation <- validate_outputs(
     props_df = player_table,
     teams_df = team_table,
     live_df = live_table,
     debug_path = file.path(dirname(output_path), "debug_last.rds"),
-    hard_fail = TRUE
+    hard_fail = validation_hard_fail
   )
 
   props_fresh <- .freshness_summary(player_table, "last_update_utc")
@@ -923,6 +1087,7 @@ render_nba_latest_html <- function(results,
     metric = c(
       "Run timestamp", "Run timestamp UTC", "League date", "Model version hash",
       "Calibration method", "Shrinkage", "Kelly fraction", "Max stake",
+      "Publish state", "Execution enabled", "Staking enabled",
       "Games", "Player props rows", "Team markets rows", "Live rows", "Best recommendations"
     ),
     value = c(
@@ -934,6 +1099,9 @@ render_nba_latest_html <- function(results,
       sprintf("%.2f", SHRINKAGE %||% NA_real_),
       sprintf("%.3f", KELLY_FRACTION %||% NA_real_),
       sprintf("%.3f", MAX_STAKE %||% NA_real_),
+      state_label,
+      ifelse(execution_enabled, "yes", "no"),
+      ifelse(staking_enabled, "yes", "no"),
       as.character(n_games),
       as.character(nrow(player_table)),
       as.character(nrow(team_table)),
@@ -957,13 +1125,84 @@ render_nba_latest_html <- function(results,
     freshness = results$prop_freshness %||% list()
   )
 
+  policy_dq_tbl <- publish_policy$dq_rows %||% tibble()
+  if (!is.data.frame(policy_dq_tbl)) policy_dq_tbl <- tibble()
+  if (!all(c("severity", "category", "message") %in% names(policy_dq_tbl))) {
+    policy_dq_tbl <- tibble()
+  }
+  if (nrow(policy_dq_tbl) > 0) {
+    policy_dq_tbl <- policy_dq_tbl %>%
+      mutate(
+        section = "Publish Policy",
+        metric = sprintf("[%s] %s", toupper(as.character(severity %||% "")), as.character(category %||% "policy")),
+        value = as.character(message %||% "")
+      ) %>%
+      dplyr::select(section, metric, value)
+  } else {
+    policy_dq_tbl <- tibble(section = character(), metric = character(), value = character())
+  }
+  governance_tbl <- publish_policy$governance_rows %||% tibble()
+  if (!is.data.frame(governance_tbl)) governance_tbl <- tibble()
+  if (!all(c("metric", "value") %in% names(governance_tbl))) {
+    governance_tbl <- tibble(metric = character(), value = character())
+  }
+  governance_tbl <- governance_tbl %>%
+    mutate(
+      section = "Governance",
+      metric = as.character(metric),
+      value = as.character(value)
+    ) %>%
+    dplyr::select(section, metric, value)
+
   data_quality_tbl <- bind_rows(
     metadata_tbl %>% mutate(section = "Run Metadata"),
     tibble(
       section = "Data Freshness",
       metric = c("Props freshness summary", "Stale rows summary"),
       value = c(dq$freshness_line, dq$stale_line)
+    ),
+    governance_tbl,
+    policy_dq_tbl
+  )
+
+  stats_bundle <- if (exists("build_statistics_panel_data", mode = "function")) {
+    tryCatch(
+      build_statistics_panel_data(results = results, run_date = run_date),
+      error = function(e) {
+        tibble_msg <- tibble(metric = "Statistics error", value = conditionMessage(e))
+        list(details = tibble_msg, summary = tibble(), by_stat = tibble(), kfold = tibble(), anova = tibble(), ttest = tibble())
+      }
     )
+  } else {
+    list(
+      details = tibble(metric = "Statistics", value = "statistics_report.R not loaded"),
+      summary = tibble(),
+      by_stat = tibble(),
+      kfold = tibble(),
+      anova = tibble(),
+      ttest = tibble()
+    )
+  }
+  stats_details_tbl <- stats_bundle$details %||% tibble()
+  stats_summary_tbl <- stats_bundle$summary %||% tibble()
+  stats_by_stat_tbl <- stats_bundle$by_stat %||% tibble()
+  stats_kfold_tbl <- stats_bundle$kfold %||% tibble()
+  stats_anova_tbl <- stats_bundle$anova %||% tibble()
+  stats_ttest_tbl <- stats_bundle$ttest %||% tibble()
+
+  statistics_html <- paste0(
+    "<div class=\"panel-head\"><div class=\"panel-title\">Statistics Metadata</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stats metadata\" oninput=\"filterScopedRows('stats-meta-table', this.value)\"></div>",
+    .render_df_table_html(stats_details_tbl, "stats-meta-table", "Statistics Context"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Season Backtest Summary</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search summary\" oninput=\"filterScopedRows('stats-summary-table', this.value)\"></div>",
+    .render_df_table_html(stats_summary_tbl, "stats-summary-table", "Backtest Accuracy and Calibration"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Backtest by Stat Type</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stat metrics\" oninput=\"filterScopedRows('stats-by-stat-table', this.value)\"></div>",
+    .render_df_table_html(stats_by_stat_tbl, "stats-by-stat-table", "Per-Stat Accuracy / Brier / LogLoss"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">K-Fold Diagnostics</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search folds\" oninput=\"filterScopedRows('stats-kfold-table', this.value)\"></div>",
+    .render_df_table_html(stats_kfold_tbl, "stats-kfold-table", "Blocked K-Fold Metrics (Fold 0 = mean)"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">ANOVA Significance Tests</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search ANOVA\" oninput=\"filterScopedRows('stats-anova-table', this.value)\"></div>",
+    .render_df_table_html(stats_anova_tbl, "stats-anova-table", "Variance and Significance on Player/Team Data"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">T-Test Significance Tests</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search t-tests\" oninput=\"filterScopedRows('stats-ttest-table', this.value)\"></div>",
+    .render_df_table_html(stats_ttest_tbl, "stats-ttest-table", "Pairwise Significance Tests on Backtest/Log Splits")
   )
 
   methodology_html <- paste0(
@@ -1009,16 +1248,22 @@ render_nba_latest_html <- function(results,
     "<div class=\"kpi\"><div class=\"k\">Team Markets</div><div class=\"v\">", nrow(team_table), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Live Rows</div><div class=\"v\">", nrow(live_table), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Validation</div><div class=\"v\">", if (validation$ok) "PASS" else "FAIL", "</div></div>",
+    "<div class=\"kpi\"><div class=\"k\">Publish</div><div class=\"v\">", .escape_html(publish_state), "</div></div>",
+    "<div class=\"kpi\"><div class=\"k\">Execution</div><div class=\"v\">", ifelse(execution_enabled, "ON", "OFF"), "</div></div>",
     "</div></section>",
     "<nav class=\"tabs\">",
     "<button class=\"tab active\" data-panel=\"player-props\" onclick=\"switchTab(event)\">Player Props</button>",
     "<button class=\"tab\" data-panel=\"team-markets\" onclick=\"switchTab(event)\">Team Markets</button>",
     "<button class=\"tab\" data-panel=\"live-ingame\" onclick=\"switchTab(event)\">Live In-Game</button>",
     "<button class=\"tab\" data-panel=\"data-quality\" onclick=\"switchTab(event)\">Data Quality</button>",
+    "<button class=\"tab\" data-panel=\"statistics\" onclick=\"switchTab(event)\">Statistics</button>",
     "<button class=\"tab\" data-panel=\"methodology\" onclick=\"switchTab(event)\">Methodology</button>",
     "</nav>",
 
     "<section id=\"player-props\" class=\"panel active\">",
+    if (!isTRUE(recommendations_enabled)) {
+      "<div class=\"empty-state\">Execution Disabled: recommendations/staking are disabled for this publish state.</div>"
+    } else "",
     "<div class=\"panel-head\"><div class=\"panel-title\">Best Recommendations</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search recommendations\" oninput=\"filterScopedRows('best-recs-table', this.value)\"></div>",
     .render_df_table_html(.strip_id_cols(best_recs), "best-recs-table", "Governed +EV Recommendations"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Player Props Table</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search player props\" oninput=\"filterScopedRows('player-props-table', this.value)\"></div>",
@@ -1042,6 +1287,10 @@ render_nba_latest_html <- function(results,
     .render_df_table_html(freshness_tbl, "freshness-table", "Data Freshness"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Quality Notes</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search quality notes\" oninput=\"filterScopedRows('dq-table', this.value)\"></div>",
     .render_df_table_html(data_quality_tbl, "dq-table", "Quality Notes"),
+    "</section>",
+
+    "<section id=\"statistics\" class=\"panel\">",
+    statistics_html,
     "</section>",
 
     "<section id=\"methodology\" class=\"panel\">",

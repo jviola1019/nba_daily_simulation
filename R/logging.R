@@ -48,7 +48,7 @@ set_log_file <- function(path) {
   if (level < .nba_log_level) return(invisible(NULL))
 
   if (length(list(...)) > 0) {
-    if (grepl("%[sdifgxXoeEaA]", msg)) {
+    if (grepl("%[-+0-9.]*[sdifgxXoeEaA]", msg)) {
       msg <- tryCatch(sprintf(msg, ...), error = function(e) paste(msg, paste(..., collapse = " ")))
     } else {
       msg <- paste(msg, paste(..., collapse = " "))

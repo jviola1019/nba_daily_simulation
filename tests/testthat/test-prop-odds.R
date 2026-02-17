@@ -11,13 +11,91 @@ test_that("scrape_prop_lines exists as a function", {
 })
 
 test_that("scrape_prop_lines returns NULL gracefully with no sources", {
-  ## With no API key and no CSV, should return NULL without error
+  ## Force only unavailable sources to ensure graceful empty return.
   old_key <- Sys.getenv("ODDS_API_KEY")
+  old_sources <- if (exists("PROP_LINE_SOURCES", inherits = TRUE)) get("PROP_LINE_SOURCES", envir = .GlobalEnv) else NULL
   Sys.setenv(ODDS_API_KEY = "")
-  on.exit(Sys.setenv(ODDS_API_KEY = old_key))
+  assign("PROP_LINE_SOURCES", c("odds_api", "csv", "snapshot_archive"), envir = .GlobalEnv)
+  on.exit({
+    Sys.setenv(ODDS_API_KEY = old_key)
+    if (is.null(old_sources)) {
+      rm("PROP_LINE_SOURCES", envir = .GlobalEnv)
+    } else {
+      assign("PROP_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+    }
+  })
 
-  result <- scrape_prop_lines(book = "DraftKings", date = Sys.Date())
+  result <- scrape_prop_lines(
+    book = "DraftKings",
+    date = as.Date(Sys.Date()) + 2,
+    allow_empty = TRUE,
+    force_refresh = TRUE
+  )
   expect_true(is.null(result) || (is.data.frame(result) && nrow(result) == 0))
+})
+
+test_that(".parse_rotowire_props_html parses major-book rows and maps event IDs", {
+  skip_if_not(exists(".parse_rotowire_props_html", mode = "function"))
+
+  html <- paste(
+    '<script>',
+    'document.addEventListener("rwjs:ready", function(){',
+    'const dayNBA = "2099-12-25";',
+    'const prop = "pts";',
+    'const settings = {',
+    'data: [{"gameID":"g1","firstName":"Test","lastName":"Player","name":"Test Player","team":"BOS","opp":"@LAL","draftkings_pts":"25.5","draftkings_ptsOver":"-110","draftkings_ptsUnder":"-110","mgm_pts":"24.5","mgm_ptsOver":"+100","mgm_ptsUnder":"-120"}],',
+    'theme: "table-theme-odds"',
+    '};',
+    '});',
+    '</script>',
+    sep = "\n"
+  )
+
+  events <- tibble::tibble(
+    event_id = "evt1",
+    game_id = "evt1",
+    home_team = "Los Angeles Lakers",
+    away_team = "Boston Celtics",
+    commence_time_utc = "2099-12-25T00:00:00Z"
+  )
+
+  out <- .parse_rotowire_props_html(
+    html_text = html,
+    date = as.Date("2099-12-25"),
+    events = events
+  )
+
+  expect_true(is.data.frame(out))
+  expect_true(nrow(out) >= 2)
+  expect_true(all(out$event_id == "evt1"))
+  expect_true(all(out$stat_type == "points"))
+  expect_true(all(c("draftkings", "betmgm") %in% tolower(out$bookmaker)))
+  expect_true(isTRUE(attr(out, "event_ids_aligned")))
+})
+
+test_that(".parse_rotowire_props_html rejects page-date mismatch", {
+  skip_if_not(exists(".parse_rotowire_props_html", mode = "function"))
+
+  html <- paste(
+    '<script>',
+    'document.addEventListener("rwjs:ready", function(){',
+    'const dayNBA = "2099-12-25";',
+    'const prop = "ast";',
+    'const settings = {',
+    'data: [{"gameID":"g1","name":"Mismatch Player","team":"BOS","opp":"@LAL","draftkings_ast":"4.5","draftkings_astOver":"-105","draftkings_astUnder":"-115"}],',
+    'theme: "table-theme-odds"',
+    '};',
+    '});',
+    '</script>',
+    sep = "\n"
+  )
+
+  out <- .parse_rotowire_props_html(
+    html_text = html,
+    date = as.Date("2099-12-26"),
+    events = tibble::tibble()
+  )
+  expect_null(out)
 })
 
 ## =============================================================================
@@ -129,6 +207,43 @@ test_that("load_prop_odds_from_csv returns NULL for missing columns", {
   expect_null(result)
 })
 
+test_that("load_prop_odds_from_snapshot loads archived snapshot props", {
+  skip_if_not(exists("load_prop_odds_from_snapshot", mode = "function"))
+
+  td <- tempfile("snapshot_props_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  snap <- list(
+    list(
+      summaries = tibble::tibble(),
+      prop_probs = tibble::tibble(
+        event_id = "evt_snap_1",
+        game_id = "evt_snap_1",
+        player_id = "p_snap_1",
+        player_name = "Snapshot Player",
+        stat = "points",
+        line = 21.5,
+        over_odds = -110,
+        under_odds = -110,
+        sportsbook = "snapshot_book",
+        source = "csv"
+      ),
+      sim_list = list(),
+      game_id = "evt_snap_1",
+      home_team = "BOS",
+      away_team = "LAL"
+    )
+  )
+  saveRDS(snap, file.path(td, "simulation_results_2026-01-01.rds"))
+
+  out <- load_prop_odds_from_snapshot(as.Date("2026-01-01"), snapshot_dir = td)
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 1)
+  expect_equal(as.character(out$player_name[[1]]), "Snapshot Player")
+  expect_equal(tolower(as.character(out$source[[1]])), "snapshot_archive")
+})
+
 ## =============================================================================
 ## .nba_market_map tests
 ## =============================================================================
@@ -217,6 +332,256 @@ test_that(".select_best_book handles empty input", {
   )
   result <- .select_best_book(empty)
   expect_equal(nrow(result), 0)
+})
+
+test_that("theodds_load_all_props keeps all books when configured", {
+  skip_if_not(exists("theodds_load_all_props", mode = "function"))
+  skip_if_not(exists("theodds_list_events", mode = "function"))
+  skip_if_not(exists("theodds_event_props", mode = "function"))
+
+  old_events <- get("theodds_list_events", mode = "function")
+  old_props <- get("theodds_event_props", mode = "function")
+  old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
+
+  on.exit({
+    assign("theodds_list_events", old_events, envir = .GlobalEnv)
+    assign("theodds_event_props", old_props, envir = .GlobalEnv)
+    assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("theodds_list_events", function(date = Sys.Date(), api_key = "", sport = "basketball_nba") {
+    tibble::tibble(
+      event_id = "evt1",
+      game_id = "evt1",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      commence_time_utc = "2099-12-25T00:00:00Z"
+    )
+  }, envir = .GlobalEnv)
+
+  assign("theodds_event_props", function(event_id, api_key, ...) {
+    tibble::tibble(
+      event_id = c("evt1", "evt1"),
+      game_id = c("evt1", "evt1"),
+      commence_time_utc = c("2099-12-25T00:00:00Z", "2099-12-25T00:00:00Z"),
+      home_team = c("Boston Celtics", "Boston Celtics"),
+      away_team = c("Miami Heat", "Miami Heat"),
+      player_id = c(NA_character_, NA_character_),
+      player_name = c("Jayson Tatum", "Jayson Tatum"),
+      team = c("BOS", "BOS"),
+      stat_type = c("points", "points"),
+      line = c(27.5, 27.5),
+      odds_over = c(-110, -112),
+      odds_under = c(-110, -108),
+      bookmaker = c("draftkings", "fanduel"),
+      last_update_utc = c("2099-12-25T00:00:00Z", "2099-12-25T00:00:00Z"),
+      source = c("odds_api", "odds_api")
+    )
+  }, envir = .GlobalEnv)
+
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", TRUE, envir = .GlobalEnv)
+  out_all <- theodds_load_all_props(date = as.Date("2099-12-25"), api_key = "test", allow_empty = TRUE, force_refresh = TRUE)
+  expect_true(nrow(out_all$props) == 2)
+
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", FALSE, envir = .GlobalEnv)
+  out_best <- theodds_load_all_props(date = as.Date("2099-12-25"), api_key = "test", allow_empty = TRUE, force_refresh = TRUE)
+  expect_true(nrow(out_best$props) == 1)
+})
+
+test_that("theodds_load_all_props does not hard-stop stale lines for future slates", {
+  skip_if_not(exists("theodds_load_all_props", mode = "function"))
+  skip_if_not(exists("theodds_list_events", mode = "function"))
+  skip_if_not(exists("theodds_event_props", mode = "function"))
+
+  old_events <- get("theodds_list_events", mode = "function")
+  old_props <- get("theodds_event_props", mode = "function")
+  old_ttl <- if (exists("ODDS_STALENESS_TTL_MINUTES", inherits = TRUE)) get("ODDS_STALENESS_TTL_MINUTES", envir = .GlobalEnv) else 120
+  old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
+
+  on.exit({
+    assign("theodds_list_events", old_events, envir = .GlobalEnv)
+    assign("theodds_event_props", old_props, envir = .GlobalEnv)
+    assign("ODDS_STALENESS_TTL_MINUTES", old_ttl, envir = .GlobalEnv)
+    assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("theodds_list_events", function(date = Sys.Date(), api_key = "", sport = "basketball_nba") {
+    tibble::tibble(
+      event_id = "evt_future_1",
+      game_id = "evt_future_1",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      commence_time_utc = paste0(as.character(as.Date(date)), "T00:00:00Z")
+    )
+  }, envir = .GlobalEnv)
+
+  assign("theodds_event_props", function(event_id, api_key, ...) {
+    tibble::tibble(
+      event_id = "evt_future_1",
+      game_id = "evt_future_1",
+      commence_time_utc = "2099-12-25T00:00:00Z",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      player_id = NA_character_,
+      player_name = "Jayson Tatum",
+      team = "BOS",
+      stat_type = "points",
+      line = 27.5,
+      odds_over = -110,
+      odds_under = -110,
+      bookmaker = "draftkings",
+      last_update_utc = "2000-01-01T00:00:00Z",
+      source = "odds_api"
+    )
+  }, envir = .GlobalEnv)
+
+  assign("ODDS_STALENESS_TTL_MINUTES", 1, envir = .GlobalEnv)
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", TRUE, envir = .GlobalEnv)
+
+  future_date <- as.Date(Sys.Date()) + 2
+  out <- theodds_load_all_props(
+    date = future_date,
+    api_key = "test_key",
+    allow_empty = TRUE,
+    force_refresh = TRUE,
+    live_mode = FALSE
+  )
+
+  expect_false(isTRUE(out$hard_stop))
+  expect_true(nrow(out$props) == 1)
+})
+
+test_that("theodds_load_all_props soft-fails on Odds API rate limit", {
+  skip_if_not(exists("theodds_load_all_props", mode = "function"))
+  skip_if_not(exists("theodds_list_events", mode = "function"))
+
+  old_events <- get("theodds_list_events", mode = "function")
+
+  on.exit({
+    assign("theodds_list_events", old_events, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("theodds_list_events", function(...) {
+    if (exists(".odds_api_events_store")) {
+      .odds_api_events_store$last_events_status <- 429L
+    }
+    NULL
+  }, envir = .GlobalEnv)
+
+  out <- theodds_load_all_props(
+    date = as.Date("2099-12-25"),
+    api_key = "test_key",
+    allow_empty = FALSE,
+    force_refresh = TRUE,
+    live_mode = FALSE
+  )
+
+  expect_false(isTRUE(out$hard_stop))
+  expect_equal(nrow(out$props), 0)
+})
+
+test_that("load_team_markets_multi_source combines and honors include_all toggle", {
+  skip_if_not(exists("load_team_markets_multi_source", mode = "function"))
+  skip_if_not(exists("theodds_load_team_markets", mode = "function"))
+  skip_if_not(exists("espn_load_team_markets", mode = "function"))
+
+  old_odds <- get("theodds_load_team_markets", mode = "function")
+  old_espn <- get("espn_load_team_markets", mode = "function")
+  old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
+  old_sources <- if (exists("GAME_LINE_SOURCES", inherits = TRUE)) get("GAME_LINE_SOURCES", envir = .GlobalEnv) else c("odds_api", "espn")
+  old_books <- if (exists("ODDS_API_BOOKMAKERS", inherits = TRUE)) get("ODDS_API_BOOKMAKERS", envir = .GlobalEnv) else c("draftkings", "fanduel")
+
+  on.exit({
+    assign("theodds_load_team_markets", old_odds, envir = .GlobalEnv)
+    assign("espn_load_team_markets", old_espn, envir = .GlobalEnv)
+    assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
+    assign("GAME_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+    assign("ODDS_API_BOOKMAKERS", old_books, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("GAME_LINE_SOURCES", c("odds_api", "espn"), envir = .GlobalEnv)
+  assign("ODDS_API_BOOKMAKERS", c("draftkings", "fanduel"), envir = .GlobalEnv)
+
+  assign("theodds_load_team_markets", function(...) {
+    tibble::tibble(
+      event_id = "evt1", game_id = "evt1",
+      commence_time_utc = "2099-12-25T00:00:00Z",
+      home_team = "BOS", away_team = "MIA",
+      market_type = "spreads", side = "home", line = -2.5, odds = -110,
+      bookmaker = "draftkings", last_update_utc = "2099-12-25T00:00:00Z", source = "odds_api"
+    )
+  }, envir = .GlobalEnv)
+
+  assign("espn_load_team_markets", function(...) {
+    tibble::tibble(
+      event_id = "evt1", game_id = "evt1",
+      commence_time_utc = "2099-12-25T00:00:00Z",
+      home_team = "BOS", away_team = "MIA",
+      market_type = "spreads", side = "home", line = -2.5, odds = -110,
+      bookmaker = "Draft Kings", last_update_utc = "2099-12-25T00:00:00Z", source = "espn_scoreboard_odds"
+    )
+  }, envir = .GlobalEnv)
+
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", TRUE, envir = .GlobalEnv)
+  out_all <- load_team_markets_multi_source(date = as.Date("2099-12-25"))
+  expect_true(nrow(out_all) == 2)
+  expect_true(all(c("odds_api", "espn_scoreboard_odds") %in% tolower(out_all$source)))
+
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", FALSE, envir = .GlobalEnv)
+  out_best <- load_team_markets_multi_source(date = as.Date("2099-12-25"))
+  expect_true(nrow(out_best) == 1)
+  expect_equal(tolower(out_best$source[[1]]), "odds_api")
+})
+
+test_that("load_team_markets_multi_source aligns ESPN IDs to active schedule IDs", {
+  skip_if_not(exists("load_team_markets_multi_source", mode = "function"))
+  skip_if_not(exists("theodds_load_team_markets", mode = "function"))
+  skip_if_not(exists("espn_load_team_markets", mode = "function"))
+
+  old_odds <- get("theodds_load_team_markets", mode = "function")
+  old_espn <- get("espn_load_team_markets", mode = "function")
+  old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
+  old_sources <- if (exists("GAME_LINE_SOURCES", inherits = TRUE)) get("GAME_LINE_SOURCES", envir = .GlobalEnv) else c("odds_api", "espn")
+
+  on.exit({
+    assign("theodds_load_team_markets", old_odds, envir = .GlobalEnv)
+    assign("espn_load_team_markets", old_espn, envir = .GlobalEnv)
+    assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
+    assign("GAME_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("GAME_LINE_SOURCES", c("odds_api", "espn"), envir = .GlobalEnv)
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", TRUE, envir = .GlobalEnv)
+
+  assign("theodds_load_team_markets", function(...) tibble::tibble(), envir = .GlobalEnv)
+  assign("espn_load_team_markets", function(...) {
+    tibble::tibble(
+      event_id = "401999001", game_id = "401999001",
+      commence_time_utc = "2099-12-25T00:00:00Z",
+      home_team = "BOS", away_team = "MIA",
+      market_type = "h2h", side = "home", line = NA_real_, odds = -115,
+      bookmaker = "ESPN BET", last_update_utc = "2099-12-25T00:00:00Z", source = "espn_scoreboard_odds"
+    )
+  }, envir = .GlobalEnv)
+
+  schedule <- tibble::tibble(
+    game_id = "evt_odds_001",
+    game_date = as.Date("2099-12-25"),
+    home_team = "BOS",
+    away_team = "MIA",
+    commence_time_utc = "2099-12-25T00:00:00Z"
+  )
+
+  out <- load_team_markets_multi_source(
+    date = as.Date("2099-12-25"),
+    event_ids = "evt_odds_001",
+    schedule = schedule
+  )
+
+  expect_equal(nrow(out), 1)
+  expect_equal(as.character(out$event_id[[1]]), "evt_odds_001")
+  expect_equal(as.character(out$game_id[[1]]), "evt_odds_001")
+  expect_equal(as.character(out$source_event_id[[1]]), "401999001")
 })
 
 ## =============================================================================
@@ -480,6 +845,28 @@ test_that("safe_load_schedule returns empty for no-game date", {
   if (exists(".store_odds_api_events", mode = "function")) {
     .store_odds_api_events(NULL)
   }
+  ## Isolate from provider-interface tests that register mock providers globally.
+  old_provider_fetch_schedule <- if (exists("provider_fetch_schedule", mode = "function", inherits = TRUE)) {
+    get("provider_fetch_schedule", envir = .GlobalEnv)
+  } else {
+    NULL
+  }
+  on.exit({
+    if (is.null(old_provider_fetch_schedule)) {
+      if (exists("provider_fetch_schedule", envir = .GlobalEnv, inherits = FALSE)) {
+        rm("provider_fetch_schedule", envir = .GlobalEnv)
+      }
+    } else {
+      assign("provider_fetch_schedule", old_provider_fetch_schedule, envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+  assign(
+    "provider_fetch_schedule",
+    function(date, preferred = NULL, ...) {
+      list(provider = NA_character_, data = tibble::tibble(), attempts = tibble::tibble())
+    },
+    envir = .GlobalEnv
+  )
 
   sched <- safe_load_schedule(as.Date("2099-06-15"))
   expect_true(is.data.frame(sched))

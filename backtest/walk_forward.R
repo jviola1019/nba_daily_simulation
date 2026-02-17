@@ -26,6 +26,9 @@ if (!file.exists("config.R")) {
 source("config.R")
 source("NBAsimulation.R")
 source("NBAmarket.R")
+if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path("R", "backtest_integrity.R"))) {
+  source(file.path("R", "backtest_integrity.R"))
+}
 
 ## Determine date range
 start_date <- as.Date(.parse_bt_arg("start",
@@ -48,6 +51,52 @@ cat("=================================================================\n\n")
 ## =============================================================================
 ## CORE BACKTEST LOOP
 ## =============================================================================
+
+.select_backtest_benchmark_props <- function(df) {
+  if (is.null(df) || nrow(df) == 0) return(tibble())
+
+  benchmark_book <- if (exists("BACKTEST_BENCHMARK_BOOK")) {
+    tolower(as.character(BACKTEST_BENCHMARK_BOOK))
+  } else {
+    "draftkings"
+  }
+  require_benchmark <- if (exists("BACKTEST_REQUIRE_BENCHMARK_BOOK")) {
+    isTRUE(BACKTEST_REQUIRE_BENCHMARK_BOOK)
+  } else {
+    TRUE
+  }
+
+  out <- as_tibble(df)
+  if (!"bookmaker" %in% names(out) && "sportsbook" %in% names(out)) out$bookmaker <- out$sportsbook
+  if (!"bookmaker" %in% names(out)) out$bookmaker <- NA_character_
+  if (!"stat_type" %in% names(out) && "stat" %in% names(out)) out$stat_type <- out$stat
+  if (!"stat_type" %in% names(out)) out$stat_type <- NA_character_
+
+  group_cols <- intersect(c("event_id", "game_id", "player_id", "player_name", "stat_type", "line"), names(out))
+  if (length(group_cols) == 0) return(out)
+
+  out <- out %>%
+    mutate(
+      .book_lower = tolower(as.character(bookmaker)),
+      .is_benchmark = .book_lower == benchmark_book
+    ) %>%
+    group_by(across(all_of(group_cols)))
+
+  if (isTRUE(require_benchmark)) {
+    out <- out %>%
+      filter(any(.is_benchmark, na.rm = TRUE)) %>%
+      arrange(desc(.is_benchmark), .by_group = TRUE) %>%
+      slice(1L)
+  } else {
+    out <- out %>%
+      arrange(desc(.is_benchmark), .by_group = TRUE) %>%
+      slice(1L)
+  }
+
+  out %>%
+    ungroup() %>%
+    dplyr::select(-.book_lower, -.is_benchmark)
+}
 
 run_walk_forward <- function(start_date, end_date,
                              train_window_days = 90L,
@@ -112,8 +161,9 @@ run_walk_forward <- function(start_date, end_date,
         }
         res <- simulate_game_nb(gp, corr_matrix, gprops,
                                 CALIBRATION_METHOD, n_sim)
-        if (!is.null(res$prop_probs) && nrow(res$prop_probs) > 0) {
-          game_list[[length(game_list) + 1]] <- res$prop_probs %>%
+        bench_props <- .select_backtest_benchmark_props(res$prop_probs %||% tibble())
+        if (!is.null(bench_props) && nrow(bench_props) > 0) {
+          game_list[[length(game_list) + 1]] <- bench_props %>%
             mutate(game_date = game_date,
                    game_id = schedule$game_id[g])
         }
@@ -152,29 +202,99 @@ run_walk_forward <- function(start_date, end_date,
 resolve_backtest_outcomes <- function(bt_results, logs) {
   if (nrow(bt_results) == 0 || nrow(logs) == 0) return(bt_results)
 
-  ## Compute actual stats per player per game
-  actuals <- logs %>%
-    mutate(pra = points + rebounds + assists) %>%
-    dplyr::select(game_id, player_id, points, rebounds, assists, pra)
-
-  stat_cols <- c("points", "rebounds", "assists", "pra")
-
-  bt_results$actual_over <- NA_integer_
-  for (r in seq_len(nrow(bt_results))) {
-    pid  <- bt_results$player_id[r]
-    gid  <- bt_results$game_id[r]
-    stat <- bt_results$stat[r]
-    line <- bt_results$line[r]
-
-    if (!stat %in% stat_cols) next
-    actual_row <- actuals %>% filter(player_id == pid, game_id == gid)
-    if (nrow(actual_row) == 0) next
-
-    actual_val <- actual_row[[stat]][1]
-    bt_results$actual_over[r] <- as.integer(actual_val > line)
+  .norm_name <- function(x) {
+    x <- tolower(trimws(as.character(x)))
+    x <- gsub("[^a-z ]", "", x)
+    x <- gsub("\\s+", " ", x)
+    x
   }
 
-  bt_results
+  bt <- bt_results %>%
+    mutate(
+      game_id = as.character(game_id),
+      player_id = as.character(player_id),
+      game_date = as.Date(game_date),
+      stat = tolower(as.character(stat)),
+      line = suppressWarnings(as.numeric(line)),
+      .bt_name_norm = if ("player_name" %in% names(bt_results)) .norm_name(player_name) else NA_character_
+    )
+
+  actual_long <- logs %>%
+    mutate(
+      game_id = as.character(game_id),
+      player_id = as.character(player_id),
+      game_date = as.Date(game_date),
+      points = suppressWarnings(as.numeric(points)),
+      rebounds = suppressWarnings(as.numeric(rebounds)),
+      assists = suppressWarnings(as.numeric(assists)),
+      pra = points + rebounds + assists,
+      .log_name_norm = .norm_name(player_name)
+    ) %>%
+    dplyr::select(game_id, player_id, game_date, .log_name_norm, points, rebounds, assists, pra) %>%
+    tidyr::pivot_longer(
+      cols = c(points, rebounds, assists, pra),
+      names_to = "stat",
+      values_to = "actual_value"
+    ) %>%
+    mutate(stat = tolower(as.character(stat)))
+
+  ## Primary resolution: exact game_id + player_id + stat
+  bt <- bt %>%
+    left_join(
+      actual_long %>%
+        dplyr::select(game_id, player_id, stat, actual_value) %>%
+        distinct(game_id, player_id, stat, .keep_all = TRUE),
+      by = c("game_id", "player_id", "stat")
+    )
+
+  ## Secondary resolution: player_name + game_date + stat
+  unresolved <- which(is.na(bt$actual_value))
+  if (length(unresolved) > 0 && any(!is.na(bt$.bt_name_norm))) {
+    fallback <- actual_long %>%
+      filter(!is.na(game_date), !is.na(.log_name_norm), nzchar(.log_name_norm)) %>%
+      group_by(game_date, .log_name_norm, stat) %>%
+      summarise(actual_value_fb = first(actual_value), .groups = "drop")
+    fallback_plus1 <- actual_long %>%
+      filter(!is.na(game_date), !is.na(.log_name_norm), nzchar(.log_name_norm)) %>%
+      mutate(game_date = as.Date(game_date - 1L)) %>%
+      group_by(game_date, .log_name_norm, stat) %>%
+      summarise(actual_value_fb_plus1 = first(actual_value), .groups = "drop")
+    fallback_minus1 <- actual_long %>%
+      filter(!is.na(game_date), !is.na(.log_name_norm), nzchar(.log_name_norm)) %>%
+      mutate(game_date = as.Date(game_date + 1L)) %>%
+      group_by(game_date, .log_name_norm, stat) %>%
+      summarise(actual_value_fb_minus1 = first(actual_value), .groups = "drop")
+
+    bt_fb <- bt[unresolved, , drop = FALSE] %>%
+      left_join(
+        fallback,
+        by = c("game_date", ".bt_name_norm" = ".log_name_norm", "stat")
+      ) %>%
+      left_join(
+        fallback_plus1,
+        by = c("game_date", ".bt_name_norm" = ".log_name_norm", "stat")
+      ) %>%
+      left_join(
+        fallback_minus1,
+        by = c("game_date", ".bt_name_norm" = ".log_name_norm", "stat")
+      )
+    bt$actual_value[unresolved] <- dplyr::coalesce(
+      bt$actual_value[unresolved],
+      bt_fb$actual_value_fb,
+      bt_fb$actual_value_fb_plus1,
+      bt_fb$actual_value_fb_minus1
+    )
+  }
+
+  outcome <- resolve_prop_outcome(
+    actual_value = bt$actual_value,
+    line = bt$line,
+    push_policy = if (exists("BACKTEST_PUSH_POLICY")) BACKTEST_PUSH_POLICY else "exclude"
+  )
+  bt$actual_push <- suppressWarnings(as.integer(outcome$actual_push))
+  bt$actual_over <- suppressWarnings(as.numeric(outcome$actual_over))
+  bt %>%
+    dplyr::select(-.bt_name_norm)
 }
 
 ## =============================================================================
@@ -206,13 +326,25 @@ compute_backtest_metrics <- function(bt_results) {
 ## MAIN EXECUTION (when run as script)
 ## =============================================================================
 
-if (!interactive() && length(args) >= 0 &&
-    identical(basename(sys.frame(1)$ofile %||% ""), "walk_forward.R")) {
+is_walk_forward_main <- function() {
+  if (interactive()) return(FALSE)
+  argv <- commandArgs(trailingOnly = FALSE)
+  any(grepl("walk_forward\\.R$", argv))
+}
+
+if (is_walk_forward_main()) {
 
   bt_results <- run_walk_forward(start_date, end_date,
                                  train_window, n_sim)
 
   if (nrow(bt_results) > 0) {
+    logs_eval <- tryCatch(
+      safe_load_player_logs(start_date, end_date, force_refresh = FALSE),
+      error = function(e) tibble()
+    )
+    bt_results <- resolve_backtest_outcomes(bt_results, logs_eval)
+    metrics <- compute_backtest_metrics(bt_results)
+
     ## Save raw results
     out_dir <- file.path("backtest", "results")
     dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
@@ -221,10 +353,14 @@ if (!interactive() && length(args) >= 0 &&
     utils::write.csv(bt_results, out_file, row.names = FALSE)
     cat(sprintf("\nResults saved to: %s\n", out_file))
 
-    ## Print summary metrics (before outcome resolution)
+    ## Print summary metrics
     cat(sprintf("Total predictions: %d\n", nrow(bt_results)))
+    cat(sprintf("Resolved outcomes: %d\n", sum(!is.na(bt_results$actual_over))))
     cat(sprintf("Unique dates: %d\n", length(unique(bt_results$game_date))))
     cat(sprintf("Unique players: %d\n", length(unique(bt_results$player_id))))
+    cat(sprintf("Accuracy: %.3f\n", metrics$accuracy))
+    cat(sprintf("Brier: %.4f\n", metrics$brier))
+    cat(sprintf("LogLoss: %.4f\n", metrics$logloss))
   }
 
   cat("\nBacktest complete.\n")

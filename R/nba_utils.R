@@ -44,6 +44,17 @@
   "Washington Wizards"      = "WAS"
 )
 
+## Common short-name aliases seen in ESPN and sportsbook feeds.
+.nba_team_abbrev_alias <- c(
+  "LA Clippers"             = "LAC",
+  "L.A. Clippers"           = "LAC",
+  "LA Lakers"               = "LAL",
+  "L.A. Lakers"             = "LAL",
+  "N.Y. Knicks"             = "NYK",
+  "S.A. Spurs"              = "SAS",
+  "OKC Thunder"             = "OKC"
+)
+
 ## Convert full team name to standard 3-letter abbreviation.
 ## Returns the input unchanged if already an abbreviation or not found.
 nba_team_to_abbrev <- function(team) {
@@ -51,6 +62,11 @@ nba_team_to_abbrev <- function(team) {
     if (is.na(t)) return(NA_character_)
     ## Already an abbreviation?
     if (nchar(t) <= 3 && toupper(t) %in% .nba_team_abbrev) return(toupper(t))
+    ## Common aliases first
+    alias <- .nba_team_abbrev_alias[t]
+    if (!is.na(alias)) return(unname(alias))
+    idx_alias <- match(tolower(t), tolower(names(.nba_team_abbrev_alias)))
+    if (!is.na(idx_alias)) return(unname(.nba_team_abbrev_alias[idx_alias]))
     ## Look up full name
     abbr <- .nba_team_abbrev[t]
     if (!is.na(abbr)) return(unname(abbr))

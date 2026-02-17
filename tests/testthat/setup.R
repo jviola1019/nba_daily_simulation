@@ -61,6 +61,12 @@ tryCatch(source(file.path(project_root, "NBAmetrics.R")), error = function(e) {
 tryCatch(source(file.path(project_root, "R", "id_registry.R")), error = function(e) {
   message("Could not source id_registry.R: ", conditionMessage(e))
 })
+## Keep tests from mutating production registries.
+if (exists(".registry_players_path", inherits = TRUE) && exists(".registry_teams_path", inherits = TRUE)) {
+  assign(".registry_players_path", file.path(project_root, "tests", "testthat", "data", "registry_players.csv"), envir = .GlobalEnv)
+  assign(".registry_teams_path", file.path(project_root, "tests", "testthat", "data", "registry_teams.csv"), envir = .GlobalEnv)
+  dir.create(dirname(get(".registry_players_path", envir = .GlobalEnv)), recursive = TRUE, showWarnings = FALSE)
+}
 tryCatch(source(file.path(project_root, "R", "metrics_eval.R")), error = function(e) {
   message("Could not source metrics_eval.R: ", conditionMessage(e))
 })
@@ -82,6 +88,14 @@ tryCatch(source(file.path(project_root, "NBAsimulation.R")), error = function(e)
 ## Source market module
 tryCatch(source(file.path(project_root, "NBAmarket.R")), error = function(e) {
   message("Could not source NBAmarket.R: ", conditionMessage(e))
+})
+
+## Source statistics/report helpers
+tryCatch(source(file.path(project_root, "R", "statistics_report.R")), error = function(e) {
+  message("Could not source statistics_report.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "publish_policy.R")), error = function(e) {
+  message("Could not source publish_policy.R: ", conditionMessage(e))
 })
 
 ## Source prop odds API module

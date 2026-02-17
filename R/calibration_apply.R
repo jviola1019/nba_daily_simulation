@@ -31,6 +31,19 @@ select_calibrator_for_stat <- function(stat_type,
   if (nrow(idx) == 0) return(NULL)
   st <- tolower(as.character(stat_type))
   sub <- idx %>% filter(tolower(stat_type) == st)
+  ## Guard against unstable ultra-short-window calibrators.
+  if (all(c("train_start", "train_end") %in% names(sub)) && nrow(sub) > 0) {
+    min_span_days <- if (exists("AUTO_RETRAIN_MIN_SPAN_DAYS")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_SPAN_DAYS)) else 1L
+    if (is.na(min_span_days) || min_span_days < 1L) min_span_days <- 1L
+    sub <- sub %>%
+      mutate(
+        train_start = as.Date(train_start),
+        train_end = as.Date(train_end),
+        .span_days = suppressWarnings(as.integer(train_end - train_start + 1L))
+      ) %>%
+      filter(!is.na(.span_days), .span_days >= min_span_days) %>%
+      dplyr::select(-.span_days)
+  }
   if (!is.null(preferred_method) && nzchar(preferred_method)) {
     pm <- tolower(preferred_method)
     sub_pm <- sub %>% filter(tolower(method) == pm)

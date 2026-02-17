@@ -144,7 +144,26 @@ provider_is_available <- function(name) {
   isTRUE(tryCatch(p$is_available(), error = function(e) FALSE))
 }
 
-select_nba_provider <- function(preferred = c("hoopr", "balldontlie", "cache")) {
+.provider_candidates <- function(preferred = c("hoopr", "nba_official", "balldontlie", "cache")) {
+  known <- names(.nba_provider_registry$providers)
+  if (length(known) == 0) return(character())
+
+  preferred <- tolower(as.character(preferred %||% character()))
+  preferred <- preferred[nzchar(preferred)]
+  c(intersect(preferred, known), setdiff(known, preferred))
+}
+
+.provider_attempt_row <- function(provider, operation, status, rows = NA_integer_, message = NA_character_) {
+  tibble(
+    provider = as.character(provider %||% NA_character_),
+    operation = as.character(operation %||% ""),
+    status = as.character(status %||% ""),
+    rows = suppressWarnings(as.integer(rows)),
+    message = as.character(message %||% NA_character_)
+  )
+}
+
+select_nba_provider <- function(preferred = c("hoopr", "nba_official", "balldontlie", "cache")) {
   for (nm in tolower(preferred)) {
     if (provider_is_available(nm)) return(nm)
   }
@@ -157,50 +176,192 @@ select_nba_provider <- function(preferred = c("hoopr", "balldontlie", "cache")) 
 
 provider_fetch_player_logs <- function(start_date,
                                        end_date,
-                                       preferred = c("hoopr", "balldontlie", "cache"),
+                                       preferred = c("hoopr", "nba_official", "balldontlie", "cache"),
                                        ...) {
   start_date <- as.Date(start_date)
   end_date <- as.Date(end_date)
-  chosen <- select_nba_provider(preferred)
-  if (is.null(chosen)) {
+  if (is.na(start_date) || is.na(end_date) || start_date > end_date) {
+    stop("Invalid date range for provider_fetch_player_logs")
+  }
+
+  candidates <- .provider_candidates(preferred)
+  if (length(candidates) == 0) {
     stop("No NBA data provider available. Run R/install_deps.R to install providers.")
   }
 
-  provider <- .nba_provider_registry$providers[[chosen]]
-  raw <- tryCatch(
-    provider$fetch_player_logs(start_date = start_date, end_date = end_date, ...),
-    error = function(e) {
-      log_warn("Provider '%s' failed for player logs: %s", chosen, conditionMessage(e))
-      NULL
+  attempts <- list()
+  for (nm in candidates) {
+    provider <- .nba_provider_registry$providers[[nm]]
+    if (is.null(provider) || !is.function(provider$fetch_player_logs)) {
+      attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+        provider = nm,
+        operation = "player_logs",
+        status = "unsupported",
+        rows = 0L,
+        message = "Provider missing fetch_player_logs()"
+      )
+      next
     }
+    if (!provider_is_available(nm)) {
+      attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+        provider = nm,
+        operation = "player_logs",
+        status = "unavailable",
+        rows = 0L,
+        message = "Provider dependencies unavailable"
+      )
+      next
+    }
+
+    had_error <- FALSE
+    raw <- tryCatch(
+      provider$fetch_player_logs(start_date = start_date, end_date = end_date, ...),
+      error = function(e) {
+        msg <- conditionMessage(e)
+        had_error <<- TRUE
+        log_warn("Provider '%s' failed for player logs: %s", nm, msg)
+        attempts[[length(attempts) + 1L]] <<- .provider_attempt_row(
+          provider = nm,
+          operation = "player_logs",
+          status = "error",
+          rows = 0L,
+          message = msg
+        )
+        NULL
+      }
+    )
+    if (is.null(raw)) {
+      if (!isTRUE(had_error)) {
+        attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+          provider = nm,
+          operation = "player_logs",
+          status = "empty",
+          rows = 0L,
+          message = "Provider returned NULL"
+        )
+      }
+      next
+    }
+
+    logs <- standardize_player_logs(raw)
+    if (nrow(logs) == 0) {
+      attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+        provider = nm,
+        operation = "player_logs",
+        status = "empty",
+        rows = 0L,
+        message = "Provider returned no usable rows"
+      )
+      next
+    }
+
+    attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+      provider = nm,
+      operation = "player_logs",
+      status = "ok",
+      rows = nrow(logs),
+      message = NA_character_
+    )
+    return(list(provider = nm, data = logs, attempts = bind_rows(attempts)))
+  }
+
+  list(
+    provider = NA_character_,
+    data = standardize_player_logs(NULL),
+    attempts = bind_rows(attempts)
   )
-  logs <- standardize_player_logs(raw)
-  list(provider = chosen, data = logs)
 }
 
 provider_fetch_schedule <- function(date,
-                                    preferred = c("hoopr", "balldontlie", "cache"),
+                                    preferred = c("hoopr", "nba_official", "balldontlie", "cache"),
                                     ...) {
   date <- as.Date(date)
-  chosen <- select_nba_provider(preferred)
-  if (is.null(chosen)) {
-    return(list(provider = NA_character_, data = standardize_schedule(NULL)))
+  if (is.na(date)) {
+    return(list(provider = NA_character_, data = standardize_schedule(NULL), attempts = tibble()))
   }
 
-  provider <- .nba_provider_registry$providers[[chosen]]
-  if (!is.function(provider$fetch_schedule)) {
-    return(list(provider = chosen, data = standardize_schedule(NULL)))
+  candidates <- .provider_candidates(preferred)
+  if (length(candidates) == 0) {
+    return(list(provider = NA_character_, data = standardize_schedule(NULL), attempts = tibble()))
   }
 
-  raw <- tryCatch(
-    provider$fetch_schedule(date = date, ...),
-    error = function(e) {
-      log_warn("Provider '%s' failed for schedule: %s", chosen, conditionMessage(e))
-      NULL
+  attempts <- list()
+  for (nm in candidates) {
+    provider <- .nba_provider_registry$providers[[nm]]
+    if (is.null(provider) || !is.function(provider$fetch_schedule)) {
+      attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+        provider = nm,
+        operation = "schedule",
+        status = "unsupported",
+        rows = 0L,
+        message = "Provider missing fetch_schedule()"
+      )
+      next
     }
-  )
-  sched <- standardize_schedule(raw, date = date)
-  list(provider = chosen, data = sched)
+    if (!provider_is_available(nm)) {
+      attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+        provider = nm,
+        operation = "schedule",
+        status = "unavailable",
+        rows = 0L,
+        message = "Provider dependencies unavailable"
+      )
+      next
+    }
+
+    had_error <- FALSE
+    raw <- tryCatch(
+      provider$fetch_schedule(date = date, ...),
+      error = function(e) {
+        msg <- conditionMessage(e)
+        had_error <<- TRUE
+        log_warn("Provider '%s' failed for schedule: %s", nm, msg)
+        attempts[[length(attempts) + 1L]] <<- .provider_attempt_row(
+          provider = nm,
+          operation = "schedule",
+          status = "error",
+          rows = 0L,
+          message = msg
+        )
+        NULL
+      }
+    )
+    if (is.null(raw)) {
+      if (!isTRUE(had_error)) {
+        attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+          provider = nm,
+          operation = "schedule",
+          status = "empty",
+          rows = 0L,
+          message = "Provider returned NULL"
+        )
+      }
+      next
+    }
+
+    sched <- standardize_schedule(raw, date = date)
+    if (nrow(sched) == 0) {
+      attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+        provider = nm,
+        operation = "schedule",
+        status = "empty",
+        rows = 0L,
+        message = "Provider returned no games for date"
+      )
+      next
+    }
+
+    attempts[[length(attempts) + 1L]] <- .provider_attempt_row(
+      provider = nm,
+      operation = "schedule",
+      status = "ok",
+      rows = nrow(sched),
+      message = NA_character_
+    )
+    return(list(provider = nm, data = sched, attempts = bind_rows(attempts)))
+  }
+
+  list(provider = NA_character_, data = standardize_schedule(NULL), attempts = bind_rows(attempts))
 }
 
 ## -----------------------------------------------------------------------------
@@ -231,17 +392,51 @@ provider_fetch_schedule <- function(date,
 
 .cache_fetch_schedule <- function(date, ...) {
   date <- as.Date(date)
+  if (is.na(date)) return(NULL)
+
   season <- if (month(date) >= 10) year(date) + 1L else year(date)
   cache_file <- file.path("data", "cache", sprintf("schedule_%d.rds", season))
-  if (!file.exists(cache_file)) return(NULL)
-  tryCatch(readRDS(cache_file), error = function(e) NULL)
+  backfill_dir <- file.path("data", "cache", "backfill")
+
+  frames <- list()
+  if (file.exists(cache_file)) {
+    frames[[length(frames) + 1L]] <- tryCatch(readRDS(cache_file), error = function(e) NULL)
+  }
+
+  if (dir.exists(backfill_dir)) {
+    date_file <- file.path(backfill_dir, sprintf("schedule_%s.rds", format(date, "%Y-%m-%d")))
+    if (file.exists(date_file)) {
+      frames[[length(frames) + 1L]] <- tryCatch(readRDS(date_file), error = function(e) NULL)
+    }
+
+    range_files <- list.files(
+      backfill_dir,
+      pattern = "^schedule_\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}.*\\.rds$",
+      full.names = TRUE
+    )
+    if (length(range_files) > 0) {
+      range_frames <- lapply(range_files, function(f) tryCatch(readRDS(f), error = function(e) NULL))
+      frames <- c(frames, range_frames)
+    }
+  }
+
+  frames <- Filter(function(x) !is.null(x) && nrow(x) > 0, frames)
+  if (length(frames) == 0) return(NULL)
+
+  bind_rows(frames) %>%
+    mutate(game_date = as.Date(game_date)) %>%
+    filter(game_date == as.Date(date)) %>%
+    distinct(game_id, .keep_all = TRUE)
 }
 
 .cache_available <- function() {
   files <- list.files(file.path("data", "cache"), pattern = "^player_box_\\d+\\.rds$", full.names = TRUE)
+  sched_files <- list.files(file.path("data", "cache"), pattern = "^schedule_\\d+\\.rds$", full.names = TRUE)
   bf_dir <- file.path("data", "cache", "backfill")
-  bf <- if (dir.exists(bf_dir)) list.files(bf_dir, pattern = "^player_logs_.*\\.rds$", full.names = TRUE) else character(0)
-  length(c(files, bf)) > 0
+  bf <- if (dir.exists(bf_dir)) {
+    list.files(bf_dir, pattern = "^(player_logs|schedule)_.*\\.rds$", full.names = TRUE)
+  } else character(0)
+  length(c(files, sched_files, bf)) > 0
 }
 
 register_nba_provider(

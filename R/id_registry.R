@@ -27,21 +27,32 @@ suppressPackageStartupMessages({
 }
 
 .normalize_team_abbrev <- function(team) {
-  t <- as.character(team %||% NA_character_)
-  if (length(t) == 0) return(NA_character_)
+  t <- as.character(team)
+  if (length(t) == 0) return(character())
+  t[!nzchar(trimws(t))] <- NA_character_
   if (exists("nba_team_to_abbrev", mode = "function")) {
-    return(nba_team_to_abbrev(t))
+    t <- nba_team_to_abbrev(t)
   }
-  t
+  as.character(t)
 }
 
 .deterministic_player_hash <- function(name, team) {
-  key <- paste0(.normalize_registry_name(name), "|", toupper(.normalize_team_abbrev(team %||% "UNK")))
+  nm <- .normalize_registry_name(name)
+  tm <- toupper(.normalize_team_abbrev(team))
+  len <- max(length(nm), length(tm))
+  if (len == 0) return(character())
+  if (length(nm) != len) nm <- rep_len(nm, len)
+  if (length(tm) != len) tm <- rep_len(tm, len)
+  tm[is.na(tm) | !nzchar(tm)] <- "UNK"
+  key <- paste0(nm, "|", tm)
   if (requireNamespace("digest", quietly = TRUE)) {
-    paste0("ply_", substr(digest::digest(key, algo = "sha1"), 1, 12))
-  } else {
-    paste0("ply_", gsub("[^a-z0-9]", "", key))
+    return(vapply(
+      key,
+      function(k) paste0("ply_", substr(digest::digest(k, algo = "sha1"), 1, 12)),
+      character(1)
+    ))
   }
+  paste0("ply_", gsub("[^a-z0-9]", "", key))
 }
 
 load_player_registry <- function() {
@@ -70,7 +81,17 @@ load_player_registry <- function() {
     if (!nm %in% names(out)) out[[nm]] <- character(nrow(out))
     out[[nm]] <- as.character(out[[nm]])
   }
-  out %>% dplyr::select(names(empty_registry))
+  out %>%
+    mutate(
+      player_name = as.character(player_name),
+      player_name_norm = .normalize_registry_name(player_name),
+      team = toupper(.normalize_team_abbrev(team)),
+      team = ifelse(is.na(team) | !nzchar(team), "UNK", team),
+      source_player_id = ifelse(is.na(source_player_id), "", source_player_id),
+      first_seen_utc = ifelse(is.na(first_seen_utc), "", first_seen_utc),
+      last_seen_utc = ifelse(is.na(last_seen_utc), "", last_seen_utc)
+    ) %>%
+    dplyr::select(names(empty_registry))
 }
 
 save_player_registry <- function(registry) {
@@ -114,9 +135,11 @@ resolve_player_ids <- function(df,
       .row_id = row_number(),
       .name_raw = as.character(.data[[player_name_col]]),
       .name_norm = .normalize_registry_name(.name_raw),
-      .team_norm = toupper(.normalize_team_abbrev(.data[[team_col]] %||% NA_character_)),
+      .team_norm = toupper(.normalize_team_abbrev(if (team_col %in% names(df)) .data[[team_col]] else NA_character_)),
       .team_norm = ifelse(is.na(.team_norm) | !nzchar(.team_norm), "UNK", .team_norm),
-      .source_pid = if (source_player_id_col %in% names(df)) as.character(.data[[source_player_id_col]]) else NA_character_
+      .source_pid = if (source_player_id_col %in% names(df)) as.character(.data[[source_player_id_col]]) else NA_character_,
+      ## Internal deterministic IDs are not authoritative upstream IDs.
+      .source_pid = ifelse(grepl("^ply_[a-f0-9]{12}$", .source_pid), NA_character_, .source_pid)
     )
 
   ## Match by upstream source id first (NBA provider player_id)
@@ -145,13 +168,14 @@ resolve_player_ids <- function(df,
     ) %>%
     distinct(.name_norm, .team_norm, .keep_all = TRUE)
 
+  hash_ids <- .deterministic_player_hash(work$.name_raw, work$.team_norm)
   work <- work %>%
     left_join(key_map, by = c(".name_norm", ".team_norm")) %>%
     mutate(
       resolved_player_id = coalesce(reg_player_id, reg_player_id_key),
       resolved_player_id = if_else(
         is.na(resolved_player_id) | !nzchar(resolved_player_id),
-        if_else(!is.na(.source_pid) & nzchar(.source_pid), .source_pid, .deterministic_player_hash(.name_raw, .team_norm)),
+        if_else(!is.na(.source_pid) & nzchar(.source_pid), .source_pid, hash_ids),
         resolved_player_id
       ),
       id_source = case_when(
@@ -184,18 +208,60 @@ resolve_player_ids <- function(df,
       )
   }
 
-  merged <- bind_rows(reg, new_rows) %>%
+  combined <- bind_rows(reg, new_rows) %>%
+    mutate(
+      player_name = as.character(player_name),
+      player_name_norm = .normalize_registry_name(player_name),
+      team = toupper(.normalize_team_abbrev(team)),
+      team = ifelse(is.na(team) | !nzchar(team), "UNK", team),
+      source_player_id = ifelse(is.na(source_player_id), "", as.character(source_player_id)),
+      first_seen_utc = ifelse(is.na(first_seen_utc), now_utc, as.character(first_seen_utc)),
+      last_seen_utc = ifelse(is.na(last_seen_utc), now_utc, as.character(last_seen_utc)),
+      .seen_time = suppressWarnings(as.POSIXct(last_seen_utc, tz = "UTC")),
+      .seen_time = ifelse(is.na(.seen_time), as.POSIXct(now_utc, tz = "UTC"), .seen_time)
+    )
+
+  canon <- combined %>%
+    arrange(desc(.seen_time), desc(nchar(player_name))) %>%
+    group_by(player_id) %>%
+    slice(1) %>%
+    ungroup() %>%
+    transmute(
+      player_id,
+      player_name,
+      player_name_norm = .normalize_registry_name(player_name),
+      team,
+      id_source
+    )
+
+  source_map <- combined %>%
     group_by(player_id) %>%
     summarise(
-      player_name = first(player_name[order(nchar(player_name), decreasing = TRUE)]),
-      player_name_norm = first(player_name_norm),
-      team = first(team),
-      source_player_id = first(source_player_id[source_player_id != ""] %||% ""),
-      id_source = first(id_source),
-      first_seen_utc = min(first_seen_utc),
-      last_seen_utc = max(last_seen_utc),
+      source_player_id = {
+        vals <- source_player_id[!is.na(source_player_id) & nzchar(source_player_id)]
+        if (length(vals) == 0) "" else vals[[1]]
+      },
       .groups = "drop"
     )
+
+  seen_map <- combined %>%
+    group_by(player_id) %>%
+    summarise(
+      first_seen_utc = {
+        vals <- first_seen_utc[!is.na(first_seen_utc) & nzchar(first_seen_utc)]
+        if (length(vals) == 0) now_utc else min(vals)
+      },
+      last_seen_utc = {
+        vals <- last_seen_utc[!is.na(last_seen_utc) & nzchar(last_seen_utc)]
+        if (length(vals) == 0) now_utc else max(vals)
+      },
+      .groups = "drop"
+    )
+
+  merged <- canon %>%
+    left_join(source_map, by = "player_id") %>%
+    left_join(seen_map, by = "player_id") %>%
+    dplyr::select(player_id, player_name, player_name_norm, team, source_player_id, id_source, first_seen_utc, last_seen_utc)
   save_player_registry(merged)
 
   work <- work %>%

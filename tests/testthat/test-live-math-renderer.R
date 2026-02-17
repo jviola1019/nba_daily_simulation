@@ -174,6 +174,7 @@ test_that("render_nba_latest_html writes one overwrite file with required sectio
   expect_true(grepl("Team Markets", html, fixed = TRUE))
   expect_true(grepl("Live In-Game", html, fixed = TRUE))
   expect_true(grepl("Data Quality", html, fixed = TRUE))
+  expect_true(grepl("Statistics", html, fixed = TRUE))
   expect_true(grepl("Methodology", html, fixed = TRUE))
   expect_false(grepl("UNK", html, fixed = TRUE))
   expect_true(grepl("data-sort=", html, fixed = TRUE))
@@ -182,4 +183,34 @@ test_that("render_nba_latest_html writes one overwrite file with required sectio
   html_files <- list.files(td, pattern = "\\.html$", full.names = TRUE)
   expect_equal(length(html_files), 1)
   expect_equal(basename(html_files[[1]]), "nba_latest.html")
+})
+
+test_that("render_nba_latest_html handles empty slate outputs", {
+  skip_if_not(exists("render_nba_latest_html", mode = "function"))
+
+  td <- tempfile("latest_html_empty_")
+  dir.create(td, recursive = TRUE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  results <- list(
+    results = list(),
+    team_market_table = tibble::tibble(),
+    prop_excluded_rows = tibble::tibble(),
+    prop_freshness = list()
+  )
+
+  out_path <- file.path(td, "nba_latest.html")
+  expect_error(
+    suppressMessages(suppressWarnings(render_nba_latest_html(
+      results = results,
+      run_date = as.Date("2099-12-25"),
+      output_path = out_path
+    ))),
+    NA
+  )
+  expect_true(file.exists(out_path))
+
+  html <- paste(readLines(out_path, warn = FALSE), collapse = "\n")
+  expect_true(grepl("No rows available", html, fixed = TRUE))
+  expect_true(grepl("Statistics", html, fixed = TRUE))
 })

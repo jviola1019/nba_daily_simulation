@@ -3,6 +3,15 @@ context("NBA utility functions")
 library(testthat)
 
 ## =============================================================================
+## nba_team_to_abbrev tests
+## =============================================================================
+
+test_that("nba_team_to_abbrev handles ESPN short aliases", {
+  expect_equal(nba_team_to_abbrev("LA Clippers"), "LAC")
+  expect_equal(nba_team_to_abbrev("LA Lakers"), "LAL")
+})
+
+## =============================================================================
 ## PROB_EPSILON constant
 ## =============================================================================
 

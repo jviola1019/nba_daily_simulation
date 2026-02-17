@@ -1,0 +1,985 @@
+## =============================================================================
+## Institutional Publish Policy Engine
+## =============================================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(tibble)
+  library(purrr)
+})
+
+`%||%` <- function(x, y) if (!is.null(x)) x else y
+
+if (!exists("apply_gating_calibration_vector", mode = "function") && file.exists(file.path("R", "gating_calibration.R"))) {
+  source(file.path("R", "gating_calibration.R"))
+}
+if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.path("R", "backtest_integrity.R"))) {
+  source(file.path("R", "backtest_integrity.R"))
+}
+
+.pp_norm_book <- function(x) {
+  tolower(trimws(as.character(x %||% NA_character_)))
+}
+
+.pp_pick_prob_col <- function(df) {
+  for (nm in c("prob_over_recal", "blended_prob_over", "prob_over_cal", "prob_over")) {
+    if (nm %in% names(df)) return(nm)
+  }
+  NA_character_
+}
+
+.pp_pick_base_prob_col <- function(df) {
+  for (nm in c("blended_prob_over", "prob_over_cal", "prob_over")) {
+    if (nm %in% names(df)) return(nm)
+  }
+  NA_character_
+}
+
+.pp_col_prototypes <- function(kind = c("player", "team")) {
+  kind <- match.arg(kind)
+  if (kind == "player") {
+    return(list(
+      game_id = NA_character_,
+      event_id = NA_character_,
+      stat_type = NA_character_,
+      stat = NA_character_,
+      bookmaker = NA_character_,
+      over_odds = NA_real_,
+      under_odds = NA_real_,
+      odds_over = NA_real_,
+      odds_under = NA_real_,
+      market_prob_over = NA_real_,
+      market_prob_under = NA_real_,
+      ev_over = NA_real_,
+      ev_under = NA_real_
+    ))
+  }
+  list(
+    game_id = NA_character_,
+    event_id = NA_character_,
+    market_type = NA_character_,
+    bookmaker = NA_character_,
+    odds = NA_real_,
+    ev = NA_real_
+  )
+}
+
+.pp_fill_missing_cols <- function(df, kind = c("player", "team")) {
+  kind <- match.arg(kind)
+  if (is.null(df)) df <- tibble()
+  out <- as_tibble(df)
+  nr <- nrow(out)
+  spec <- .pp_col_prototypes(kind)
+  for (nm in names(spec)) {
+    if (nm %in% names(out)) next
+    proto <- spec[[nm]]
+    if (is.numeric(proto)) {
+      out[[nm]] <- rep(NA_real_, nr)
+    } else if (is.logical(proto)) {
+      out[[nm]] <- rep(NA, nr)
+    } else {
+      out[[nm]] <- rep(NA_character_, nr)
+    }
+  }
+  out
+}
+
+.pp_collect_player_props <- function(results) {
+  games <- results$results %||% list()
+  if (length(games) == 0) return(.pp_fill_missing_cols(tibble(), kind = "player"))
+  out <- bind_rows(lapply(games, function(g) {
+    pp <- g$prop_probs %||% tibble()
+    if (is.null(pp) || nrow(pp) == 0) return(tibble())
+    pp <- as_tibble(pp)
+    if (!"game_id" %in% names(pp)) pp$game_id <- as.character(g$game_id %||% NA_character_)
+    if (!"event_id" %in% names(pp)) pp$event_id <- as.character(pp$game_id)
+    if (!"stat_type" %in% names(pp) && "stat" %in% names(pp)) pp$stat_type <- pp$stat
+    if (!"stat" %in% names(pp) && "stat_type" %in% names(pp)) pp$stat <- pp$stat_type
+    if (!"bookmaker" %in% names(pp) && "sportsbook" %in% names(pp)) pp$bookmaker <- pp$sportsbook
+    if (!"bookmaker" %in% names(pp)) pp$bookmaker <- NA_character_
+    if (!"odds_over" %in% names(pp) && "over_odds" %in% names(pp)) pp$odds_over <- pp$over_odds
+    if (!"odds_under" %in% names(pp) && "under_odds" %in% names(pp)) pp$odds_under <- pp$under_odds
+    if (!"over_odds" %in% names(pp) && "odds_over" %in% names(pp)) pp$over_odds <- pp$odds_over
+    if (!"under_odds" %in% names(pp) && "odds_under" %in% names(pp)) pp$under_odds <- pp$odds_under
+    pp$bookmaker <- .pp_norm_book(pp$bookmaker)
+    pp$stat_type <- tolower(as.character(pp$stat_type %||% NA_character_))
+    pp
+  }))
+  .pp_fill_missing_cols(out, kind = "player")
+}
+
+.pp_collect_team_markets <- function(results) {
+  tm <- results$team_markets_raw %||% results$team_market_table %||% tibble()
+  if (is.null(tm) || nrow(tm) == 0) return(.pp_fill_missing_cols(tibble(), kind = "team"))
+  tm <- as_tibble(tm)
+  if (!"game_id" %in% names(tm) && "event_id" %in% names(tm)) tm$game_id <- as.character(tm$event_id)
+  if (!"bookmaker" %in% names(tm)) tm$bookmaker <- NA_character_
+  if (!"odds" %in% names(tm)) tm$odds <- NA_real_
+  if (!"market_type" %in% names(tm)) tm$market_type <- NA_character_
+  tm$bookmaker <- .pp_norm_book(tm$bookmaker)
+  tm$market_type <- tolower(as.character(tm$market_type))
+  .pp_fill_missing_cols(tm, kind = "team")
+}
+
+.pp_collect_live <- function(results) {
+  live <- results$live_market_table %||% tibble()
+  if (is.null(live) || nrow(live) == 0) return(tibble())
+  as_tibble(live)
+}
+
+.pp_market_key_from_team <- function(market_type) {
+  mkt <- tolower(as.character(market_type %||% NA_character_))
+  dplyr::case_when(
+    mkt == "h2h" ~ "moneyline",
+    mkt == "moneyline" ~ "moneyline",
+    mkt == "spreads" ~ "spreads",
+    mkt == "totals" ~ "team_totals",
+    mkt == "team_totals" ~ "team_totals",
+    TRUE ~ mkt
+  )
+}
+
+.pp_calc_game_market_coverage <- function(schedule,
+                                          player_props,
+                                          team_markets,
+                                          required_player = if (exists("PUBLISH_REQUIRED_PLAYER_MARKETS")) tolower(PUBLISH_REQUIRED_PLAYER_MARKETS) else c("points", "rebounds", "assists"),
+                                          required_team = if (exists("PUBLISH_REQUIRED_TEAM_MARKETS")) tolower(PUBLISH_REQUIRED_TEAM_MARKETS) else c("team_totals", "spreads", "h2h"),
+                                          primary_books = if (exists("PUBLISH_PRIMARY_BOOKS")) tolower(PUBLISH_PRIMARY_BOOKS) else c("draftkings", "fanduel", "betmgm", "caesars"),
+                                          benchmark_book = if (exists("PUBLISH_BENCHMARK_BOOK")) tolower(PUBLISH_BENCHMARK_BOOK) else "draftkings") {
+  if (is.null(schedule) || nrow(schedule) == 0) return(tibble())
+  sch <- as_tibble(schedule)
+  if (!"game_id" %in% names(sch)) return(tibble())
+  gids <- unique(as.character(sch$game_id))
+
+  rows <- lapply(gids, function(gid) {
+    pp <- player_props %>% filter(as.character(game_id) == gid)
+    tm <- team_markets %>% filter(as.character(game_id) == gid | as.character(event_id) == gid)
+
+    pp_stats <- unique(tolower(as.character(pp$stat_type %||% NA_character_)))
+    tm_types <- unique(.pp_market_key_from_team(tm$market_type %||% NA_character_))
+    pp_books <- .pp_norm_book(pp$bookmaker)
+    tm_books <- .pp_norm_book(tm$bookmaker)
+    required_team_keys <- dplyr::case_when(
+      tolower(required_team) == "h2h" ~ "moneyline",
+      TRUE ~ .pp_market_key_from_team(required_team)
+    )
+
+    has_player <- setNames(vapply(required_player, function(s) s %in% pp_stats, logical(1)), paste0("player_", required_player))
+    has_team <- setNames(vapply(required_team_keys, function(s) s %in% tm_types, logical(1)), paste0("team_", required_team_keys))
+
+    has_primary_book <- any(c(pp_books, tm_books) %in% primary_books, na.rm = TRUE)
+    has_any_odds <- (nrow(pp %>% filter(!is.na(as.numeric(over_odds)), !is.na(as.numeric(under_odds)))) > 0) ||
+      (nrow(tm %>% filter(!is.na(as.numeric(odds)))) > 0)
+    has_benchmark <- any(pp_books == benchmark_book, na.rm = TRUE) || any(tm_books == benchmark_book, na.rm = TRUE)
+
+    missing <- c(
+      names(has_player)[!has_player],
+      names(has_team)[!has_team]
+    )
+    required_complete <- length(missing) == 0 && isTRUE(has_primary_book)
+
+    tibble(
+      game_id = gid,
+      required_complete = isTRUE(required_complete),
+      has_primary_book = isTRUE(has_primary_book),
+      has_benchmark_book = isTRUE(has_benchmark),
+      has_any_odds = isTRUE(has_any_odds),
+      missing_market_count = as.integer(length(missing)),
+      missing_markets = if (length(missing) == 0) "" else paste(missing, collapse = ",")
+    )
+  })
+
+  bind_rows(rows)
+}
+
+.pp_disabled_markets <- function(coverage_tbl) {
+  if (is.null(coverage_tbl) || nrow(coverage_tbl) == 0) {
+    return(tibble(game_id = character(), market_key = character(), message = character()))
+  }
+  rows <- list()
+  for (i in seq_len(nrow(coverage_tbl))) {
+    mm <- trimws(as.character(coverage_tbl$missing_markets[i] %||% ""))
+    if (!nzchar(mm)) next
+    parts <- strsplit(mm, ",", fixed = TRUE)[[1]]
+    parts <- trimws(parts)
+    for (p in parts) {
+      key <- dplyr::case_when(
+        p == "player_points" ~ "player_points",
+        p == "player_rebounds" ~ "player_rebounds",
+        p == "player_assists" ~ "player_assists",
+        p == "team_team_totals" ~ "team_totals",
+        p == "team_spreads" ~ "spreads",
+        p == "team_h2h" ~ "moneyline",
+        p == "team_moneyline" ~ "moneyline",
+        TRUE ~ p
+      )
+      rows[[length(rows) + 1L]] <- tibble(
+        game_id = as.character(coverage_tbl$game_id[i]),
+        market_key = as.character(key),
+        message = sprintf("Missing market: Game %s - %s unavailable", coverage_tbl$game_id[i], key)
+      )
+    }
+  }
+  if (length(rows) == 0) return(tibble(game_id = character(), market_key = character(), message = character()))
+  bind_rows(rows)
+}
+
+.pp_load_backtest_history <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results")) {
+  if (is.null(backtest_dir) || !nzchar(as.character(backtest_dir)) || !dir.exists(backtest_dir)) return(tibble())
+  files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+  if (length(files) == 0) return(tibble())
+
+  frames <- lapply(files, function(f) {
+    df <- tryCatch(utils::read.csv(f, stringsAsFactors = FALSE), error = function(e) NULL)
+    if (is.null(df) || nrow(df) == 0) return(tibble())
+    df <- as_tibble(df)
+    if (!"game_date" %in% names(df)) {
+      if ("date" %in% names(df)) df$game_date <- as.Date(df$date)
+      else df$game_date <- as.Date(NA)
+    }
+    df$game_date <- as.Date(df$game_date)
+    if (!"stat" %in% names(df) && "stat_type" %in% names(df)) df$stat <- df$stat_type
+    if (!"bookmaker" %in% names(df) && "sportsbook" %in% names(df)) df$bookmaker <- df$sportsbook
+    if (!"bookmaker" %in% names(df)) df$bookmaker <- NA_character_
+    if (!"over_odds" %in% names(df) && "odds_over" %in% names(df)) df$over_odds <- df$odds_over
+    if (!"under_odds" %in% names(df) && "odds_under" %in% names(df)) df$under_odds <- df$odds_under
+    if (!"actual_over" %in% names(df)) df$actual_over <- NA_real_
+    if (!"market_prob_over" %in% names(df)) {
+      if ("over_odds" %in% names(df) && "under_odds" %in% names(df) &&
+          exists("american_to_probability", mode = "function")) {
+        over_imp <- american_to_probability(suppressWarnings(as.numeric(df$over_odds)))
+        under_imp <- american_to_probability(suppressWarnings(as.numeric(df$under_odds)))
+        denom <- over_imp + under_imp
+        df$market_prob_over <- ifelse(denom > 0, over_imp / denom, NA_real_)
+      } else {
+        df$market_prob_over <- NA_real_
+      }
+    }
+    df
+  })
+
+  out <- bind_rows(frames)
+  if (nrow(out) == 0) return(tibble())
+  out <- out %>%
+    mutate(
+      game_date = as.Date(game_date),
+      bookmaker = .pp_norm_book(bookmaker),
+      stat = tolower(as.character(stat %||% NA_character_))
+    ) %>%
+    filter(!is.na(game_date))
+
+  if (nrow(out) > 0 && (exists("apply_gating_calibration_vector", mode = "function") || exists("apply_calibration_vector", mode = "function"))) {
+    stat_col <- if ("stat" %in% names(out)) "stat" else if ("stat_type" %in% names(out)) "stat_type" else NA_character_
+    prob_col <- .pp_pick_base_prob_col(out)
+    if (!is.na(stat_col) && !is.na(prob_col)) {
+      base_pred <- suppressWarnings(as.numeric(out[[prob_col]]))
+      stat_vec <- tolower(as.character(out[[stat_col]]))
+      out$prob_over_recal <- if (exists("apply_gating_calibration_vector", mode = "function")) {
+        tryCatch(
+          apply_gating_calibration_vector(
+            pred = base_pred,
+            stat_type = stat_vec,
+            preferred_method = if (exists("GATING_CALIBRATION_METHODS")) tolower(as.character(GATING_CALIBRATION_METHODS[[1]])) else NULL
+          ),
+          error = function(e) base_pred
+        )
+      } else {
+        tryCatch(
+          apply_calibration_vector(
+            pred = base_pred,
+            stat_type = stat_vec,
+            method = if (exists("CALIBRATION_METHOD")) CALIBRATION_METHOD else NULL
+          ),
+          error = function(e) base_pred
+        )
+      }
+    }
+  }
+
+  out
+}
+
+.pp_metric_summary <- function(df) {
+  if (is.null(df) || nrow(df) == 0) {
+    return(list(
+      rows = 0L, resolved = 0L, accuracy = NA_real_, brier = NA_real_, logloss = NA_real_,
+      ev_realized = NA_real_, clv_delta = NA_real_, cal_slope = NA_real_, cal_intercept = NA_real_
+    ))
+  }
+  prob_col <- .pp_pick_prob_col(df)
+  if (is.na(prob_col) || !"actual_over" %in% names(df)) {
+    return(list(
+      rows = nrow(df), resolved = 0L, accuracy = NA_real_, brier = NA_real_, logloss = NA_real_,
+      ev_realized = NA_real_, clv_delta = NA_real_, cal_slope = NA_real_, cal_intercept = NA_real_
+    ))
+  }
+
+  work <- df %>%
+    mutate(
+      .p = suppressWarnings(as.numeric(.data[[prob_col]])),
+      .y = suppressWarnings(as.numeric(actual_over)),
+      .over_odds = suppressWarnings(as.numeric(over_odds %||% NA_real_)),
+      .under_odds = suppressWarnings(as.numeric(under_odds %||% NA_real_)),
+      .mkt_over = suppressWarnings(as.numeric(market_prob_over %||% NA_real_))
+    ) %>%
+    filter(!is.na(.p), !is.na(.y), .y %in% c(0, 1))
+
+  if (nrow(work) == 0) {
+    return(list(
+      rows = nrow(df), resolved = 0L, accuracy = NA_real_, brier = NA_real_, logloss = NA_real_,
+      ev_realized = NA_real_, clv_delta = NA_real_, cal_slope = NA_real_, cal_intercept = NA_real_
+    ))
+  }
+
+  p <- pmin(pmax(work$.p, 1e-6), 1 - 1e-6)
+  y <- work$.y
+  acc <- mean((p >= 0.5) == (y == 1), na.rm = TRUE)
+  brier <- mean((p - y)^2, na.rm = TRUE)
+  logloss <- -mean(y * log(p) + (1 - y) * log(1 - p), na.rm = TRUE)
+
+  pick_over <- p >= 0.5
+  chosen_odds <- ifelse(pick_over, work$.over_odds, work$.under_odds)
+  win <- ifelse(pick_over, y == 1, y == 0)
+  dec <- if (exists("american_to_decimal", mode = "function")) {
+    american_to_decimal(chosen_odds)
+  } else {
+    rep(NA_real_, length(chosen_odds))
+  }
+  pnl <- ifelse(!is.na(dec) & is.finite(dec), ifelse(win, dec - 1, -1), NA_real_)
+  ev_realized <- mean(pnl, na.rm = TRUE)
+
+  mkt_over <- work$.mkt_over
+  mkt_under <- ifelse(!is.na(mkt_over), 1 - mkt_over, NA_real_)
+  model_side <- ifelse(pick_over, p, 1 - p)
+  market_side <- ifelse(pick_over, mkt_over, mkt_under)
+  clv_delta <- mean(model_side - market_side, na.rm = TRUE)
+
+  cal_intercept <- NA_real_
+  cal_slope <- NA_real_
+  if (length(unique(y)) > 1 && nrow(work) >= 50) {
+    fit <- tryCatch(stats::glm(y ~ qlogis(p), family = stats::binomial()), error = function(e) NULL)
+    if (!is.null(fit)) {
+      cf <- suppressWarnings(as.numeric(stats::coef(fit)))
+      if (length(cf) >= 2) {
+        cal_intercept <- cf[1]
+        cal_slope <- cf[2]
+      }
+    }
+  }
+
+  list(
+    rows = nrow(df),
+    resolved = nrow(work),
+    accuracy = acc,
+    brier = brier,
+    logloss = logloss,
+    ev_realized = ev_realized,
+    clv_delta = clv_delta,
+    cal_slope = cal_slope,
+    cal_intercept = cal_intercept
+  )
+}
+
+.pp_select_rolling_window <- function(bt_df,
+                                      rolling_days = if (exists("PUBLISH_ROLLING_DAYS")) as.integer(PUBLISH_ROLLING_DAYS) else 30L,
+                                      rolling_slates = if (exists("PUBLISH_ROLLING_SLATES")) as.integer(PUBLISH_ROLLING_SLATES) else 200L) {
+  if (is.null(bt_df) || nrow(bt_df) == 0 || !"game_date" %in% names(bt_df)) {
+    return(list(df = tibble(), label = "none", from = as.Date(NA), to = as.Date(NA), n_slates = 0L))
+  }
+  bt <- bt_df %>% filter(!is.na(game_date))
+  if (nrow(bt) == 0) {
+    return(list(df = tibble(), label = "none", from = as.Date(NA), to = as.Date(NA), n_slates = 0L))
+  }
+  last_date <- max(bt$game_date, na.rm = TRUE)
+  bt_30 <- bt %>% filter(game_date >= (last_date - (rolling_days - 1L)))
+
+  dates_desc <- sort(unique(bt$game_date), decreasing = TRUE)
+  n_keep <- min(length(dates_desc), rolling_slates)
+  cutoff <- dates_desc[n_keep]
+  bt_slates <- bt %>% filter(game_date >= cutoff)
+
+  if (nrow(bt_slates) > nrow(bt_30)) {
+    list(
+      df = bt_slates,
+      label = sprintf("Last %d slates", n_keep),
+      from = min(bt_slates$game_date, na.rm = TRUE),
+      to = max(bt_slates$game_date, na.rm = TRUE),
+      n_slates = length(unique(bt_slates$game_date))
+    )
+  } else {
+    list(
+      df = bt_30,
+      label = sprintf("Last %d days", rolling_days),
+      from = min(bt_30$game_date, na.rm = TRUE),
+      to = max(bt_30$game_date, na.rm = TRUE),
+      n_slates = length(unique(bt_30$game_date))
+    )
+  }
+}
+
+.pp_season_label <- function(date) {
+  d <- as.Date(date)
+  if (is.na(d)) return(NA_character_)
+  season_end <- if (exists("nba_season_from_date", mode = "function")) {
+    nba_season_from_date(d)
+  } else {
+    y <- as.integer(format(d, "%Y"))
+    m <- as.integer(format(d, "%m"))
+    if (m >= 10) y + 1L else y
+  }
+  sprintf("%d-%02d", season_end - 1L, season_end %% 100L)
+}
+
+.pp_backtest_windows <- function(run_date,
+                                 backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+                                 benchmark_start = if (exists("PUBLISH_BENCHMARK_PERIOD_START")) as.Date(PUBLISH_BENCHMARK_PERIOD_START) else as.Date("2024-10-01"),
+                                 benchmark_end = if (exists("PUBLISH_BENCHMARK_PERIOD_END")) as.Date(PUBLISH_BENCHMARK_PERIOD_END) else as.Date("2025-06-30")) {
+  bt <- .pp_load_backtest_history(backtest_dir)
+  if (nrow(bt) == 0) {
+    empty <- tibble(
+      window = c("rolling", "season_to_date", "benchmark"),
+      label = c("Rolling", "Season-to-Date", "Benchmark"),
+      from = as.Date(NA),
+      to = as.Date(NA),
+      rows = 0L,
+      resolved = 0L,
+      accuracy = NA_real_,
+      brier = NA_real_,
+      logloss = NA_real_,
+      ev_realized = NA_real_,
+      clv_delta = NA_real_,
+      cal_slope = NA_real_,
+      cal_intercept = NA_real_
+    )
+    return(list(metrics = empty, rolling_ok = FALSE, rolling_reasons = "No backtest rows available"))
+  }
+
+  rolling_sel <- .pp_select_rolling_window(bt)
+  rolling_df <- rolling_sel$df
+
+  season_end <- min(as.Date(run_date), as.Date(Sys.Date()))
+  season_start <- if (exists("nba_season_from_date", mode = "function")) {
+    s <- nba_season_from_date(season_end)
+    as.Date(sprintf("%d-10-01", s - 1L))
+  } else {
+    y <- as.integer(format(season_end, "%Y"))
+    m <- as.integer(format(season_end, "%m"))
+    as.Date(sprintf("%d-10-01", ifelse(m >= 10, y, y - 1)))
+  }
+  season_df <- bt %>% filter(game_date >= season_start, game_date <= season_end)
+  benchmark_df <- bt %>% filter(game_date >= benchmark_start, game_date <= benchmark_end)
+
+  to_row <- function(window_name, label, from_date, to_date, dat) {
+    m <- .pp_metric_summary(dat)
+    tibble(
+      window = window_name,
+      label = label,
+      from = as.Date(from_date),
+      to = as.Date(to_date),
+      rows = as.integer(m$rows),
+      resolved = as.integer(m$resolved),
+      accuracy = suppressWarnings(as.numeric(m$accuracy)),
+      brier = suppressWarnings(as.numeric(m$brier)),
+      logloss = suppressWarnings(as.numeric(m$logloss)),
+      ev_realized = suppressWarnings(as.numeric(m$ev_realized)),
+      clv_delta = suppressWarnings(as.numeric(m$clv_delta)),
+      cal_slope = suppressWarnings(as.numeric(m$cal_slope)),
+      cal_intercept = suppressWarnings(as.numeric(m$cal_intercept))
+    )
+  }
+
+  metrics <- bind_rows(
+    to_row("rolling", rolling_sel$label, rolling_sel$from, rolling_sel$to, rolling_df),
+    to_row("season_to_date", sprintf("Season-to-Date %s", .pp_season_label(season_end)), season_start, season_end, season_df),
+    to_row("benchmark", "Benchmark Period", benchmark_start, benchmark_end, benchmark_df)
+  )
+
+  rolling_row <- metrics %>% filter(window == "rolling") %>% slice(1)
+  reasons <- character(0)
+  brier_max <- if (exists("PUBLISH_ROLLING_MAX_BRIER")) as.numeric(PUBLISH_ROLLING_MAX_BRIER) else 0.27
+  logloss_max <- if (exists("PUBLISH_ROLLING_MAX_LOGLOSS")) as.numeric(PUBLISH_ROLLING_MAX_LOGLOSS) else 0.70
+  clv_min <- if (exists("PUBLISH_ROLLING_MIN_CLV_DELTA")) as.numeric(PUBLISH_ROLLING_MIN_CLV_DELTA) else 0.00
+  slope_min <- if (exists("PUBLISH_CALIBRATION_SLOPE_MIN")) as.numeric(PUBLISH_CALIBRATION_SLOPE_MIN) else 0.75
+  slope_max <- if (exists("PUBLISH_CALIBRATION_SLOPE_MAX")) as.numeric(PUBLISH_CALIBRATION_SLOPE_MAX) else 1.25
+  int_abs_max <- if (exists("PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX")) as.numeric(PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX) else 0.20
+
+  if (nrow(rolling_row) == 0 || is.na(rolling_row$rows) || rolling_row$rows < 1) {
+    reasons <- c(reasons, "Rolling validation has no rows.")
+  } else {
+    if (is.na(rolling_row$brier) || rolling_row$brier > brier_max) reasons <- c(reasons, sprintf("Rolling Brier out of tolerance (%.4f > %.4f).", rolling_row$brier, brier_max))
+    if (is.na(rolling_row$logloss) || rolling_row$logloss > logloss_max) reasons <- c(reasons, sprintf("Rolling LogLoss out of tolerance (%.4f > %.4f).", rolling_row$logloss, logloss_max))
+    if (is.na(rolling_row$clv_delta) || rolling_row$clv_delta < clv_min) reasons <- c(reasons, sprintf("Rolling CLV delta below threshold (%.4f < %.4f).", rolling_row$clv_delta, clv_min))
+    if (!is.na(rolling_row$cal_slope) && (rolling_row$cal_slope < slope_min || rolling_row$cal_slope > slope_max)) {
+      reasons <- c(reasons, sprintf("Calibration slope drift (%.4f outside [%.4f, %.4f]).", rolling_row$cal_slope, slope_min, slope_max))
+    }
+    if (!is.na(rolling_row$cal_intercept) && abs(rolling_row$cal_intercept) > int_abs_max) {
+      reasons <- c(reasons, sprintf("Calibration intercept drift (|%.4f| > %.4f).", rolling_row$cal_intercept, int_abs_max))
+    }
+  }
+  cal_out_of_bounds <- FALSE
+  if (nrow(rolling_row) > 0) {
+    slope_bad <- !is.na(rolling_row$cal_slope) && (rolling_row$cal_slope < slope_min || rolling_row$cal_slope > slope_max)
+    int_bad <- !is.na(rolling_row$cal_intercept) && abs(rolling_row$cal_intercept) > int_abs_max
+    cal_out_of_bounds <- isTRUE(slope_bad) || isTRUE(int_bad)
+  }
+
+  list(
+    metrics = metrics,
+    rolling_ok = length(reasons) == 0,
+    rolling_reasons = reasons,
+    rolling_calibration_out_of_bounds = cal_out_of_bounds
+  )
+}
+
+.pp_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+  if (exists("get_retraining_health", mode = "function")) {
+    out <- tryCatch(get_retraining_health(log_file = log_file), error = function(e) NULL)
+    if (!is.null(out) && is.list(out)) return(out)
+  }
+  out <- list(
+    has_log = FALSE,
+    attempts = 0L,
+    latest_success = NA,
+    latest_message = NA_character_,
+    consecutive_skips = 0L,
+    last_success_date = as.Date(NA),
+    days_since_last_success = NA_integer_,
+    pending = FALSE
+  )
+  if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(out)
+  df <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(out)
+
+  out$has_log <- TRUE
+  out$attempts <- as.integer(nrow(df))
+  success <- tolower(as.character(df$success %||% "")) %in% c("true", "t", "1", "yes")
+  ts <- suppressWarnings(as.POSIXct(df$timestamp_utc %||% NA_character_, tz = "UTC"))
+  ord <- order(ts)
+  if (length(ord) == nrow(df)) {
+    df <- df[ord, , drop = FALSE]
+    success <- success[ord]
+    ts <- ts[ord]
+  }
+  out$latest_success <- if (length(success) > 0) success[[length(success)]] else NA
+  out$latest_message <- as.character(df$message[[nrow(df)]] %||% NA_character_)
+  out$pending <- !isTRUE(out$latest_success)
+
+  consec <- 0L
+  if (length(success) > 0) {
+    for (i in seq(length(success), 1L)) {
+      if (isTRUE(success[[i]])) break
+      consec <- consec + 1L
+    }
+  }
+  out$consecutive_skips <- as.integer(consec)
+
+  if (any(success, na.rm = TRUE)) {
+    last_ok <- suppressWarnings(max(ts[success], na.rm = TRUE))
+    if (is.finite(as.numeric(last_ok))) {
+      out$last_success_date <- as.Date(last_ok, tz = "UTC")
+      out$days_since_last_success <- as.integer(as.Date(Sys.time(), tz = "UTC") - out$last_success_date)
+    }
+  }
+  out
+}
+
+evaluate_publish_policy <- function(results,
+                                    run_date = Sys.Date(),
+                                    schedule_date_used = run_date,
+                                    user_supplied_date = FALSE,
+                                    backtest_meta = NULL) {
+  run_date <- as.Date(run_date)
+  schedule_date_used <- as.Date(schedule_date_used)
+  schedule <- results$schedule %||% tibble()
+  player_props <- .pp_collect_player_props(results)
+  team_markets <- .pp_collect_team_markets(results)
+  live_rows <- .pp_collect_live(results)
+
+  structural <- character(0)
+  execution_gates <- character(0)
+  advisory <- character(0)
+  dq_rows <- list()
+
+  add_dq <- function(sev, category, msg) {
+    dq_rows[[length(dq_rows) + 1L]] <<- tibble(
+      severity = as.character(sev),
+      category = as.character(category),
+      message = as.character(msg)
+    )
+  }
+
+  n_games <- nrow(schedule)
+  if (n_games > 0) {
+    has_prop_odds <- ("over_odds" %in% names(player_props)) &&
+      ("under_odds" %in% names(player_props)) &&
+      nrow(player_props %>% filter(!is.na(as.numeric(over_odds)), !is.na(as.numeric(under_odds)))) > 0
+    has_team_odds <- ("odds" %in% names(team_markets)) &&
+      nrow(team_markets %>% filter(!is.na(as.numeric(odds)))) > 0
+    if (!has_prop_odds && !has_team_odds) {
+      structural <- c(structural, "No market odds available for the active slate.")
+      add_dq("critical", "market_data", "No market odds available for the active slate.")
+    }
+  }
+
+  game_ids_sched <- unique(as.character(schedule$game_id %||% character()))
+  game_ids_res <- names(results$results %||% list())
+  if (length(setdiff(game_ids_res, game_ids_sched)) > 0) {
+    structural <- c(structural, sprintf("Schedule mismatch: simulated games not in schedule (%s).", paste(setdiff(game_ids_res, game_ids_sched), collapse = ",")))
+    add_dq("critical", "schedule", "Schedule mismatch between active schedule and simulation outputs.")
+  }
+
+  if (!is.na(schedule_date_used) && !is.na(run_date) && schedule_date_used < run_date) {
+    allow_prior <- FALSE
+    if (exists(".should_use_prior_day_carryover", mode = "function")) {
+      allow_prior <- isTRUE(tryCatch(.should_use_prior_day_carryover(run_date), error = function(e) FALSE))
+    }
+    if (!allow_prior && isTRUE(user_supplied_date)) {
+      structural <- c(structural, sprintf("Timezone rollover logic inconsistent: schedule_date_used=%s < requested=%s.", schedule_date_used, run_date))
+      add_dq("critical", "timezone", "Timezone rollover logic inconsistent with requested date.")
+    }
+  }
+
+  validation_ok <- TRUE
+  validation_checks <- tibble()
+  if (exists("validate_outputs", mode = "function")) {
+    val <- tryCatch(
+      validate_outputs(
+        props_df = player_props,
+        teams_df = team_markets,
+        live_df = live_rows,
+        debug_path = file.path("output", "debug_last.rds"),
+        hard_fail = FALSE
+      ),
+      error = function(e) {
+        list(ok = FALSE, issues = conditionMessage(e), checks = tibble())
+      }
+    )
+    validation_checks <- val$checks %||% tibble()
+    failed_checks <- tibble()
+    if (nrow(validation_checks) > 0 && all(c("check", "status", "detail") %in% names(validation_checks))) {
+      failed_checks <- validation_checks %>%
+        mutate(status = toupper(as.character(status))) %>%
+        filter(status != "PASS") %>%
+        transmute(
+          check = as.character(check),
+          detail = as.character(detail %||% "")
+        )
+    } else if (!isTRUE(val$ok)) {
+      failed_checks <- tibble(
+        check = "validation_unknown",
+        detail = as.character((val$issues %||% "Unknown validation failure")[1])
+      )
+    }
+
+    is_warning <- if (nrow(failed_checks) > 0) {
+      grepl("_no_unk$", failed_checks$check, ignore.case = TRUE)
+    } else {
+      logical(0)
+    }
+    critical_failed <- if (nrow(failed_checks) > 0) failed_checks[!is_warning, , drop = FALSE] else tibble()
+    warning_failed <- if (nrow(failed_checks) > 0) failed_checks[is_warning, , drop = FALSE] else tibble()
+
+    validation_ok <- nrow(critical_failed) == 0
+
+    if (nrow(critical_failed) > 0) {
+      summary <- paste(sprintf("%s (%s)", critical_failed$check, critical_failed$detail), collapse = "; ")
+      structural <- c(structural, "Probability/math validation failed.")
+      add_dq("critical", "math_validation", sprintf("Probability/math validation failed: %s", summary))
+    }
+    if (nrow(warning_failed) > 0) {
+      for (i in seq_len(nrow(warning_failed))) {
+        add_dq(
+          "warning",
+          "validation_warning",
+          sprintf("%s (%s)", warning_failed$check[i], warning_failed$detail[i])
+        )
+      }
+      advisory <- c(advisory, "Non-critical data-quality validation warnings present.")
+    }
+  }
+
+  if (nrow(player_props) > 0 &&
+      all(c("market_prob_over", "market_prob_under") %in% names(player_props))) {
+    sums <- suppressWarnings(as.numeric(player_props$market_prob_over) + as.numeric(player_props$market_prob_under))
+    bad_devig <- sum(!is.na(sums) & abs(sums - 1) > 0.02, na.rm = TRUE)
+    if (bad_devig > 0) {
+      structural <- c(structural, sprintf("Devig normalization invalid for %d prop rows.", bad_devig))
+      add_dq("critical", "devig", sprintf("Devig normalization invalid for %d prop rows.", bad_devig))
+    }
+  }
+
+  ev_bad <- 0L
+  if (nrow(player_props) > 0) {
+    for (nm in intersect(c("ev_over", "ev_under"), names(player_props))) {
+      v <- suppressWarnings(as.numeric(player_props[[nm]]))
+      ev_bad <- ev_bad + sum(!is.na(v) & !is.finite(v), na.rm = TRUE)
+    }
+  }
+  if (nrow(team_markets) > 0 && "ev" %in% names(team_markets)) {
+    v <- suppressWarnings(as.numeric(team_markets$ev))
+    ev_bad <- ev_bad + sum(!is.na(v) & !is.finite(v), na.rm = TRUE)
+  }
+  if (ev_bad > 0) {
+    structural <- c(structural, sprintf("EV calculation invalid (NA/Inf) in %d rows.", ev_bad))
+    add_dq("critical", "ev", sprintf("EV calculation invalid (NA/Inf) in %d rows.", ev_bad))
+  }
+
+  coverage_tbl <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets
+  )
+  disabled_markets <- .pp_disabled_markets(coverage_tbl)
+  coverage_pct <- if (nrow(coverage_tbl) > 0) mean(coverage_tbl$required_complete, na.rm = TRUE) else NA_real_
+  benchmark_pct <- if (nrow(coverage_tbl) > 0) mean(coverage_tbl$has_benchmark_book, na.rm = TRUE) else NA_real_
+
+  min_cov <- if (exists("PUBLISH_REQUIRED_GAME_COVERAGE_PCT")) as.numeric(PUBLISH_REQUIRED_GAME_COVERAGE_PCT) else 0.95
+  if (!is.na(coverage_pct) && coverage_pct < min_cov) {
+    execution_gates <- c(execution_gates, sprintf("Required market coverage %.1f%% is below %.1f%%.", coverage_pct * 100, min_cov * 100))
+    add_dq("warning", "market_coverage", sprintf("Coverage below threshold: %.1f%% < %.1f%%.", coverage_pct * 100, min_cov * 100))
+  }
+  if (nrow(disabled_markets) > 0) {
+    for (i in seq_len(nrow(disabled_markets))) {
+      add_dq("warning", "missing_market", disabled_markets$message[i])
+    }
+  }
+
+  require_benchmark <- if (exists("PUBLISH_REQUIRE_BENCHMARK_BOOK")) isTRUE(PUBLISH_REQUIRE_BENCHMARK_BOOK) else TRUE
+  if (isTRUE(require_benchmark) && !is.na(benchmark_pct) && benchmark_pct < min_cov) {
+    execution_gates <- c(execution_gates, sprintf("Benchmark book coverage %.1f%% is below %.1f%%.", benchmark_pct * 100, min_cov * 100))
+    add_dq("warning", "benchmark_book", sprintf("Benchmark book (%s) coverage below threshold: %.1f%%.", if (exists("PUBLISH_BENCHMARK_BOOK")) PUBLISH_BENCHMARK_BOOK else "draftkings", benchmark_pct * 100))
+  }
+
+  windows <- .pp_backtest_windows(run_date = schedule_date_used)
+  windows_tbl <- windows$metrics %||% tibble()
+  rolling_cal_oob <- isTRUE(windows$rolling_calibration_out_of_bounds)
+  require_backtest <- if (exists("PUBLISH_REQUIRE_BACKTEST_CSV")) isTRUE(PUBLISH_REQUIRE_BACKTEST_CSV) else TRUE
+  if (isTRUE(require_backtest) && !isTRUE(windows$rolling_ok)) {
+    execution_gates <- c(execution_gates, windows$rolling_reasons %||% "Rolling validation failed.")
+    for (msg in windows$rolling_reasons %||% character()) {
+      add_dq("warning", "model_integrity", msg)
+    }
+  }
+  if (isTRUE(require_backtest) && !is.null(backtest_meta)) {
+    bt_rows <- suppressWarnings(as.integer(backtest_meta$rows %||% 0L))
+    bt_resolved <- suppressWarnings(as.integer(backtest_meta$resolved_rows %||% 0L))
+    min_bt_rows <- if (exists("PUBLISH_MIN_BACKTEST_ROWS")) suppressWarnings(as.integer(PUBLISH_MIN_BACKTEST_ROWS)) else 0L
+    min_bt_resolved <- if (exists("PUBLISH_MIN_BACKTEST_RESOLVED")) suppressWarnings(as.integer(PUBLISH_MIN_BACKTEST_RESOLVED)) else 0L
+    if (!is.na(min_bt_rows) && min_bt_rows > 0 && bt_rows < min_bt_rows) {
+      msg <- sprintf("Backtest rows too low (%d < %d).", bt_rows, min_bt_rows)
+      execution_gates <- c(execution_gates, msg)
+      add_dq("warning", "backtest", msg)
+    }
+    if (!is.na(min_bt_resolved) && min_bt_resolved > 0 && bt_resolved < min_bt_resolved) {
+      msg <- sprintf("Backtest resolved outcomes too low (%d < %d).", bt_resolved, min_bt_resolved)
+      execution_gates <- c(execution_gates, msg)
+      add_dq("warning", "backtest", msg)
+    }
+  }
+
+  retrain_health <- .pp_retraining_health()
+  skip_warn_after <- if (exists("AUTO_RETRAIN_SKIP_WARN_AFTER")) suppressWarnings(as.integer(AUTO_RETRAIN_SKIP_WARN_AFTER)) else 1L
+  skip_severe_after <- if (exists("AUTO_RETRAIN_SKIP_SEVERE_AFTER")) suppressWarnings(as.integer(AUTO_RETRAIN_SKIP_SEVERE_AFTER)) else 3L
+  skip_hard_after <- if (exists("AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER")) suppressWarnings(as.integer(AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER)) else 7L
+  stale_hard_days <- if (exists("AUTO_RETRAIN_STALE_DAYS_HARD_FAIL")) suppressWarnings(as.integer(AUTO_RETRAIN_STALE_DAYS_HARD_FAIL)) else 14L
+  if (is.na(skip_warn_after) || skip_warn_after < 0L) skip_warn_after <- 1L
+  if (is.na(skip_severe_after) || skip_severe_after < 0L) skip_severe_after <- 3L
+  if (is.na(skip_hard_after) || skip_hard_after < 0L) skip_hard_after <- 7L
+  if (is.na(stale_hard_days) || stale_hard_days < 1L) stale_hard_days <- 14L
+
+  consec_skip <- suppressWarnings(as.integer(retrain_health$consecutive_skips %||% 0L))
+  days_since_success <- suppressWarnings(as.integer(retrain_health$days_since_last_success %||% NA_integer_))
+
+  if (consec_skip >= skip_warn_after && consec_skip < skip_severe_after) {
+    add_dq(
+      "warning",
+      "auto_retraining",
+      sprintf("Retraining skipped on latest slate (consecutive skips=%d).", consec_skip)
+    )
+  }
+  if (consec_skip >= skip_severe_after && consec_skip < skip_hard_after) {
+    add_dq(
+      "severe",
+      "auto_retraining",
+      sprintf("Retraining skipped for %d consecutive slates.", consec_skip)
+    )
+  }
+  if (!is.na(days_since_success) && days_since_success > stale_hard_days) {
+    msg <- sprintf("Last successful retraining is stale (%d days > %d days).", days_since_success, stale_hard_days)
+    structural <- c(structural, msg)
+    add_dq("critical", "auto_retraining", msg)
+  }
+  if (consec_skip >= skip_hard_after && isTRUE(rolling_cal_oob)) {
+    msg <- sprintf(
+      "Consecutive retraining skips with calibration out of bounds (%d skips >= %d).",
+      consec_skip, skip_hard_after
+    )
+    structural <- c(structural, msg)
+    add_dq("critical", "auto_retraining", msg)
+  }
+
+  cal_catalog <- if (exists("gating_calibration_catalog_summary", mode = "function")) {
+    tryCatch(gating_calibration_catalog_summary(), error = function(e) NULL)
+  } else {
+    NULL
+  }
+  if (!is.null(cal_catalog) &&
+      suppressWarnings(as.integer(cal_catalog$gating_models %||% 0L)) < 1L &&
+      suppressWarnings(as.integer(cal_catalog$legacy_models %||% 0L)) > 0L) {
+    add_dq("warning", "calibration", "Using last-known-good legacy calibration fallback (post-shrinkage gating models unavailable).")
+  }
+
+  integrity_audit <- NULL
+  if (isTRUE(require_backtest) &&
+      !is.null(backtest_meta) &&
+      !is.na(backtest_meta$file %||% NA_character_) &&
+      nzchar(as.character(backtest_meta$file %||% "")) &&
+      file.exists(as.character(backtest_meta$file)) &&
+      exists("audit_backtest_integrity", mode = "function")) {
+    integrity_audit <- tryCatch(
+      audit_backtest_integrity(
+        backtest_file = as.character(backtest_meta$file),
+        resolve_label_sample = FALSE,
+        write_log = TRUE
+      ),
+      error = function(e) {
+        list(
+          ok = FALSE,
+          critical_messages = sprintf("Backtest integrity audit failed to execute: %s", conditionMessage(e)),
+          warning_messages = character()
+        )
+      }
+    )
+    if (!isTRUE(integrity_audit$ok)) {
+      msg <- paste(unique(as.character(integrity_audit$critical_messages %||% "Backtest integrity audit failed.")), collapse = "; ")
+      structural <- c(structural, msg)
+      add_dq("critical", "backtest_integrity", msg)
+    }
+    for (msg in as.character(integrity_audit$warning_messages %||% character())) {
+      add_dq("warning", "backtest_integrity", msg)
+    }
+  }
+
+  validation_ts <- format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
+  governance_rows <- bind_rows(
+    tibble(
+      metric = "Rolling Window: Last 30 Days",
+      value = if (nrow(windows_tbl %>% filter(window == "rolling")) > 0) {
+        rr <- windows_tbl %>% filter(window == "rolling") %>% slice(1)
+        sprintf("%s (%s to %s) | rows=%d | brier=%.4f | logloss=%.4f | clv=%.4f",
+                rr$label, as.Date(rr$from), as.Date(rr$to), rr$rows, rr$brier, rr$logloss, rr$clv_delta)
+      } else {
+        "Unavailable"
+      }
+    ),
+    tibble(
+      metric = sprintf("Season-to-Date: %s", .pp_season_label(schedule_date_used %||% run_date)),
+      value = if (nrow(windows_tbl %>% filter(window == "season_to_date")) > 0) {
+        rr <- windows_tbl %>% filter(window == "season_to_date") %>% slice(1)
+        sprintf("%s to %s | rows=%d | brier=%.4f | logloss=%.4f",
+                as.Date(rr$from), as.Date(rr$to), rr$rows, rr$brier, rr$logloss)
+      } else {
+        "Unavailable"
+      }
+    ),
+    tibble(
+      metric = "Benchmark Period: 2024 Full Season",
+      value = if (nrow(windows_tbl %>% filter(window == "benchmark")) > 0) {
+        rr <- windows_tbl %>% filter(window == "benchmark") %>% slice(1)
+        sprintf("%s to %s | rows=%d | brier=%.4f | logloss=%.4f",
+                as.Date(rr$from), as.Date(rr$to), rr$rows, rr$brier, rr$logloss)
+      } else {
+        "Unavailable"
+      }
+    ),
+    tibble(
+      metric = "Last Validation Run",
+      value = validation_ts
+    ),
+    tibble(
+      metric = "Backtest Integrity Audit",
+      value = if (!is.null(integrity_audit)) {
+        ifelse(isTRUE(integrity_audit$ok), "PASS", "FAIL")
+      } else {
+        "Not Run"
+      }
+    ),
+    tibble(
+      metric = "Backtest Resolved Domain",
+      value = "player_props_only"
+    ),
+    tibble(
+      metric = "Consecutive Retraining Skips",
+      value = as.character(consec_skip)
+    ),
+    tibble(
+      metric = "Last Successful Retrain",
+      value = if (!is.na(retrain_health$last_success_date %||% as.Date(NA))) {
+        as.character(as.Date(retrain_health$last_success_date))
+      } else {
+        "Unavailable"
+      }
+    ),
+    tibble(
+      metric = "Days Since Last Successful Retrain",
+      value = if (!is.na(days_since_success)) as.character(days_since_success) else "NA"
+    ),
+    tibble(
+      metric = "Calibration Model Inventory",
+      value = if (!is.null(cal_catalog)) {
+        sprintf(
+          "gating=%d stat_models=%d legacy=%d latest_train_end=%s",
+          suppressWarnings(as.integer(cal_catalog$gating_models %||% 0L)),
+          suppressWarnings(as.integer(cal_catalog$gating_stats %||% 0L)),
+          suppressWarnings(as.integer(cal_catalog$legacy_models %||% 0L)),
+          as.character(cal_catalog$latest_train_end %||% as.Date(NA))
+        )
+      } else {
+        "Unavailable"
+      }
+    )
+  )
+
+  state <- "A"
+  if (length(unique(structural)) > 0) {
+    state <- "C"
+  } else if (length(unique(execution_gates)) > 0) {
+    state <- "B"
+  }
+
+  execution_enabled <- identical(state, "A")
+  staking_enabled <- identical(state, "A")
+  recommendations_enabled <- identical(state, "A")
+
+  if (state == "A" && nrow(disabled_markets) > 0) {
+    advisory <- c(advisory, "Some missing markets were removed from recommendations.")
+  }
+  if (state == "B") {
+    add_dq("warning", "execution", "Execution Disabled (Research-Only Publish).")
+    add_dq("warning", "execution", "Model Integrity Warning: staking layer disabled.")
+  }
+
+  if (length(unique(structural)) > 0) {
+    for (msg in unique(structural)) add_dq("critical", "hard_fail", msg)
+  }
+
+  list(
+    state = state,
+    execution_enabled = execution_enabled,
+    staking_enabled = staking_enabled,
+    recommendations_enabled = recommendations_enabled,
+    structural_reasons = unique(structural),
+    execution_gate_reasons = unique(execution_gates),
+    advisory = unique(advisory),
+    coverage_pct = coverage_pct,
+    benchmark_pct = benchmark_pct,
+    coverage_by_game = coverage_tbl,
+    disabled_markets = disabled_markets,
+    validation_ok = validation_ok,
+    validation_checks = validation_checks,
+    windows = windows_tbl,
+    governance_rows = governance_rows,
+    dq_rows = bind_rows(dq_rows)
+  )
+}
