@@ -584,6 +584,46 @@ test_that("load_team_markets_multi_source aligns ESPN IDs to active schedule IDs
   expect_equal(as.character(out$source_event_id[[1]]), "401999001")
 })
 
+test_that("team market 401 is classified as domain degradation without critical hard-stop", {
+  skip_if_not(exists("load_team_markets_multi_source", mode = "function"))
+  skip_if_not(exists("theodds_load_team_markets", mode = "function"))
+  skip_if_not(exists("espn_load_team_markets", mode = "function"))
+
+  old_odds <- get("theodds_load_team_markets", mode = "function")
+  old_espn <- get("espn_load_team_markets", mode = "function")
+  old_sources <- if (exists("GAME_LINE_SOURCES", inherits = TRUE)) get("GAME_LINE_SOURCES", envir = .GlobalEnv) else c("odds_api", "espn")
+  old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
+  old_last_status <- if (exists(".odds_api_events_store", inherits = TRUE)) .odds_api_events_store$last_team_status else NA_integer_
+
+  on.exit({
+    assign("theodds_load_team_markets", old_odds, envir = .GlobalEnv)
+    assign("espn_load_team_markets", old_espn, envir = .GlobalEnv)
+    assign("GAME_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+    assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
+    if (exists(".odds_api_events_store", inherits = TRUE)) .odds_api_events_store$last_team_status <- old_last_status
+  }, add = TRUE)
+
+  assign("GAME_LINE_SOURCES", c("odds_api", "espn"), envir = .GlobalEnv)
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", TRUE, envir = .GlobalEnv)
+  assign("theodds_load_team_markets", function(...) tibble::tibble(), envir = .GlobalEnv)
+  assign("espn_load_team_markets", function(...) tibble::tibble(), envir = .GlobalEnv)
+  if (exists(".odds_api_events_store", inherits = TRUE)) .odds_api_events_store$last_team_status <- 401L
+
+  out <- load_team_markets_multi_source(date = as.Date("2099-12-25"))
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 0)
+
+  health <- attr(out, "team_market_health")
+  expect_true(is.list(health))
+  status_val <- if (is.null(health$status)) NA_character_ else as.character(health$status)
+  severity_val <- if (is.null(health$severity)) NA_character_ else as.character(health$severity)
+  primary_status <- if (is.null(health$primary_status)) NA_integer_ else as.integer(health$primary_status)
+  expect_equal(status_val, "auth_401_degraded")
+  expect_equal(severity_val, "warning")
+  expect_true(isTRUE(health$domain_disabled))
+  expect_true(isTRUE(primary_status == 401L))
+})
+
 ## =============================================================================
 ## theodds_list_events parsing tests (mock fixtures)
 ## =============================================================================

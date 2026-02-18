@@ -24,6 +24,20 @@ if (!exists("log_info", mode = "function")) {
   log_error <- function(msg, ...) message(sprintf(paste0("[ERROR] ", msg), ...))
 }
 
+if (!exists(".nba_cache_root", mode = "function")) {
+  .nba_cache_root <- function() {
+    root <- get0("NBA_CACHE_DIR", envir = .GlobalEnv, inherits = TRUE, ifnotfound = NULL)
+    if (is.character(root) && length(root) == 1L && nzchar(root)) {
+      return(root)
+    }
+    env_root <- Sys.getenv("NBA_CACHE_DIR", unset = "")
+    if (nzchar(env_root)) {
+      return(env_root)
+    }
+    file.path("data", "cache")
+  }
+}
+
 ## Registry lives in a package-like environment to survive repeated sourcing.
 if (!exists(".nba_provider_registry", inherits = FALSE)) {
   .nba_provider_registry <- new.env(parent = emptyenv())
@@ -369,13 +383,18 @@ provider_fetch_schedule <- function(date,
 ## -----------------------------------------------------------------------------
 
 .cache_fetch_player_logs <- function(start_date, end_date, ...) {
-  cache_dir <- file.path("data", "cache")
+  cache_dir <- .nba_cache_root()
   files <- list.files(cache_dir, pattern = "^player_box_\\d+\\.rds$", full.names = TRUE)
 
   backfill_dir <- file.path(cache_dir, "backfill")
   if (dir.exists(backfill_dir)) {
     bf_files <- list.files(backfill_dir, pattern = "^player_logs_\\d{4}-\\d{2}-\\d{2}\\.rds$", full.names = TRUE)
     files <- c(files, bf_files)
+  }
+  espn_dir <- file.path(cache_dir, "espn_logs")
+  if (dir.exists(espn_dir)) {
+    espn_files <- list.files(espn_dir, pattern = "^player_logs_\\d{4}-\\d{2}-\\d{2}\\.rds$", full.names = TRUE)
+    files <- c(files, espn_files)
   }
   if (length(files) == 0) return(NULL)
 
@@ -395,8 +414,9 @@ provider_fetch_schedule <- function(date,
   if (is.na(date)) return(NULL)
 
   season <- if (month(date) >= 10) year(date) + 1L else year(date)
-  cache_file <- file.path("data", "cache", sprintf("schedule_%d.rds", season))
-  backfill_dir <- file.path("data", "cache", "backfill")
+  cache_root <- .nba_cache_root()
+  cache_file <- file.path(cache_root, sprintf("schedule_%d.rds", season))
+  backfill_dir <- file.path(cache_root, "backfill")
 
   frames <- list()
   if (file.exists(cache_file)) {
@@ -430,13 +450,18 @@ provider_fetch_schedule <- function(date,
 }
 
 .cache_available <- function() {
-  files <- list.files(file.path("data", "cache"), pattern = "^player_box_\\d+\\.rds$", full.names = TRUE)
-  sched_files <- list.files(file.path("data", "cache"), pattern = "^schedule_\\d+\\.rds$", full.names = TRUE)
-  bf_dir <- file.path("data", "cache", "backfill")
+  cache_root <- .nba_cache_root()
+  files <- list.files(cache_root, pattern = "^player_box_\\d+\\.rds$", full.names = TRUE)
+  sched_files <- list.files(cache_root, pattern = "^schedule_\\d+\\.rds$", full.names = TRUE)
+  bf_dir <- file.path(cache_root, "backfill")
+  espn_dir <- file.path(cache_root, "espn_logs")
   bf <- if (dir.exists(bf_dir)) {
     list.files(bf_dir, pattern = "^(player_logs|schedule)_.*\\.rds$", full.names = TRUE)
   } else character(0)
-  length(c(files, sched_files, bf)) > 0
+  espn <- if (dir.exists(espn_dir)) {
+    list.files(espn_dir, pattern = "^player_logs_\\d{4}-\\d{2}-\\d{2}\\.rds$", full.names = TRUE)
+  } else character(0)
+  length(c(files, sched_files, bf, espn)) > 0
 }
 
 register_nba_provider(

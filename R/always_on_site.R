@@ -1,0 +1,977 @@
+## =============================================================================
+## Always-On NBA Site Runtime
+## =============================================================================
+## Purpose:
+## - Build continuously refreshed snapshot payloads for the website.
+## - Apply QA gating before publishing latest snapshot artifacts.
+## - Serve JSON endpoints + HTML shell via a lightweight HTTP server.
+## =============================================================================
+
+suppressPackageStartupMessages({
+  library(tibble)
+  library(dplyr)
+})
+
+`%||%` <- function(x, y) if (!is.null(x)) x else y
+
+nba_bool_env <- function(name, default = FALSE) {
+  raw <- tolower(trimws(Sys.getenv(name, unset = "")))
+  if (!nzchar(raw)) return(isTRUE(default))
+  raw %in% c("1", "true", "yes", "y", "on")
+}
+
+nba_int_env <- function(name, default = 0L, min_value = NULL) {
+  v <- suppressWarnings(as.integer(Sys.getenv(name, unset = "")))
+  if (is.na(v)) v <- as.integer(default)
+  if (!is.null(min_value) && !is.na(v) && v < min_value) v <- as.integer(min_value)
+  v
+}
+
+nba_num_env <- function(name, default = NA_real_, min_value = NULL, max_value = NULL) {
+  v <- suppressWarnings(as.numeric(Sys.getenv(name, unset = "")))
+  if (is.na(v)) v <- suppressWarnings(as.numeric(default))
+  if (!is.null(min_value) && !is.na(v) && v < min_value) v <- min_value
+  if (!is.null(max_value) && !is.na(v) && v > max_value) v <- max_value
+  v
+}
+
+nba_now_utc <- function() {
+  format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+}
+
+nba_parse_utc <- function(x) {
+  vals <- as.character(x)
+  out <- as.POSIXct(rep(NA_real_, length(vals)), origin = "1970-01-01", tz = "UTC")
+  for (i in seq_along(vals)) {
+    v <- trimws(vals[[i]] %||% "")
+    if (!nzchar(v) || toupper(v) %in% c("NA", "NULL")) next
+    out[[i]] <- tryCatch(
+      suppressWarnings(as.POSIXct(
+        v,
+        tz = "UTC",
+        tryFormats = c(
+          "%Y-%m-%dT%H:%M:%OSZ",
+          "%Y-%m-%dT%H:%M:%S%z",
+          "%Y-%m-%d %H:%M:%OS",
+          "%Y-%m-%d %H:%M:%S"
+        )
+      )),
+      error = function(e) as.POSIXct(NA_real_, origin = "1970-01-01", tz = "UTC")
+    )
+  }
+  out
+}
+
+nba_is_parseable_utc <- function(x) {
+  !is.na(nba_parse_utc(x))
+}
+
+nba_extract_results_payload <- function(obj) {
+  if (!is.list(obj)) stop("Results payload must be a list.")
+  if (all(c("results", "schedule") %in% names(obj))) return(obj)
+  if ("results" %in% names(obj) && is.list(obj$results) &&
+      all(c("results", "schedule") %in% names(obj$results))) {
+    return(obj$results)
+  }
+  stop("Could not extract results payload with expected fields.")
+}
+
+nba_safe_load_latest_results <- function(results_rds_path = file.path("output", "full_results_latest.rds")) {
+  if (!file.exists(results_rds_path)) {
+    return(list(ok = FALSE, message = sprintf("Missing results RDS: %s", results_rds_path), data = NULL))
+  }
+  data <- tryCatch(readRDS(results_rds_path), error = function(e) NULL)
+  if (is.null(data)) {
+    return(list(ok = FALSE, message = sprintf("Failed reading results RDS: %s", results_rds_path), data = NULL))
+  }
+  list(ok = TRUE, message = "ok", data = data)
+}
+
+nba_american_to_decimal_safe <- function(odds) {
+  v <- suppressWarnings(as.numeric(odds))
+  if (exists("american_to_decimal", mode = "function")) {
+    return(suppressWarnings(as.numeric(american_to_decimal(v))))
+  }
+  out <- rep(NA_real_, length(v))
+  ok <- !is.na(v) & is.finite(v) & v != 0
+  neg <- ok & v < 0
+  pos <- ok & v > 0
+  out[neg] <- 1 + 100 / abs(v[neg])
+  out[pos] <- 1 + v[pos] / 100
+  out
+}
+
+nba_expected_value_units <- function(prob, odds) {
+  p <- suppressWarnings(as.numeric(prob))
+  dec <- nba_american_to_decimal_safe(odds)
+  out <- rep(NA_real_, length(p))
+  ok <- !is.na(p) & !is.na(dec) & is.finite(dec)
+  out[ok] <- p[ok] * (dec[ok] - 1) - (1 - p[ok])
+  out
+}
+
+nba_format_american_odds <- function(odds) {
+  if (exists(".format_american_odds_display", mode = "function")) {
+    return(.format_american_odds_display(odds))
+  }
+  v <- suppressWarnings(as.numeric(odds))
+  out <- rep("", length(v))
+  ok <- !is.na(v) & is.finite(v)
+  rounded <- round(v[ok], 0)
+  txt <- as.character(as.integer(rounded))
+  txt[rounded > 0] <- paste0("+", txt[rounded > 0])
+  out[ok] <- txt
+  out
+}
+
+nba_sanitize_text <- function(x) {
+  if (exists(".sanitize_display_text", mode = "function")) {
+    return(.sanitize_display_text(x))
+  }
+  out <- as.character(x %||% "")
+  out[is.na(out)] <- ""
+  out <- gsub("\\b[0-9a-f]{24,64}\\b", "[id]", out, perl = TRUE)
+  out <- gsub("\\b(?:evt|event|game|gid|ply|player|team)[_-]?[0-9a-f]{8,}\\b", "[id]", out, ignore.case = TRUE, perl = TRUE)
+  out <- trimws(gsub("\\s+", " ", out))
+  out[out == "[id]"] <- ""
+  out
+}
+
+nba_drop_id_columns <- function(df) {
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(as_tibble(df))
+  out <- as_tibble(df)
+  cols <- names(out)
+  drop <- cols[grepl("(^|_)id$", cols, ignore.case = TRUE)]
+  if (length(drop) > 0) out <- out %>% dplyr::select(-all_of(drop))
+  out
+}
+
+nba_apply_staleness_coherence <- function(df, last_col = "last_update_utc", stale_col = "is_stale") {
+  if (is.null(df) || !is.data.frame(df)) return(as_tibble(df))
+  out <- as_tibble(df)
+  if (!last_col %in% names(out)) out[[last_col]] <- NA_character_
+  if (!stale_col %in% names(out)) out[[stale_col]] <- NA
+  if (exists(".cohere_stale_fields", mode = "function")) {
+    coh <- .cohere_stale_fields(out[[last_col]], out[[stale_col]])
+    out[[last_col]] <- coh$last_update_utc
+    out[[stale_col]] <- coh$is_stale
+    return(out)
+  }
+  lu <- trimws(as.character(out[[last_col]] %||% NA_character_))
+  lu[lu %in% c("", "NA", "NULL", "null")] <- NA_character_
+  st <- as.logical(out[[stale_col]])
+  st_final <- ifelse(is.na(st), !nba_is_parseable_utc(lu), st | !nba_is_parseable_utc(lu))
+  out[[last_col]] <- lu
+  out[[stale_col]] <- as.logical(st_final)
+  out
+}
+
+nba_sanitize_display_df <- function(df) {
+  if (is.null(df) || !is.data.frame(df)) return(as_tibble(df))
+  out <- nba_drop_id_columns(df)
+  if (nrow(out) == 0) return(out)
+  char_cols <- names(out)[vapply(out, is.character, logical(1))]
+  if (length(char_cols) > 0) {
+    out <- out %>% mutate(across(all_of(char_cols), nba_sanitize_text))
+  }
+  out
+}
+
+nba_collect_tables <- function(results_payload) {
+  if (!exists(".collect_player_table", mode = "function")) stop("Missing renderer helper .collect_player_table")
+  if (!exists("build_team_market_table", mode = "function")) stop("Missing renderer helper build_team_market_table")
+  if (!exists(".collect_live_table", mode = "function")) stop("Missing renderer helper .collect_live_table")
+
+  player_tbl <- .collect_player_table(results_payload)
+  team_tbl <- build_team_market_table(results_payload$team_market_table %||% tibble())
+  live_tbl <- .collect_live_table(results_payload)
+
+  list(
+    player = nba_apply_staleness_coherence(player_tbl, "last_update_utc", "is_stale"),
+    team = nba_apply_staleness_coherence(team_tbl, "last_update_utc", "is_stale"),
+    live = nba_apply_staleness_coherence(live_tbl, "last_update_utc", "is_stale")
+  )
+}
+
+nba_player_rows_long <- function(player_tbl) {
+  if (is.null(player_tbl) || nrow(player_tbl) == 0) return(tibble())
+  pt <- as_tibble(player_tbl)
+  if (!"matchup" %in% names(pt)) pt$matchup <- NA_character_
+  if (!"player_name" %in% names(pt)) pt$player_name <- NA_character_
+  if (!"team" %in% names(pt)) pt$team <- NA_character_
+  if (!"game_status" %in% names(pt)) pt$game_status <- NA_character_
+  if (!"bookmaker" %in% names(pt)) pt$bookmaker <- NA_character_
+  if (!"last_update_utc" %in% names(pt)) pt$last_update_utc <- NA_character_
+  if (!"is_stale" %in% names(pt)) pt$is_stale <- NA
+  if (!"stat_type" %in% names(pt)) pt$stat_type <- NA_character_
+  if (!"line" %in% names(pt)) pt$line <- NA_real_
+  if (!"prob_over_recal" %in% names(pt)) pt$prob_over_recal <- NA_real_
+  if (!"prob_under_recal" %in% names(pt)) pt$prob_under_recal <- NA_real_
+
+  over <- pt %>%
+    transmute(
+      matchup = as.character(matchup),
+      player_name = as.character(player_name),
+      team = as.character(team),
+      stat_type = tolower(as.character(stat_type)),
+      side = "over",
+      line = suppressWarnings(as.numeric(line)),
+      odds = suppressWarnings(as.numeric(odds_over %||% NA_real_)),
+      market_prob = suppressWarnings(as.numeric(market_prob_over %||% NA_real_)),
+      model_prob = suppressWarnings(as.numeric(dplyr::coalesce(prob_over_recal, blended_prob_over, prob_over_cal, prob_over))),
+      ev = suppressWarnings(as.numeric(ev_over %||% NA_real_)),
+      edge = suppressWarnings(as.numeric(dplyr::coalesce(prob_over_recal, blended_prob_over, prob_over_cal, prob_over) - (market_prob_over %||% NA_real_))),
+      bookmaker = as.character(bookmaker),
+      last_update_utc = as.character(last_update_utc),
+      is_stale = as.logical(is_stale),
+      game_status = as.character(game_status)
+    )
+  under <- pt %>%
+    transmute(
+      matchup = as.character(matchup),
+      player_name = as.character(player_name),
+      team = as.character(team),
+      stat_type = tolower(as.character(stat_type)),
+      side = "under",
+      line = suppressWarnings(as.numeric(line)),
+      odds = suppressWarnings(as.numeric(odds_under %||% NA_real_)),
+      market_prob = suppressWarnings(as.numeric(market_prob_under %||% NA_real_)),
+      model_prob = suppressWarnings(as.numeric(dplyr::coalesce(prob_under_recal, blended_prob_under, prob_under))),
+      ev = suppressWarnings(as.numeric(ev_under %||% NA_real_)),
+      edge = suppressWarnings(as.numeric(dplyr::coalesce(prob_under_recal, blended_prob_under, prob_under) - (market_prob_under %||% NA_real_))),
+      bookmaker = as.character(bookmaker),
+      last_update_utc = as.character(last_update_utc),
+      is_stale = as.logical(is_stale),
+      game_status = as.character(game_status)
+    )
+
+  bind_rows(over, under) %>%
+    filter(!is.na(line), !is.na(odds)) %>%
+    mutate(
+      odds_display = nba_format_american_odds(odds),
+      is_stale = as.logical(is_stale)
+    ) %>%
+    nba_sanitize_display_df() %>%
+    arrange(desc(ev))
+}
+
+nba_team_rows <- function(team_tbl) {
+  if (is.null(team_tbl) || nrow(team_tbl) == 0) return(tibble())
+  tt <- as_tibble(team_tbl)
+  if (!"home_team" %in% names(tt)) tt$home_team <- NA_character_
+  if (!"away_team" %in% names(tt)) tt$away_team <- NA_character_
+  if (!"market_type" %in% names(tt)) tt$market_type <- NA_character_
+  if (!"side" %in% names(tt)) tt$side <- NA_character_
+  if (!"line" %in% names(tt)) tt$line <- NA_real_
+  if (!"odds" %in% names(tt)) tt$odds <- NA_real_
+  if (!"market_prob" %in% names(tt)) tt$market_prob <- NA_real_
+  if (!"blended_prob" %in% names(tt) && "model_prob" %in% names(tt)) tt$blended_prob <- tt$model_prob
+  if (!"blended_prob" %in% names(tt)) tt$blended_prob <- NA_real_
+  if (!"ev" %in% names(tt)) tt$ev <- NA_real_
+  if (!"edge" %in% names(tt)) tt$edge <- NA_real_
+  if (!"bookmaker" %in% names(tt)) tt$bookmaker <- NA_character_
+  if (!"last_update_utc" %in% names(tt)) tt$last_update_utc <- NA_character_
+  if (!"is_stale" %in% names(tt)) tt$is_stale <- NA
+
+  tt %>%
+    transmute(
+      matchup = sprintf("%s @ %s", as.character(away_team), as.character(home_team)),
+      market_type = tolower(as.character(market_type)),
+      side = tolower(as.character(side)),
+      line = suppressWarnings(as.numeric(line)),
+      odds = suppressWarnings(as.numeric(odds)),
+      market_prob = suppressWarnings(as.numeric(market_prob)),
+      model_prob = suppressWarnings(as.numeric(blended_prob)),
+      ev = suppressWarnings(as.numeric(ev)),
+      edge = suppressWarnings(as.numeric(edge)),
+      bookmaker = as.character(bookmaker),
+      last_update_utc = as.character(last_update_utc),
+      is_stale = as.logical(is_stale)
+    ) %>%
+    mutate(odds_display = nba_format_american_odds(odds)) %>%
+    nba_sanitize_display_df() %>%
+    arrange(desc(ev))
+}
+
+nba_live_rows <- function(live_tbl) {
+  if (is.null(live_tbl) || nrow(live_tbl) == 0) return(tibble())
+  lt <- as_tibble(live_tbl)
+  if (!"bookmaker" %in% names(lt)) lt$bookmaker <- NA_character_
+  if (!"last_update_utc" %in% names(lt)) lt$last_update_utc <- NA_character_
+  if (!"is_stale" %in% names(lt)) lt$is_stale <- NA
+  if (!"player_name" %in% names(lt)) lt$player_name <- NA_character_
+  if (!"stat_type" %in% names(lt)) lt$stat_type <- NA_character_
+  if (!"model_prob" %in% names(lt) && "blended_prob" %in% names(lt)) lt$model_prob <- lt$blended_prob
+
+  lt %>%
+    transmute(
+      matchup = as.character(matchup),
+      live_type = as.character(live_type %||% NA_character_),
+      market_type = tolower(as.character(market_type %||% NA_character_)),
+      player_name = as.character(player_name %||% NA_character_),
+      stat_type = tolower(as.character(stat_type %||% NA_character_)),
+      side = tolower(as.character(side %||% NA_character_)),
+      line = suppressWarnings(as.numeric(line %||% NA_real_)),
+      odds = suppressWarnings(as.numeric(odds %||% NA_real_)),
+      market_prob = suppressWarnings(as.numeric(market_prob %||% NA_real_)),
+      model_prob = suppressWarnings(as.numeric(model_prob %||% NA_real_)),
+      ev = suppressWarnings(as.numeric(ev %||% NA_real_)),
+      edge = suppressWarnings(as.numeric(edge %||% NA_real_)),
+      current_value = suppressWarnings(as.numeric(current_value %||% NA_real_)),
+      period = suppressWarnings(as.integer(period %||% NA_integer_)),
+      seconds_remaining = suppressWarnings(as.numeric(seconds_remaining %||% NA_real_)),
+      bookmaker = as.character(bookmaker),
+      last_update_utc = as.character(last_update_utc),
+      is_stale = as.logical(is_stale)
+    ) %>%
+    mutate(odds_display = nba_format_american_odds(odds)) %>%
+    nba_sanitize_display_df() %>%
+    arrange(desc(ev))
+}
+
+nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_policy) {
+  if (!exists(".build_recommendation_table", mode = "function")) return(tibble())
+  recs <- .build_recommendation_table(
+    player_table = player_tbl,
+    team_table = team_tbl,
+    live_table = live_tbl,
+    execution_enabled = isTRUE(publish_policy$recommendations_enabled %||% publish_policy$execution_enabled %||% TRUE),
+    staking_enabled = isTRUE(publish_policy$staking_enabled %||% TRUE),
+    disabled_markets = publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
+  )
+  if (is.null(recs) || nrow(recs) == 0) return(tibble())
+  recs %>%
+    mutate(odds_display = nba_format_american_odds(odds)) %>%
+    nba_sanitize_display_df() %>%
+    slice_head(n = 50)
+}
+
+nba_latest_backtest_metrics <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results")) {
+  out <- list(
+    file = NA_character_,
+    rows = 0L,
+    resolved_rows = 0L,
+    resolved_non_push = 0L,
+    resolved_span_days = 0L,
+    push_rate = NA_real_,
+    ece = NA_real_,
+    cal_slope = NA_real_,
+    cal_intercept = NA_real_,
+    clv_delta = NA_real_
+  )
+  if (is.null(backtest_dir) || !dir.exists(backtest_dir)) return(out)
+  files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+  if (length(files) == 0) return(out)
+  finfo <- file.info(files)
+  latest <- rownames(finfo)[order(finfo$mtime, decreasing = TRUE)][1]
+  bt <- tryCatch(utils::read.csv(latest, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(bt) || !is.data.frame(bt) || nrow(bt) == 0) return(out)
+  out$file <- latest
+  out$rows <- as.integer(nrow(bt))
+
+  date_col <- if ("game_date" %in% names(bt)) "game_date" else if ("date" %in% names(bt)) "date" else NA_character_
+  pred_col <- NA_character_
+  for (nm in c("blended_prob_over", "prob_over_recal", "prob_over_cal", "prob_over")) {
+    if (nm %in% names(bt)) {
+      pred_col <- nm
+      break
+    }
+  }
+  if (!"actual_over" %in% names(bt)) return(out)
+
+  work <- bt %>%
+    mutate(
+      .date = if (!is.na(date_col)) as.Date(.data[[date_col]]) else as.Date(NA),
+      .actual = suppressWarnings(as.numeric(actual_over)),
+      .push = if ("actual_push" %in% names(bt)) suppressWarnings(as.integer(actual_push)) else 0L,
+      .pred = if (!is.na(pred_col)) suppressWarnings(as.numeric(.data[[pred_col]])) else NA_real_,
+      .mkt = if ("market_prob_over" %in% names(bt)) suppressWarnings(as.numeric(market_prob_over)) else NA_real_
+    ) %>%
+    filter(!is.na(.actual), .actual %in% c(0, 1))
+
+  out$resolved_rows <- as.integer(nrow(work))
+  non_push <- work %>% filter(is.na(.push) | .push != 1L)
+  out$resolved_non_push <- as.integer(nrow(non_push))
+  out$push_rate <- if (nrow(work) > 0) suppressWarnings(as.numeric((nrow(work) - nrow(non_push)) / nrow(work))) else NA_real_
+  if (nrow(non_push) > 0 && any(!is.na(non_push$.date))) {
+    dmin <- suppressWarnings(min(non_push$.date, na.rm = TRUE))
+    dmax <- suppressWarnings(max(non_push$.date, na.rm = TRUE))
+    if (is.finite(as.numeric(dmin)) && is.finite(as.numeric(dmax))) {
+      out$resolved_span_days <- as.integer(as.numeric(dmax - dmin) + 1L)
+    }
+  }
+
+  valid <- non_push %>% filter(!is.na(.pred), !is.na(.actual))
+  if (nrow(valid) > 0) {
+    p <- pmin(pmax(valid$.pred, 1e-6), 1 - 1e-6)
+    y <- valid$.actual
+    bins <- cut(p, breaks = seq(0, 1, by = 0.1), include.lowest = TRUE)
+    tab <- tibble(p = p, y = y, bin = bins) %>%
+      group_by(bin) %>%
+      summarise(n = n(), p_mean = mean(p), y_mean = mean(y), .groups = "drop")
+    out$ece <- suppressWarnings(as.numeric(sum((tab$n / sum(tab$n)) * abs(tab$p_mean - tab$y_mean), na.rm = TRUE)))
+    if (length(unique(y)) > 1 && nrow(valid) >= 50) {
+      fit <- tryCatch(stats::glm(y ~ qlogis(p), family = stats::binomial()), error = function(e) NULL)
+      if (!is.null(fit)) {
+        cf <- suppressWarnings(as.numeric(stats::coef(fit)))
+        if (length(cf) >= 2) {
+          out$cal_intercept <- cf[1]
+          out$cal_slope <- cf[2]
+        }
+      }
+    }
+    if (".mkt" %in% names(valid)) {
+      out$clv_delta <- suppressWarnings(as.numeric(mean(valid$.pred - valid$.mkt, na.rm = TRUE)))
+    }
+  }
+  out
+}
+
+nba_provider_health <- function(results_payload, props_rows, team_rows) {
+  prop_updates <- tibble()
+  if (!is.null(props_rows) && nrow(props_rows) > 0 && all(c("bookmaker", "last_update_utc", "is_stale") %in% names(props_rows))) {
+    prop_updates <- props_rows %>%
+      mutate(
+        bookmaker = tolower(as.character(bookmaker %||% "")),
+        .ts = nba_parse_utc(last_update_utc)
+      ) %>%
+      filter(nzchar(bookmaker)) %>%
+      group_by(bookmaker) %>%
+      summarise(
+        rows = as.integer(n()),
+        last_update_utc = if (all(is.na(.ts))) NA_character_ else format(max(.ts, na.rm = TRUE), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+        stale_rate = suppressWarnings(as.numeric(mean(as.logical(is_stale), na.rm = TRUE))),
+        .groups = "drop"
+      ) %>%
+      arrange(desc(rows))
+  }
+
+  tm_health <- results_payload$team_market_health %||% list()
+  team_domain_disabled <- isTRUE(tm_health$domain_disabled) ||
+    (!is.na(suppressWarnings(as.integer(tm_health$primary_status %||% NA_integer_))) &&
+       suppressWarnings(as.integer(tm_health$primary_status %||% NA_integer_)) == 401L)
+  list(
+    player_props = prop_updates,
+    team_markets = list(
+      domain_disabled = isTRUE(team_domain_disabled),
+      status = as.character(tm_health$status %||% NA_character_),
+      severity = as.character(tm_health$severity %||% NA_character_),
+      primary_status = suppressWarnings(as.integer(tm_health$primary_status %||% NA_integer_)),
+      detail = as.character(tm_health$detail %||% tm_health$reason %||% NA_character_),
+      rows = as.integer(if (is.null(team_rows)) 0L else nrow(team_rows))
+    )
+  )
+}
+
+nba_live_message <- function(results_payload, live_rows) {
+  if (!is.null(live_rows) && nrow(live_rows) > 0) return("")
+  if (exists(".live_empty_state_message", mode = "function")) {
+    return(.live_empty_state_message(results_payload))
+  }
+  "No live games detected."
+}
+
+nba_recommended_poll_seconds <- function(is_live) {
+  pregame <- nba_int_env("UPDATE_INTERVAL_PREGAME", default = 300L, min_value = 60L)
+  live <- nba_int_env("UPDATE_INTERVAL_LIVE", default = 20L, min_value = 10L)
+  if (isTRUE(is_live)) live else pregame
+}
+
+nba_build_snapshot <- function(results_payload, run_date = Sys.Date()) {
+  rp <- nba_extract_results_payload(results_payload)
+  run_date <- as.Date(run_date)
+  tables <- nba_collect_tables(rp)
+
+  props_rows <- nba_player_rows_long(tables$player)
+  team_rows <- nba_team_rows(tables$team)
+  live_rows <- nba_live_rows(tables$live)
+
+  policy <- rp$publish_policy %||% list(
+    state = rp$publish_state %||% "A",
+    execution_enabled = rp$execution_enabled %||% TRUE,
+    staking_enabled = rp$staking_enabled %||% TRUE,
+    recommendations_enabled = rp$recommendations_enabled %||% TRUE,
+    execution_gate_reasons = character(),
+    structural_reasons = character(),
+    dq_rows = tibble(),
+    governance_rows = tibble(),
+    team_market_domain_disabled = FALSE,
+    retraining_pending_due_span = FALSE
+  )
+  if (is.null(policy$state)) policy$state <- rp$publish_state %||% "A"
+  execution_enabled <- isTRUE(policy$execution_enabled %||% rp$execution_enabled %||% TRUE)
+  staking_enabled <- isTRUE(policy$staking_enabled %||% rp$staking_enabled %||% TRUE)
+  recommendations_enabled <- isTRUE(policy$recommendations_enabled %||% rp$recommendations_enabled %||% execution_enabled)
+
+  recs <- nba_best_recommendations(tables$player, tables$team, tables$live, policy)
+  schedule_tbl <- as_tibble(rp$schedule %||% tibble())
+  is_live <- nrow(live_rows) > 0 ||
+    (nrow(schedule_tbl) > 0 && "game_status" %in% names(schedule_tbl) &&
+       any(tolower(as.character(schedule_tbl$game_status)) %in% c("in progress", "live"), na.rm = TRUE))
+
+  next_games <- if (exists("get_next_games_et", mode = "function")) {
+    tryCatch(as_tibble(get_next_games_et(days_ahead = 1L)), error = function(e) tibble())
+  } else {
+    tibble()
+  }
+
+  backtest <- nba_latest_backtest_metrics()
+  providers <- nba_provider_health(rp, props_rows, team_rows)
+  publish_reasons <- unique(c(as.character(policy$structural_reasons %||% character()), as.character(policy$execution_gate_reasons %||% character())))
+
+  snapshot <- list(
+    meta = list(
+      generated_utc = nba_now_utc(),
+      run_date = as.character(run_date),
+      active_slate_date = as.character(rp$schedule_date_used %||% run_date),
+      requested_date = as.character(rp$requested_date %||% run_date),
+      publish_state = as.character(policy$state %||% "A"),
+      publish_reasons = publish_reasons,
+      execution_enabled = isTRUE(execution_enabled),
+      staking_enabled = isTRUE(staking_enabled),
+      recommendations_enabled = isTRUE(recommendations_enabled),
+      team_market_domain_disabled = isTRUE(policy$team_market_domain_disabled %||% FALSE),
+      retraining_pending_due_span = isTRUE(policy$retraining_pending_due_span %||% FALSE),
+      n_games = as.integer(length(rp$results %||% list())),
+      n_props = as.integer(nrow(props_rows)),
+      n_team_markets = as.integer(nrow(team_rows)),
+      n_live = as.integer(nrow(live_rows)),
+      is_live = isTRUE(is_live),
+      recommended_poll_seconds = as.integer(nba_recommended_poll_seconds(is_live)),
+      availability_reason = as.character(rp$availability_reason %||% NA_character_),
+      next_games = next_games,
+      providers = providers,
+      backtest = backtest
+    ),
+    recommendations = list(rows = recs),
+    props = list(rows = props_rows),
+    teams = list(
+      rows = team_rows,
+      domain_disabled = isTRUE(policy$team_market_domain_disabled %||% FALSE),
+      message = as.character((providers$team_markets$detail %||% "") %||% "")
+    ),
+    live = list(
+      rows = live_rows,
+      message = nba_live_message(rp, live_rows)
+    ),
+    qa = list(ok = TRUE, checks = tibble(), failures = character())
+  )
+  snapshot
+}
+
+nba_add_check <- function(checks, name, pass, detail, severity = "critical") {
+  bind_rows(
+    checks,
+    tibble(
+      check = as.character(name),
+      status = if (isTRUE(pass)) "PASS" else "FAIL",
+      detail = as.character(detail %||% ""),
+      severity = as.character(severity %||% "critical")
+    )
+  )
+}
+
+nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
+  checks <- tibble(check = character(), status = character(), detail = character(), severity = character())
+
+  props <- as_tibble(snapshot$props$rows %||% tibble())
+  teams <- as_tibble(snapshot$teams$rows %||% tibble())
+  live <- as_tibble(snapshot$live$rows %||% tibble())
+
+  check_prob_bounds <- function(df, label) {
+    if (is.null(df) || nrow(df) == 0) return(nba_add_check(checks, paste0(label, "_prob_bounds"), TRUE, "no rows", "critical"))
+    cols <- intersect(c("market_prob", "model_prob"), names(df))
+    if (length(cols) == 0) return(nba_add_check(checks, paste0(label, "_prob_bounds"), TRUE, "no prob columns", "critical"))
+    bad <- 0L
+    for (nm in cols) {
+      v <- suppressWarnings(as.numeric(df[[nm]]))
+      bad <- bad + sum(!is.na(v) & (v < 0 | v > 1), na.rm = TRUE)
+    }
+    nba_add_check(checks, paste0(label, "_prob_bounds"), bad == 0L, sprintf("bad_cells=%d", bad), "critical")
+  }
+
+  checks <- check_prob_bounds(props, "props")
+  checks <- check_prob_bounds(teams, "teams")
+  checks <- check_prob_bounds(live, "live")
+
+  odds_bad <- 0L
+  for (df in list(props, teams, live)) {
+    if (!all(c("odds", "odds_display") %in% names(df)) || nrow(df) == 0) next
+    odds_num <- suppressWarnings(as.numeric(df$odds))
+    disp <- as.character(df$odds_display %||% "")
+    odds_bad <- odds_bad + sum(!is.na(odds_num) & odds_num > 0 & !grepl("^\\+", disp), na.rm = TRUE)
+  }
+  checks <- nba_add_check(checks, "odds_sign_display", odds_bad == 0L, sprintf("bad_rows=%d", odds_bad), "critical")
+
+  ev_bad <- 0L
+  for (df in list(props, teams, live)) {
+    if (!all(c("model_prob", "odds", "ev") %in% names(df)) || nrow(df) == 0) next
+    calc <- nba_expected_value_units(df$model_prob, df$odds)
+    ev <- suppressWarnings(as.numeric(df$ev))
+    ev_bad <- ev_bad + sum(!is.na(calc) & !is.na(ev) & abs(calc - ev) > ev_tol, na.rm = TRUE)
+  }
+  checks <- nba_add_check(checks, "ev_consistency", ev_bad == 0L, sprintf("bad_rows=%d tol=%.5f", ev_bad, ev_tol), "critical")
+
+  fresh_bad <- 0L
+  for (df in list(props, teams, live)) {
+    if (!all(c("last_update_utc", "is_stale") %in% names(df)) || nrow(df) == 0) next
+    st <- as.logical(df$is_stale)
+    lu <- as.character(df$last_update_utc %||% "")
+    fresh_bad <- fresh_bad + sum((!is.na(st) & !st) & !nba_is_parseable_utc(lu), na.rm = TRUE)
+  }
+  checks <- nba_add_check(checks, "freshness_coherence", fresh_bad == 0L, sprintf("bad_rows=%d", fresh_bad), "critical")
+
+  team_degraded <- isTRUE(snapshot$meta$team_market_domain_disabled %||% FALSE)
+  state <- as.character(snapshot$meta$publish_state %||% "A")
+  props_healthy <- nrow(props) > 0
+  isolation_pass <- !(team_degraded && props_healthy && identical(state, "C"))
+  checks <- nba_add_check(
+    checks,
+    "domain_isolation",
+    isolation_pass,
+    sprintf("team_degraded=%s props_rows=%d publish_state=%s", team_degraded, nrow(props), state),
+    "critical"
+  )
+
+  failures <- checks %>% filter(status != "PASS", severity == "critical")
+  list(
+    ok = nrow(failures) == 0,
+    checks = checks,
+    failures = as.character(failures$check %||% character())
+  )
+}
+
+nba_write_json <- function(obj, path) {
+  if (!requireNamespace("jsonlite", quietly = TRUE)) stop("Package 'jsonlite' is required.")
+  txt <- jsonlite::toJSON(
+    obj,
+    auto_unbox = TRUE,
+    pretty = TRUE,
+    null = "null",
+    na = "null",
+    dataframe = "rows",
+    POSIXt = "ISO8601"
+  )
+  writeLines(txt, path, useBytes = TRUE)
+  invisible(path)
+}
+
+nba_write_snapshot_files <- function(snapshot,
+                                     output_dir = "output",
+                                     keep_history = NULL,
+                                     history_retention = NULL) {
+  if (is.null(keep_history)) keep_history <- nba_bool_env("KEEP_HISTORY", FALSE)
+  if (is.null(history_retention)) history_retention <- nba_int_env("HISTORY_RETENTION", 200L, min_value = 1L)
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+  latest_json <- file.path(output_dir, "latest_snapshot.json")
+  latest_rds <- file.path(output_dir, "latest_snapshot.rds")
+  lkg_json <- file.path(output_dir, "latest_snapshot_lkg.json")
+  lkg_rds <- file.path(output_dir, "latest_snapshot_lkg.rds")
+  qa_json <- file.path(output_dir, "latest_qa.json")
+  qa_rds <- file.path(output_dir, "latest_qa.rds")
+
+  qa_payload <- snapshot$qa %||% list(ok = FALSE, checks = tibble(), failures = "missing_qa")
+  nba_write_json(qa_payload, qa_json)
+  saveRDS(qa_payload, qa_rds)
+
+  wrote_latest <- FALSE
+  status <- "qa_failed_lkg_kept"
+  if (isTRUE(snapshot$qa$ok %||% FALSE)) {
+    nba_write_json(snapshot, latest_json)
+    saveRDS(snapshot, latest_rds)
+    file.copy(latest_json, lkg_json, overwrite = TRUE)
+    file.copy(latest_rds, lkg_rds, overwrite = TRUE)
+    wrote_latest <- TRUE
+    status <- "published"
+  } else {
+    if (!file.exists(latest_json) && file.exists(lkg_json)) file.copy(lkg_json, latest_json, overwrite = TRUE)
+    if (!file.exists(latest_rds) && file.exists(lkg_rds)) file.copy(lkg_rds, latest_rds, overwrite = TRUE)
+  }
+
+  if (isTRUE(keep_history)) {
+    ts <- format(Sys.time(), "%Y%m%d_%H%M%S")
+    hist_json <- file.path(output_dir, sprintf("snapshot_history_%s.json", ts))
+    hist_rds <- file.path(output_dir, sprintf("snapshot_history_%s.rds", ts))
+    nba_write_json(snapshot, hist_json)
+    saveRDS(snapshot, hist_rds)
+
+    prune <- function(pattern) {
+      files <- list.files(output_dir, pattern = pattern, full.names = TRUE)
+      if (length(files) <= history_retention) return(invisible(NULL))
+      files <- sort(files, decreasing = TRUE)
+      old <- files[(history_retention + 1):length(files)]
+      suppressWarnings(file.remove(old))
+      invisible(NULL)
+    }
+    prune("^snapshot_history_\\d{8}_\\d{6}\\.json$")
+    prune("^snapshot_history_\\d{8}_\\d{6}\\.rds$")
+  }
+
+  list(
+    wrote_latest = isTRUE(wrote_latest),
+    status = status,
+    latest_json = latest_json,
+    latest_rds = latest_rds,
+    qa_json = qa_json
+  )
+}
+
+nba_publish_snapshot_from_results <- function(results_payload,
+                                              run_date = Sys.Date(),
+                                              output_dir = "output",
+                                              keep_history = NULL,
+                                              history_retention = NULL) {
+  snap <- nba_build_snapshot(results_payload, run_date = run_date)
+  qa <- nba_snapshot_qa(snap)
+  snap$qa <- qa
+  write_meta <- nba_write_snapshot_files(
+    snapshot = snap,
+    output_dir = output_dir,
+    keep_history = keep_history,
+    history_retention = history_retention
+  )
+  snap$meta$snapshot_publish_status <- as.character(write_meta$status)
+  snap$meta$snapshot_written <- isTRUE(write_meta$wrote_latest)
+  snap
+}
+
+nba_load_snapshot_bundle <- function(output_dir = "output") {
+  latest_rds <- file.path(output_dir, "latest_snapshot.rds")
+  lkg_rds <- file.path(output_dir, "latest_snapshot_lkg.rds")
+  qa_rds <- file.path(output_dir, "latest_qa.rds")
+
+  snap <- NULL
+  source <- "none"
+  if (file.exists(latest_rds)) {
+    snap <- tryCatch(readRDS(latest_rds), error = function(e) NULL)
+    source <- "latest"
+  }
+  if (is.null(snap) && file.exists(lkg_rds)) {
+    snap <- tryCatch(readRDS(lkg_rds), error = function(e) NULL)
+    source <- "lkg"
+  }
+  if (is.null(snap)) {
+    snap <- list(
+      meta = list(generated_utc = nba_now_utc(), publish_state = "C", message = "No snapshot available."),
+      recommendations = list(rows = tibble()),
+      props = list(rows = tibble()),
+      teams = list(rows = tibble(), domain_disabled = TRUE, message = "No team snapshot available."),
+      live = list(rows = tibble(), message = "No live snapshot available."),
+      qa = list(ok = FALSE, checks = tibble(), failures = c("snapshot_missing"))
+    )
+  }
+  qa <- if (file.exists(qa_rds)) tryCatch(readRDS(qa_rds), error = function(e) NULL) else NULL
+  if (!is.null(qa)) snap$qa <- qa
+  list(snapshot = snap, source = source)
+}
+
+nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "America/New_York") {
+  rscript_bin <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  if (!file.exists(rscript_bin)) rscript_bin <- "Rscript"
+  args <- c(run_day_script, as.character(as.Date(run_date)))
+
+  old_tz <- Sys.getenv("TZ", unset = "")
+  on.exit({
+    if (nzchar(old_tz)) Sys.setenv(TZ = old_tz) else Sys.unsetenv("TZ")
+  }, add = TRUE)
+  if (nzchar(tz)) Sys.setenv(TZ = tz)
+
+  out <- tryCatch(
+    system2(rscript_bin, args = args, stdout = TRUE, stderr = TRUE),
+    error = function(e) structure(as.character(conditionMessage(e)), status = 1L)
+  )
+  status <- attr(out, "status")
+  if (is.null(status)) status <- 0L
+  list(
+    ok = as.integer(status) == 0L,
+    status = as.integer(status),
+    log_tail = paste(utils::tail(out, 20), collapse = "\n")
+  )
+}
+
+nba_update_once <- function(output_dir = "output",
+                            run_day_script = "run_day.R",
+                            run_date = NULL,
+                            tz = Sys.getenv("TZ", unset = "America/New_York"),
+                            keep_history = NULL,
+                            history_retention = NULL) {
+  target_date <- as.Date(run_date)
+  if (is.na(target_date)) {
+    if (exists("get_active_slate_date_et", mode = "function")) {
+      target_date <- tryCatch(get_active_slate_date_et(), error = function(e) as.Date(Sys.time(), tz = tz))
+    } else {
+      target_date <- as.Date(Sys.time(), tz = tz)
+    }
+  }
+
+  run <- nba_run_day_once(target_date, run_day_script = run_day_script, tz = tz)
+  if (!isTRUE(run$ok)) {
+    return(list(
+      ok = FALSE,
+      qa_ok = FALSE,
+      published = FALSE,
+      run_date = as.character(target_date),
+      message = sprintf("run_day failed (status=%s)", run$status),
+      detail = run$log_tail,
+      next_interval_sec = nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L)
+    ))
+  }
+
+  loaded <- nba_safe_load_latest_results(file.path(output_dir, "full_results_latest.rds"))
+  if (!isTRUE(loaded$ok)) {
+    return(list(
+      ok = FALSE,
+      qa_ok = FALSE,
+      published = FALSE,
+      run_date = as.character(target_date),
+      message = loaded$message,
+      detail = "",
+      next_interval_sec = nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L)
+    ))
+  }
+
+  payload <- nba_extract_results_payload(loaded$data)
+  snapshot <- nba_publish_snapshot_from_results(
+    results_payload = payload,
+    run_date = target_date,
+    output_dir = output_dir,
+    keep_history = keep_history,
+    history_retention = history_retention
+  )
+  is_live <- isTRUE(snapshot$meta$is_live %||% FALSE)
+  interval <- nba_recommended_poll_seconds(is_live)
+  list(
+    ok = TRUE,
+    qa_ok = isTRUE(snapshot$qa$ok %||% FALSE),
+    published = isTRUE(snapshot$meta$snapshot_written %||% FALSE),
+    run_date = as.character(target_date),
+    message = as.character(snapshot$meta$snapshot_publish_status %||% "published"),
+    detail = "",
+    next_interval_sec = as.integer(interval),
+    snapshot = snapshot
+  )
+}
+
+nba_compute_delay_sec <- function(base_interval,
+                                  success = TRUE,
+                                  failure_count = 0L,
+                                  jitter_pct = nba_num_env("UPDATE_JITTER_PCT", 0.10, min_value = 0, max_value = 0.5),
+                                  backoff_max = nba_int_env("UPDATE_BACKOFF_MAX", 900L, min_value = 30L)) {
+  b <- as.numeric(base_interval %||% 300)
+  if (!isTRUE(success)) {
+    b <- min(as.numeric(backoff_max), b * (2 ^ min(as.integer(failure_count %||% 1L), 6L)))
+  }
+  lo <- max(5, as.integer(round(b * (1 - jitter_pct))))
+  hi <- max(lo, as.integer(round(b * (1 + jitter_pct))))
+  if (hi > lo) sample(seq(lo, hi), size = 1) else lo
+}
+
+nba_schedule_updates <- function(output_dir = "output",
+                                 run_day_script = "run_day.R",
+                                 tz = Sys.getenv("TZ", unset = "America/New_York"),
+                                 keep_history = NULL,
+                                 history_retention = NULL) {
+  if (!requireNamespace("later", quietly = TRUE)) stop("Package 'later' is required for scheduling.")
+  state <- new.env(parent = emptyenv())
+  state$failure_count <- 0L
+  state$last_result <- NULL
+  state$next_delay_sec <- nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L)
+
+  tick <- function() {
+    res <- nba_update_once(
+      output_dir = output_dir,
+      run_day_script = run_day_script,
+      tz = tz,
+      keep_history = keep_history,
+      history_retention = history_retention
+    )
+    state$last_result <- res
+    if (isTRUE(res$ok) && isTRUE(res$qa_ok)) {
+      state$failure_count <- 0L
+    } else {
+      state$failure_count <- as.integer(state$failure_count %||% 0L) + 1L
+    }
+    base <- as.integer(res$next_interval_sec %||% nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L))
+    delay <- nba_compute_delay_sec(
+      base_interval = base,
+      success = isTRUE(res$ok) && isTRUE(res$qa_ok),
+      failure_count = state$failure_count
+    )
+    state$next_delay_sec <- as.integer(delay)
+    later::later(tick, delay)
+  }
+
+  later::later(tick, delay = 0.1)
+  state
+}
+
+nba_http_response <- function(status = 200L, body = "", content_type = "text/plain; charset=utf-8", headers = list()) {
+  hdr <- c(list("Content-Type" = content_type), headers)
+  list(status = as.integer(status), headers = hdr, body = charToRaw(as.character(body %||% "")))
+}
+
+nba_json_response <- function(obj, status = 200L) {
+  if (!requireNamespace("jsonlite", quietly = TRUE)) stop("Package 'jsonlite' is required.")
+  txt <- jsonlite::toJSON(
+    obj,
+    auto_unbox = TRUE,
+    pretty = TRUE,
+    null = "null",
+    na = "null",
+    dataframe = "rows",
+    POSIXt = "ISO8601"
+  )
+  nba_http_response(status = status, body = txt, content_type = "application/json; charset=utf-8")
+}
+
+nba_build_http_app <- function(output_dir = "output",
+                               html_path = file.path("reporting", "always_on_site.html"),
+                               update_state = NULL,
+                               refresh_fn = NULL) {
+  list(
+    call = function(req) {
+      path <- as.character(req$PATH_INFO %||% "/")
+      if (path %in% c("/", "/index.html")) {
+        if (!file.exists(html_path)) {
+          return(nba_http_response(500L, sprintf("Missing HTML shell: %s", html_path)))
+        }
+        html <- paste(readLines(html_path, warn = FALSE), collapse = "\n")
+        return(nba_http_response(200L, html, "text/html; charset=utf-8"))
+      }
+
+      if (path %in% c("/meta", "/recs", "/props", "/teams", "/live", "/qa", "/health", "/refresh")) {
+        bundle <- nba_load_snapshot_bundle(output_dir = output_dir)
+        snap <- bundle$snapshot
+        if (path == "/meta") {
+          meta <- snap$meta %||% list()
+          if (!is.null(update_state) && is.environment(update_state)) {
+            meta$update_loop <- list(
+              failure_count = as.integer(update_state$failure_count %||% 0L),
+              next_delay_sec = as.integer(update_state$next_delay_sec %||% NA_integer_),
+              last_result = update_state$last_result %||% list()
+            )
+          }
+          return(nba_json_response(meta))
+        }
+        if (path == "/recs") return(nba_json_response(snap$recommendations %||% list(rows = tibble())))
+        if (path == "/props") return(nba_json_response(snap$props %||% list(rows = tibble())))
+        if (path == "/teams") return(nba_json_response(snap$teams %||% list(rows = tibble())))
+        if (path == "/live") return(nba_json_response(snap$live %||% list(rows = tibble(), message = "No live games detected.")))
+        if (path == "/qa") return(nba_json_response(snap$qa %||% list(ok = FALSE, checks = tibble(), failures = "qa_missing")))
+        if (path == "/health") {
+          return(nba_json_response(list(ok = TRUE, snapshot_source = bundle$source, generated_utc = snap$meta$generated_utc %||% NA_character_)))
+        }
+        if (path == "/refresh") {
+          if (!is.null(refresh_fn) && is.function(refresh_fn)) {
+            fres <- tryCatch(refresh_fn(), error = function(e) list(ok = FALSE, message = conditionMessage(e)))
+            return(nba_json_response(fres))
+          }
+          return(nba_json_response(list(ok = FALSE, message = "Refresh function unavailable"), status = 503L))
+        }
+      }
+
+      nba_http_response(404L, "Not Found")
+    }
+  )
+}

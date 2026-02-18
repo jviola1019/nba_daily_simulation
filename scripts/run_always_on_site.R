@@ -1,0 +1,106 @@
+## =============================================================================
+## Always-On NBA Site Runner
+## =============================================================================
+## Starts:
+## - continuous snapshot updater loop
+## - lightweight HTTP server with JSON endpoints + HTML shell
+##
+## Usage:
+##   Rscript scripts/run_always_on_site.R
+##   Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080
+## =============================================================================
+
+args <- commandArgs(trailingOnly = TRUE)
+`%||%` <- function(x, y) if (!is.null(x)) x else y
+
+.flag_value <- function(flag, default = NULL) {
+  hit <- grep(paste0("^--", flag, "="), args, value = TRUE)
+  if (length(hit) == 0) return(default)
+  sub(paste0("^--", flag, "="), "", hit[1])
+}
+.has_flag <- function(flag) any(args == paste0("--", flag))
+
+source("config.R")
+source(file.path("R", "espn_scoreboard.R"))
+source(file.path("R", "nba_utils.R"))
+source("NBAsimulation.R")
+source("NBAmarket.R")
+source(file.path("R", "always_on_site.R"))
+
+if (!requireNamespace("httpuv", quietly = TRUE)) {
+  stop("Package 'httpuv' is required to run the always-on site.")
+}
+if (!requireNamespace("later", quietly = TRUE)) {
+  stop("Package 'later' is required to run the update scheduler.")
+}
+
+host <- .flag_value("host", Sys.getenv("ALWAYS_ON_HOST", unset = "127.0.0.1"))
+port <- suppressWarnings(as.integer(.flag_value("port", Sys.getenv("ALWAYS_ON_PORT", unset = "8080"))))
+if (is.na(port) || port < 1 || port > 65535) stop("Invalid --port value.")
+
+run_day_script <- .flag_value("run_day_script", Sys.getenv("RUN_DAY_SCRIPT", unset = "run_day.R"))
+tz <- Sys.getenv("TZ", unset = TIMEZONE %||% "America/New_York")
+if (!nzchar(tz)) tz <- "America/New_York"
+output_dir <- OUTPUT_DIR %||% "output"
+
+keep_history <- nba_bool_env("KEEP_HISTORY", FALSE)
+history_retention <- nba_int_env("HISTORY_RETENTION", 200L, min_value = 1L)
+run_scheduler <- !.has_flag("no_scheduler")
+skip_prime <- .has_flag("skip-prime")
+
+cat("\n=================================================================\n")
+cat("  NBA ALWAYS-ON WEBSITE\n")
+cat("=================================================================\n")
+cat(sprintf("  Host:                 %s\n", host))
+cat(sprintf("  Port:                 %d\n", as.integer(port)))
+cat(sprintf("  Output dir:           %s\n", output_dir))
+cat(sprintf("  Timezone:             %s\n", tz))
+cat(sprintf("  run_day script:       %s\n", run_day_script))
+cat(sprintf("  KEEP_HISTORY:         %s\n", ifelse(keep_history, "TRUE", "FALSE")))
+cat(sprintf("  HISTORY_RETENTION:    %d\n", as.integer(history_retention)))
+cat(sprintf("  Scheduler:            %s\n", ifelse(run_scheduler, "ON", "OFF")))
+cat(sprintf("  Skip prime:           %s\n", ifelse(skip_prime, "YES", "NO")))
+cat("=================================================================\n\n")
+
+refresh_once <- function() {
+  nba_update_once(
+    output_dir = output_dir,
+    run_day_script = run_day_script,
+    tz = tz,
+    keep_history = keep_history,
+    history_retention = history_retention
+  )
+}
+
+if (!skip_prime) {
+  cat("Priming initial snapshot...\n")
+  prime <- refresh_once()
+  cat(sprintf("  Prime result: ok=%s qa_ok=%s published=%s message=%s\n",
+              as.character(isTRUE(prime$ok)),
+              as.character(isTRUE(prime$qa_ok)),
+              as.character(isTRUE(prime$published)),
+              as.character(prime$message %||% "")))
+} else {
+  cat("Skipping initial prime; serving current latest snapshot files.\n")
+}
+
+update_state <- NULL
+if (run_scheduler) {
+  update_state <- nba_schedule_updates(
+    output_dir = output_dir,
+    run_day_script = run_day_script,
+    tz = tz,
+    keep_history = keep_history,
+    history_retention = history_retention
+  )
+}
+
+app <- nba_build_http_app(
+  output_dir = output_dir,
+  html_path = file.path("reporting", "always_on_site.html"),
+  update_state = update_state,
+  refresh_fn = refresh_once
+)
+
+cat(sprintf("Server listening on http://%s:%d\n", host, as.integer(port)))
+httpuv::runServer(host, as.integer(port), app)

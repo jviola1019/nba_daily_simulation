@@ -31,6 +31,84 @@ local({
   }
 })
 
+.parse_utc_timestamp <- function(x) {
+  suppressWarnings(as.POSIXct(
+    as.character(x),
+    tz = "UTC",
+    tryFormats = c(
+      "%Y-%m-%dT%H:%M:%OSZ",
+      "%Y-%m-%dT%H:%M:%S%z",
+      "%Y-%m-%d %H:%M:%OS",
+      "%Y-%m-%d %H:%M:%S"
+    )
+  ))
+}
+
+.is_parseable_utc <- function(x) {
+  ts <- .parse_utc_timestamp(x)
+  !is.na(ts)
+}
+
+.cohere_stale_fields <- function(last_update_utc, is_stale = NULL) {
+  lu <- as.character(last_update_utc %||% NA_character_)
+  lu <- trimws(lu)
+  lu[lu %in% c("", "NA", "NULL", "null")] <- NA_character_
+
+  st <- if (is.null(is_stale)) {
+    rep(NA, length(lu))
+  } else {
+    as.logical(is_stale)
+  }
+  if (length(st) == 0 && length(lu) > 0) st <- rep(NA, length(lu))
+  if (length(st) > 0 && length(st) != length(lu)) st <- rep(st, length.out = length(lu))
+
+  ts_ok <- .is_parseable_utc(lu)
+  st_final <- ifelse(is.na(st), !ts_ok, st | !ts_ok)
+
+  list(
+    last_update_utc = lu,
+    is_stale = as.logical(st_final)
+  )
+}
+
+.is_american_odds_col <- function(col_name) {
+  nm <- tolower(as.character(col_name %||% ""))
+  nm %in% c("odds", "odds_over", "odds_under", "over_odds", "under_odds")
+}
+
+.format_american_odds_display <- function(x) {
+  v <- suppressWarnings(as.numeric(x))
+  out <- rep("", length(v))
+  ok <- !is.na(v) & is.finite(v)
+  if (any(ok)) {
+    rounded <- round(v[ok], 0)
+    txt <- as.character(as.integer(rounded))
+    txt[rounded > 0] <- paste0("+", txt[rounded > 0])
+    out[ok] <- txt
+  }
+  out
+}
+
+.sanitize_display_text <- function(x) {
+  out <- as.character(x %||% "")
+  out[is.na(out)] <- ""
+  out <- gsub("\\b[0-9a-f]{24,64}\\b", "[id]", out, perl = TRUE)
+  out <- gsub("\\b(?:evt|event|game|gid|ply|player|team)[_-]?[0-9a-f]{8,}\\b", "[id]", out, ignore.case = TRUE, perl = TRUE)
+  out <- gsub("\\s+", " ", out)
+  out <- trimws(out)
+  out[out %in% c("[id]", "[id] @ [id]", "[id]|[id]")] <- ""
+  out
+}
+
+.display_name_for_col <- function(col_name) {
+  nm <- as.character(col_name %||% "")
+  hit <- .col_display_names[nm]
+  if (length(hit) == 0 || is.na(hit[[1]]) || !nzchar(hit[[1]])) {
+    return(nm)
+  }
+  as.character(hit[[1]])
+}
+
 normalize_player_display <- function(prop_probs) {
   if (is.null(prop_probs) || nrow(prop_probs) == 0) return(tibble())
   df <- prop_probs
@@ -45,7 +123,10 @@ normalize_player_display <- function(prop_probs) {
   if (!"bookmaker" %in% names(df)) df$bookmaker <- NA_character_
   if (!"last_update_utc" %in% names(df) && "last_update" %in% names(df)) df$last_update_utc <- df$last_update
   if (!"last_update_utc" %in% names(df)) df$last_update_utc <- NA_character_
-  if (!"is_stale" %in% names(df)) df$is_stale <- FALSE
+  if (!"is_stale" %in% names(df)) df$is_stale <- NA
+  stale <- .cohere_stale_fields(df$last_update_utc, df$is_stale)
+  df$last_update_utc <- stale$last_update_utc
+  df$is_stale <- stale$is_stale
 
   keep <- c(
     "game_id", "matchup", "player_id", "player_name", "team", "opponent",
@@ -137,11 +218,12 @@ build_player_recommendations <- function(player_table) {
 build_team_market_table <- function(team_market_table) {
   if (is.null(team_market_table) || nrow(team_market_table) == 0) return(tibble())
 
-  team_market_table %>%
+  out <- team_market_table %>%
     mutate(
       market_type = tolower(as.character(market_type)),
       side = tolower(as.character(side)),
-      is_stale = if ("is_stale" %in% names(team_market_table)) as.logical(is_stale) else FALSE
+      is_stale = if ("is_stale" %in% names(team_market_table)) as.logical(is_stale) else NA,
+      last_update_utc = if ("last_update_utc" %in% names(team_market_table)) as.character(last_update_utc) else NA_character_
     ) %>%
     dplyr::select(dplyr::any_of(c(
       "event_id", "game_id", "home_team", "away_team", "market_type", "side", "line", "odds",
@@ -149,6 +231,10 @@ build_team_market_table <- function(team_market_table) {
       "bookmaker", "last_update_utc", "is_stale"
     ))) %>%
     arrange(desc(ev))
+  stale <- .cohere_stale_fields(out$last_update_utc, out$is_stale)
+  out$last_update_utc <- stale$last_update_utc
+  out$is_stale <- stale$is_stale
+  out
 }
 
 build_team_recommendations <- function(team_table) {
@@ -400,8 +486,10 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
 ## Strip internal ID columns from display tables (keep for validation/CSV)
 .strip_id_cols <- function(df) {
   if (is.null(df) || nrow(df) == 0) return(df)
-  id_cols <- c("game_id", "player_id", "event_id")
-  drop <- intersect(names(df), id_cols)
+  cols <- names(df)
+  id_cols <- c("game_id", "player_id", "event_id", "source_event_id", "source_game_id")
+  id_like <- cols[grepl("(^|_)id$", cols, ignore.case = TRUE)]
+  drop <- intersect(cols, unique(c(id_cols, id_like)))
   if (length(drop) > 0) df <- df %>% dplyr::select(-all_of(drop))
   df
 }
@@ -609,6 +697,12 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
       market_type = tolower(as.character(market_type)),
       side = tolower(as.character(side))
     ) %>%
+    {
+      stale <- .cohere_stale_fields(.$last_update_utc, .$is_stale)
+      .$last_update_utc <- stale$last_update_utc
+      .$is_stale <- stale$is_stale
+      .
+    } %>%
     arrange(desc(ev))
 }
 
@@ -830,15 +924,21 @@ validate_outputs <- function(props_df,
     return(sprintf("<div class=\"empty-state\">No rows available for %s.</div>", .escape_html(title %||% "this section")))
   }
   df <- .flatten_list_columns(df)
-
   cols <- names(df)
+  if (is.null(cols)) cols <- rep("", ncol(df))
+  bad_cols <- is.na(cols) | !nzchar(trimws(cols))
+  if (any(bad_cols)) {
+    cols[bad_cols] <- paste0("column_", seq_len(sum(bad_cols)))
+    names(df) <- cols
+  }
+
   types <- ifelse(vapply(df, is.numeric, logical(1)), "num", "str")
 
   thead <- paste0(
     "<thead><tr>",
     paste0(
       vapply(seq_along(cols), function(i) {
-        display <- .col_display_names[cols[[i]]] %||% cols[[i]]
+        display <- .display_name_for_col(cols[[i]])
         sprintf(
           "<th data-type=\"%s\" onclick=\"sortTableByColumn('%s', %d)\">%s</th>",
           types[[i]],
@@ -857,11 +957,16 @@ validate_outputs <- function(props_df,
       v <- df[[i]][r]
       if (is.numeric(df[[i]])) {
         raw <- ifelse(is.na(v), "", as.character(v))
-        display <- ifelse(is.na(v), "", format(round(as.numeric(v), 6), nsmall = 0, trim = TRUE, scientific = FALSE))
+        if (.is_american_odds_col(cols[[i]])) {
+          display <- ifelse(is.na(v), "", .format_american_odds_display(v))
+        } else {
+          display <- ifelse(is.na(v), "", format(round(as.numeric(v), 6), nsmall = 0, trim = TRUE, scientific = FALSE))
+        }
         sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), .escape_html(display))
       } else {
         raw <- as.character(v %||% "")
         if (is.na(raw)) raw <- ""
+        raw <- .sanitize_display_text(raw)
         sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), .truncate_with_tooltip(raw))
       }
     }, character(1))
@@ -998,6 +1103,44 @@ validate_outputs <- function(props_df,
   }
 
   out
+}
+
+.live_empty_state_message <- function(results, max_games = 3L) {
+  sched <- as_tibble(results$schedule %||% tibble())
+  if (nrow(sched) == 0) return("No live games detected. No scheduled games are currently available.")
+  if (!"commence_time_utc" %in% names(sched)) sched$commence_time_utc <- NA_character_
+  if (!"game_status" %in% names(sched)) sched$game_status <- NA_character_
+  if (!"is_live" %in% names(sched)) sched$is_live <- FALSE
+  if (!"is_finished" %in% names(sched)) sched$is_finished <- FALSE
+  if (!"home_team" %in% names(sched)) sched$home_team <- "TBD"
+  if (!"away_team" %in% names(sched)) sched$away_team <- "TBD"
+  tz <- if (exists("TIMEZONE", inherits = TRUE) && nzchar(TIMEZONE %||% "")) TIMEZONE else "America/New_York"
+
+  prep <- sched %>%
+    mutate(
+      game_status = tolower(as.character(game_status)),
+      .live = as.logical(is_live) | game_status %in% c("in progress", "live"),
+      .final = as.logical(is_finished) | game_status %in% c("final", "closed", "finished"),
+      .commence = suppressWarnings(as.POSIXct(commence_time_utc, tz = "UTC"))
+    )
+  upcoming <- prep %>% filter(!.live, !.final) %>% arrange(.commence)
+  if (nrow(upcoming) == 0) {
+    return("No live games detected. All games on the active slate are pregame or final.")
+  }
+  top <- head(upcoming, max_games)
+  starts <- vapply(seq_len(nrow(top)), function(i) {
+    away <- as.character(top$away_team[[i]])
+    home <- as.character(top$home_team[[i]])
+    if (is.na(away) || !nzchar(away)) away <- "TBD"
+    if (is.na(home) || !nzchar(home)) home <- "TBD"
+    tip <- if (!is.na(top$.commence[[i]])) {
+      format(top$.commence[[i]], "%I:%M %p ET", tz = tz)
+    } else {
+      "ET TBD"
+    }
+    sprintf("%s @ %s %s", away, home, tip)
+  }, character(1))
+  sprintf("No live games detected. Next starts: %s.", paste(starts, collapse = " | "))
 }
 
 render_nba_latest_html <- function(results,
@@ -1278,7 +1421,11 @@ render_nba_latest_html <- function(results,
 
     "<section id=\"live-ingame\" class=\"panel\">",
     "<div class=\"panel-head\"><div class=\"panel-title\">Live In-Game Updates</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search live rows\" oninput=\"filterScopedRows('live-table', this.value)\"></div>",
-    .render_df_table_html(live_table_display, "live-table", "Live Simulation Outputs (current state -> final)"),
+    if (nrow(live_table_display) > 0) {
+      .render_df_table_html(live_table_display, "live-table", "Live Simulation Outputs (current state -> final)")
+    } else {
+      sprintf("<div class=\"empty-state\">%s</div>", .escape_html(.live_empty_state_message(results)))
+    },
     "</section>",
 
     "<section id=\"data-quality\" class=\"panel\">",

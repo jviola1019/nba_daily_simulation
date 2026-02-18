@@ -2,6 +2,17 @@ context("Live math and latest renderer")
 
 library(testthat)
 
+test_run_date <- if (exists("TEST_RUN_DATE", inherits = TRUE)) {
+  as.Date(get("TEST_RUN_DATE", inherits = TRUE))
+} else {
+  as.Date(Sys.Date() - 1)
+}
+test_last_update_utc <- if (exists("TEST_RUN_LAST_UPDATE_UTC", inherits = TRUE)) {
+  as.character(get("TEST_RUN_LAST_UPDATE_UTC", inherits = TRUE))
+} else {
+  sprintf("%sT20:00:00Z", format(test_run_date, "%Y-%m-%d"))
+}
+
 test_that("expected_value_units matches formula p*(dec-1)-(1-p)", {
   p <- c(0.55, 0.40, 0.63)
   odds <- c(-110, 150, -135)
@@ -116,7 +127,7 @@ test_that("render_nba_latest_html writes one overwrite file with required sectio
     stake_units_under = NA_real_,
     stake_usd_under = NA_real_,
     bookmaker = "draftkings",
-    last_update_utc = "2026-02-12T20:00:00Z",
+    last_update_utc = test_last_update_utc,
     is_stale = FALSE,
     stringsAsFactors = FALSE
   )
@@ -138,7 +149,7 @@ test_that("render_nba_latest_html writes one overwrite file with required sectio
     stake_units = 1.0,
     stake_usd = 25.0,
     bookmaker = "draftkings",
-    last_update_utc = "2026-02-12T20:00:00Z",
+    last_update_utc = test_last_update_utc,
     source = "odds_api",
     is_stale = FALSE,
     stringsAsFactors = FALSE
@@ -158,14 +169,14 @@ test_that("render_nba_latest_html writes one overwrite file with required sectio
   )
 
   out_path <- file.path(td, "nba_latest.html")
-  render_nba_latest_html(results, run_date = as.Date("2026-02-12"), output_path = out_path)
+  render_nba_latest_html(results, run_date = test_run_date, output_path = out_path)
   expect_true(file.exists(out_path))
   m1 <- file.info(out_path)$mtime
 
   Sys.sleep(1.1)
   prop_probs$ev_over <- 0.02
   results$results$g1$prop_probs <- prop_probs
-  render_nba_latest_html(results, run_date = as.Date("2026-02-12"), output_path = out_path)
+  render_nba_latest_html(results, run_date = test_run_date, output_path = out_path)
   m2 <- file.info(out_path)$mtime
   expect_true(m2 > m1)
 

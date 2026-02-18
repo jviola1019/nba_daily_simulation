@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NBA Monte Carlo Live Site</title>
+  <style>
+    :root {
+      --bg: #f2f5f8;
+      --panel: #ffffff;
+      --ink: #15202b;
+      --muted: #5d6c7c;
+      --line: #d8e0e8;
+      --accent: #0b3954;
+      --accent-soft: #e8f1f7;
+      --ok: #107844;
+      --warn: #9b6a00;
+      --bad: #a7172f;
+      --shadow: 0 6px 18px rgba(11, 57, 84, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 5% 0%, rgba(11,57,84,0.08), transparent 35%),
+        radial-gradient(circle at 95% 0%, rgba(16,120,68,0.08), transparent 35%),
+        var(--bg);
+      color: var(--ink);
+      font-family: "Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif;
+    }
+    .shell {
+      max-width: 1500px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+    .head {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 16px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 26px;
+      letter-spacing: 0.3px;
+    }
+    .meta-line {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .kpis {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(6, minmax(120px, 1fr));
+      gap: 10px;
+    }
+    .kpi {
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, #fff, var(--accent-soft));
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .kpi .k {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .kpi .v {
+      margin-top: 2px;
+      font-size: 18px;
+      font-weight: 700;
+    }
+    .tabs {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tab {
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .panel {
+      display: none;
+      margin-top: 12px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 12px;
+    }
+    .panel.active { display: block; }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .row .title {
+      font-size: 16px;
+      font-weight: 700;
+      margin-right: auto;
+    }
+    input[type="text"], select {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      background: #fff;
+    }
+    .table-wrap {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: auto;
+      max-height: 68vh;
+      background: #fff;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      border-bottom: 1px solid #edf2f7;
+      padding: 8px 10px;
+      text-align: left;
+      white-space: nowrap;
+      vertical-align: top;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: #f8fbfd;
+      z-index: 2;
+      color: #1c2d3d;
+    }
+    td.num, th.num { text-align: right; }
+    .empty {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 10px 4px;
+    }
+    .badge {
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid var(--line);
+      background: #fff;
+    }
+    .badge.ok { color: var(--ok); border-color: #b8e0ca; background: #eefaf3; }
+    .badge.warn { color: var(--warn); border-color: #f2ddb0; background: #fff9ed; }
+    .badge.bad { color: var(--bad); border-color: #efc0c8; background: #fff1f3; }
+    .bar-chart {
+      margin: 8px 0 12px 0;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      background: #fbfdff;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) minmax(200px, 2fr) 70px;
+      gap: 10px;
+      align-items: center;
+      margin: 6px 0;
+    }
+    .bar-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .bar-track {
+      background: #e8eef3;
+      border-radius: 999px;
+      height: 10px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #0b3954, #107844);
+    }
+    .foot {
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    @media (max-width: 960px) {
+      .kpis { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+      .bar-row { grid-template-columns: 1fr; gap: 6px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <section class="head">
+      <h1>NBA Monte Carlo Always-On</h1>
+      <div class="meta-line" id="metaLine">Loading live snapshot...</div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">Publish</div><div class="v" id="kPublish">-</div></div>
+        <div class="kpi"><div class="k">QA</div><div class="v" id="kQa">-</div></div>
+        <div class="kpi"><div class="k">Games</div><div class="v" id="kGames">0</div></div>
+        <div class="kpi"><div class="k">Props</div><div class="v" id="kProps">0</div></div>
+        <div class="kpi"><div class="k">Team Mkts</div><div class="v" id="kTeams">0</div></div>
+        <div class="kpi"><div class="k">Live</div><div class="v" id="kLive">0</div></div>
+      </div>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-panel="pRecs">Best Recommendations</button>
+      <button class="tab" data-panel="pProps">Player Props</button>
+      <button class="tab" data-panel="pTeams">Team Markets</button>
+      <button class="tab" data-panel="pLive">Live In-Game</button>
+      <button class="tab" data-panel="pQa">Data Quality</button>
+    </nav>
+
+    <section id="pRecs" class="panel active">
+      <div class="row">
+        <div class="title">Best Recommendations</div>
+        <input type="text" id="searchRecs" placeholder="Search recommendations">
+        <select id="bookRecs"><option value="">All books</option></select>
+      </div>
+      <div id="recsGate" class="empty"></div>
+      <div id="recsChart" class="bar-chart"></div>
+      <div id="tblRecs"></div>
+    </section>
+
+    <section id="pProps" class="panel">
+      <div class="row">
+        <div class="title">Player Props</div>
+        <input type="text" id="searchProps" placeholder="Search player props">
+        <select id="teamProps"><option value="">All teams</option></select>
+        <select id="statProps"><option value="">All stats</option></select>
+        <select id="bookProps"><option value="">All books</option></select>
+        <select id="staleProps"><option value="">Any stale</option><option value="false">Fresh</option><option value="true">Stale</option></select>
+        <select id="statusProps"><option value="">Any status</option></select>
+      </div>
+      <div id="tblProps"></div>
+    </section>
+
+    <section id="pTeams" class="panel">
+      <div class="row">
+        <div class="title">Team Markets</div>
+        <input type="text" id="searchTeams" placeholder="Search team markets">
+        <select id="teamTeams"><option value="">All teams</option></select>
+        <select id="bookTeams"><option value="">All books</option></select>
+        <select id="staleTeams"><option value="">Any stale</option><option value="false">Fresh</option><option value="true">Stale</option></select>
+      </div>
+      <div id="teamDomainMsg" class="empty"></div>
+      <div id="tblTeams"></div>
+    </section>
+
+    <section id="pLive" class="panel">
+      <div class="row">
+        <div class="title">Live In-Game</div>
+        <input type="text" id="searchLive" placeholder="Search live rows">
+        <select id="teamLive"><option value="">All teams</option></select>
+        <select id="bookLive"><option value="">All books</option></select>
+      </div>
+      <div id="liveMsg" class="empty"></div>
+      <div id="tblLive"></div>
+    </section>
+
+    <section id="pQa" class="panel">
+      <div class="row">
+        <div class="title">Data Quality + Governance</div>
+      </div>
+      <div id="qaSummary"></div>
+      <div id="tblQa"></div>
+      <div class="foot">Snapshot updates are blocked if QA hard-fails. The site serves last-known-good data until checks pass.</div>
+    </section>
+  </div>
+
+  <script>
+    const state = { meta: {}, recs: { rows: [] }, props: { rows: [] }, teams: { rows: [] }, live: { rows: [] }, qa: {} };
+    let pollTimer = null;
+
+    const tabs = Array.from(document.querySelectorAll(".tab"));
+    tabs.forEach(btn => btn.addEventListener("click", () => {
+      tabs.forEach(x => x.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+      const panel = document.getElementById(btn.dataset.panel);
+      if (panel) panel.classList.add("active");
+    }));
+
+    function esc(v) {
+      const s = String(v ?? "");
+      return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+    }
+    function fmtNum(v, d = 3) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return "";
+      return n.toFixed(d).replace(/\\.0+$/, "").replace(/(\\.\\d*?)0+$/, "$1");
+    }
+    function badge(text, cls) { return `<span class="badge ${cls}">${esc(text)}</span>`; }
+
+    async function getJson(path) {
+      const r = await fetch(path, { cache: "no-store" });
+      if (!r.ok) throw new Error(`${path} -> ${r.status}`);
+      return await r.json();
+    }
+
+    function buildTable(rows, columns) {
+      if (!Array.isArray(rows) || rows.length === 0) return `<div class="empty">No rows available.</div>`;
+      const head = columns.map(c => `<th class="${c.num ? "num" : ""}">${esc(c.label)}</th>`).join("");
+      const body = rows.map(r => {
+        const tds = columns.map(c => {
+          const raw = r[c.key];
+          const val = c.render ? c.render(raw, r) : (c.num ? fmtNum(raw) : String(raw ?? ""));
+          return `<td class="${c.num ? "num" : ""}">${esc(val)}</td>`;
+        }).join("");
+        return `<tr>${tds}</tr>`;
+      }).join("");
+      return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    }
+
+    function optionsFrom(rows, key) {
+      const vals = new Set();
+      rows.forEach(r => { const v = String(r[key] ?? "").trim(); if (v) vals.add(v); });
+      return Array.from(vals).sort((a, b) => a.localeCompare(b));
+    }
+    function setOptions(selectId, values, defaultLabel) {
+      const sel = document.getElementById(selectId);
+      if (!sel) return;
+      const current = sel.value;
+      sel.innerHTML = `<option value="">${esc(defaultLabel)}</option>` + values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+      if (values.includes(current)) sel.value = current;
+    }
+
+    function filterRows(rows, cfg) {
+      const q = (document.getElementById(cfg.search)?.value || "").toLowerCase();
+      const team = (document.getElementById(cfg.team)?.value || "");
+      const stat = (document.getElementById(cfg.stat)?.value || "");
+      const book = (document.getElementById(cfg.book)?.value || "");
+      const stale = (document.getElementById(cfg.stale)?.value || "");
+      const status = (document.getElementById(cfg.status)?.value || "");
+      return rows.filter(r => {
+        const txt = Object.values(r).join(" ").toLowerCase();
+        if (q && !txt.includes(q)) return false;
+        if (team && !(`${r.team || ""} ${r.matchup || ""}`.includes(team))) return false;
+        if (stat && String(r.stat_type || "").toLowerCase() !== stat.toLowerCase()) return false;
+        if (book && String(r.bookmaker || "").toLowerCase() !== book.toLowerCase()) return false;
+        if (stale && String(r.is_stale).toLowerCase() !== stale.toLowerCase()) return false;
+        if (status && String(r.game_status || "").toLowerCase() !== status.toLowerCase()) return false;
+        return true;
+      });
+    }
+
+    function renderRecs() {
+      const qaOk = !!state.qa.ok;
+      const exec = !!state.meta.execution_enabled;
+      const rowsAll = Array.isArray(state.recs.rows) ? state.recs.rows : [];
+      const gate = document.getElementById("recsGate");
+      if (!qaOk || !exec) {
+        gate.innerHTML = "Recommendations hidden unless execution is enabled and QA passes.";
+      } else {
+        gate.innerHTML = "";
+      }
+      setOptions("bookRecs", optionsFrom(rowsAll, "bookmaker"), "All books");
+      const q = (document.getElementById("searchRecs").value || "").toLowerCase();
+      const b = (document.getElementById("bookRecs").value || "").toLowerCase();
+      const rows = (!qaOk || !exec) ? [] : rowsAll.filter(r => {
+        if (q && !Object.values(r).join(" ").toLowerCase().includes(q)) return false;
+        if (b && String(r.bookmaker || "").toLowerCase() !== b) return false;
+        return true;
+      });
+      document.getElementById("tblRecs").innerHTML = buildTable(rows, [
+        { key: "selection", label: "Selection" },
+        { key: "market_type", label: "Market" },
+        { key: "stat_type", label: "Stat" },
+        { key: "side", label: "Side" },
+        { key: "line", label: "Line", num: true },
+        { key: "odds_display", label: "Odds" },
+        { key: "market_prob", label: "Mkt P", num: true },
+        { key: "model_prob", label: "Model P", num: true },
+        { key: "ev", label: "EV", num: true },
+        { key: "edge", label: "Edge", num: true },
+        { key: "bookmaker", label: "Book" },
+        { key: "warning_stale_price", label: "Stale Flag" },
+        { key: "warning_injury_uncertainty", label: "Injury Flag" },
+        { key: "rationale", label: "Rationale" }
+      ]);
+
+      const chartBox = document.getElementById("recsChart");
+      if (rows.length === 0) {
+        chartBox.innerHTML = `<div class="empty">No recommendation chart rows.</div>`;
+        return;
+      }
+      const top = [...rows].filter(r => Number.isFinite(Number(r.edge))).sort((a, b) => Number(b.edge) - Number(a.edge)).slice(0, 10);
+      const maxEdge = Math.max(...top.map(x => Math.max(0.001, Number(x.edge) || 0.001)));
+      chartBox.innerHTML = top.map(r => {
+        const edge = Number(r.edge) || 0;
+        const w = Math.max(2, Math.min(100, Math.round((edge / maxEdge) * 100)));
+        return `<div class="bar-row"><div class="bar-label">${esc(r.selection || "")}</div><div class="bar-track"><div class="bar-fill" style="width:${w}%"></div></div><div>${fmtNum(edge, 3)}</div></div>`;
+      }).join("");
+    }
+
+    function renderProps() {
+      const rowsAll = Array.isArray(state.props.rows) ? state.props.rows : [];
+      setOptions("teamProps", optionsFrom(rowsAll, "team"), "All teams");
+      setOptions("statProps", optionsFrom(rowsAll, "stat_type"), "All stats");
+      setOptions("bookProps", optionsFrom(rowsAll, "bookmaker"), "All books");
+      setOptions("statusProps", optionsFrom(rowsAll, "game_status"), "Any status");
+      const rows = filterRows(rowsAll, {
+        search: "searchProps", team: "teamProps", stat: "statProps",
+        book: "bookProps", stale: "staleProps", status: "statusProps"
+      });
+      document.getElementById("tblProps").innerHTML = buildTable(rows, [
+        { key: "matchup", label: "Matchup" },
+        { key: "player_name", label: "Player" },
+        { key: "team", label: "Team" },
+        { key: "stat_type", label: "Stat" },
+        { key: "side", label: "Side" },
+        { key: "line", label: "Line", num: true },
+        { key: "odds_display", label: "Odds" },
+        { key: "market_prob", label: "Mkt P", num: true },
+        { key: "model_prob", label: "Model P", num: true },
+        { key: "ev", label: "EV", num: true },
+        { key: "edge", label: "Edge", num: true },
+        { key: "bookmaker", label: "Book" },
+        { key: "last_update_utc", label: "Updated (UTC)" },
+        { key: "is_stale", label: "Stale" },
+        { key: "game_status", label: "Status" }
+      ]);
+    }
+
+    function renderTeams() {
+      const rowsAll = Array.isArray(state.teams.rows) ? state.teams.rows : [];
+      setOptions("teamTeams", optionsFrom(rowsAll, "matchup"), "All teams");
+      setOptions("bookTeams", optionsFrom(rowsAll, "bookmaker"), "All books");
+      const rows = filterRows(rowsAll, {
+        search: "searchTeams", team: "teamTeams", stat: null,
+        book: "bookTeams", stale: "staleTeams", status: null
+      });
+      const msg = document.getElementById("teamDomainMsg");
+      if (state.teams.domain_disabled) {
+        msg.innerHTML = `Team markets domain is degraded: ${esc(state.teams.message || "provider unavailable")}`;
+      } else {
+        msg.innerHTML = "";
+      }
+      document.getElementById("tblTeams").innerHTML = buildTable(rows, [
+        { key: "matchup", label: "Matchup" },
+        { key: "market_type", label: "Market" },
+        { key: "side", label: "Side" },
+        { key: "line", label: "Line", num: true },
+        { key: "odds_display", label: "Odds" },
+        { key: "market_prob", label: "Mkt P", num: true },
+        { key: "model_prob", label: "Model P", num: true },
+        { key: "ev", label: "EV", num: true },
+        { key: "edge", label: "Edge", num: true },
+        { key: "bookmaker", label: "Book" },
+        { key: "last_update_utc", label: "Updated (UTC)" },
+        { key: "is_stale", label: "Stale" }
+      ]);
+    }
+
+    function renderLive() {
+      const rowsAll = Array.isArray(state.live.rows) ? state.live.rows : [];
+      setOptions("teamLive", optionsFrom(rowsAll, "matchup"), "All teams");
+      setOptions("bookLive", optionsFrom(rowsAll, "bookmaker"), "All books");
+      const rows = filterRows(rowsAll, {
+        search: "searchLive", team: "teamLive", stat: null,
+        book: "bookLive", stale: null, status: null
+      });
+      document.getElementById("liveMsg").innerHTML = rows.length === 0 ? esc(state.live.message || "No live games detected.") : "";
+      document.getElementById("tblLive").innerHTML = buildTable(rows, [
+        { key: "matchup", label: "Matchup" },
+        { key: "live_type", label: "Live Type" },
+        { key: "player_name", label: "Player" },
+        { key: "stat_type", label: "Stat" },
+        { key: "side", label: "Side" },
+        { key: "line", label: "Line", num: true },
+        { key: "odds_display", label: "Odds" },
+        { key: "market_prob", label: "Mkt P", num: true },
+        { key: "model_prob", label: "Model P", num: true },
+        { key: "ev", label: "EV", num: true },
+        { key: "current_value", label: "Current", num: true },
+        { key: "period", label: "Period", num: true },
+        { key: "seconds_remaining", label: "Sec Left", num: true },
+        { key: "bookmaker", label: "Book" },
+        { key: "last_update_utc", label: "Updated (UTC)" }
+      ]);
+    }
+
+    function renderMetaAndQa() {
+      const m = state.meta || {};
+      const qa = state.qa || {};
+      document.getElementById("metaLine").innerHTML =
+        `Active slate: ${esc(m.active_slate_date || "")} | Last update UTC: ${esc(m.generated_utc || "")} | Next poll: ${esc(m.recommended_poll_seconds || 30)}s`;
+      document.getElementById("kPublish").innerHTML = esc(m.publish_state || "-");
+      document.getElementById("kQa").innerHTML = qa.ok ? badge("PASS", "ok") : badge("FAIL", "bad");
+      document.getElementById("kGames").innerHTML = esc(m.n_games ?? 0);
+      document.getElementById("kProps").innerHTML = esc(m.n_props ?? 0);
+      document.getElementById("kTeams").innerHTML = esc(m.n_team_markets ?? 0);
+      document.getElementById("kLive").innerHTML = esc(m.n_live ?? 0);
+
+      const back = m.backtest || {};
+      const prov = m.providers || {};
+      const summaryRows = [
+        { metric: "Publish State", value: m.publish_state || "" },
+        { metric: "Execution Enabled", value: String(!!m.execution_enabled) },
+        { metric: "Staking Enabled", value: String(!!m.staking_enabled) },
+        { metric: "Team Domain Disabled", value: String(!!m.team_market_domain_disabled) },
+        { metric: "Retraining Pending Due Span", value: String(!!m.retraining_pending_due_span) },
+        { metric: "Backtest Rows", value: back.rows ?? 0 },
+        { metric: "Resolved Rows", value: back.resolved_rows ?? 0 },
+        { metric: "Resolved Non-Push", value: back.resolved_non_push ?? 0 },
+        { metric: "Resolved Span Days", value: back.resolved_span_days ?? 0 },
+        { metric: "ECE", value: fmtNum(back.ece, 4) },
+        { metric: "Calibration Slope", value: fmtNum(back.cal_slope, 4) },
+        { metric: "Calibration Intercept", value: fmtNum(back.cal_intercept, 4) },
+        { metric: "CLV Delta", value: fmtNum(back.clv_delta, 4) }
+      ];
+      const providerRows = (prov.player_props || []).map(r => ({
+        metric: `Props Provider: ${r.bookmaker || ""}`,
+        value: `rows=${r.rows ?? 0}; last_update_utc=${r.last_update_utc || ""}; stale_rate=${fmtNum(r.stale_rate, 3)}`
+      }));
+      const teamHealth = prov.team_markets || {};
+      providerRows.push({
+        metric: "Team Markets Health",
+        value: `disabled=${!!teamHealth.domain_disabled}; status=${teamHealth.status || ""}; severity=${teamHealth.severity || ""}; primary_status=${teamHealth.primary_status ?? ""}; detail=${teamHealth.detail || ""}`
+      });
+      if (Array.isArray(m.publish_reasons) && m.publish_reasons.length > 0) {
+        m.publish_reasons.forEach((x, i) => providerRows.push({ metric: `Publish Reason ${i + 1}`, value: String(x) }));
+      }
+
+      document.getElementById("qaSummary").innerHTML = buildTable([...summaryRows, ...providerRows], [
+        { key: "metric", label: "Metric" },
+        { key: "value", label: "Value" }
+      ]);
+
+      const checks = Array.isArray(qa.checks) ? qa.checks : [];
+      document.getElementById("tblQa").innerHTML = buildTable(checks, [
+        { key: "check", label: "Check" },
+        { key: "status", label: "Status" },
+        { key: "severity", label: "Severity" },
+        { key: "detail", label: "Detail" }
+      ]);
+    }
+
+    function bindRerenderTriggers() {
+      const pairs = [
+        ["searchRecs", renderRecs], ["bookRecs", renderRecs],
+        ["searchProps", renderProps], ["teamProps", renderProps], ["statProps", renderProps], ["bookProps", renderProps], ["staleProps", renderProps], ["statusProps", renderProps],
+        ["searchTeams", renderTeams], ["teamTeams", renderTeams], ["bookTeams", renderTeams], ["staleTeams", renderTeams],
+        ["searchLive", renderLive], ["teamLive", renderLive], ["bookLive", renderLive]
+      ];
+      pairs.forEach(([id, fn]) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener("input", fn);
+        el.addEventListener("change", fn);
+      });
+    }
+
+    function schedulePoll(sec) {
+      if (pollTimer) clearTimeout(pollTimer);
+      const delayMs = Math.max(5000, Number(sec || 30) * 1000);
+      pollTimer = setTimeout(refreshAll, delayMs);
+    }
+
+    async function refreshAll() {
+      try {
+        const [meta, recs, props, teams, live, qa] = await Promise.all([
+          getJson("/meta"), getJson("/recs"), getJson("/props"), getJson("/teams"), getJson("/live"), getJson("/qa")
+        ]);
+        state.meta = meta || {};
+        state.recs = recs || { rows: [] };
+        state.props = props || { rows: [] };
+        state.teams = teams || { rows: [] };
+        state.live = live || { rows: [] };
+        state.qa = qa || {};
+
+        renderMetaAndQa();
+        renderRecs();
+        renderProps();
+        renderTeams();
+        renderLive();
+      } catch (err) {
+        document.getElementById("metaLine").innerHTML = `Update error: ${esc(err.message || err)}`;
+      } finally {
+        schedulePoll((state.meta || {}).recommended_poll_seconds || 30);
+      }
+    }
+
+    bindRerenderTriggers();
+    refreshAll();
+  </script>
+</body>
+</html>

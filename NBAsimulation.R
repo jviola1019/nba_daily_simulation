@@ -88,6 +88,24 @@ nba_season_from_date <- function(date) {
   if (m >= 10) y + 1L else as.integer(y)
 }
 
+nba_cache_dir <- function() {
+  if (exists(".nba_cache_root", mode = "function")) {
+    root <- tryCatch(.nba_cache_root(), error = function(e) NULL)
+    if (is.character(root) && length(root) == 1L && nzchar(root)) {
+      return(root)
+    }
+  }
+  root <- get0("NBA_CACHE_DIR", envir = .GlobalEnv, inherits = TRUE, ifnotfound = NULL)
+  if (is.character(root) && length(root) == 1L && nzchar(root)) {
+    return(root)
+  }
+  env_root <- Sys.getenv("NBA_CACHE_DIR", unset = "")
+  if (nzchar(env_root)) {
+    return(env_root)
+  }
+  file.path("data", "cache")
+}
+
 ## Load historical player game logs via multi-provider interface with RDS caching.
 safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   start_date <- as.Date(start_date)
@@ -114,7 +132,7 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   end_season   <- nba_season_from_date(end_date)
   seasons      <- seq(start_season, end_season)
 
-  cache_dir <- file.path("data", "cache")
+  cache_dir <- nba_cache_dir()
   dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
 
   cached_logs <- list()
@@ -242,7 +260,7 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
                   availability = numeric()))
   }
 
-  cache_dir <- file.path("data", "cache")
+  cache_dir <- nba_cache_dir()
   dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
   cache_file <- file.path(cache_dir, sprintf("injuries_%s.rds", format(date, "%Y-%m-%d")))
 
@@ -325,7 +343,7 @@ safe_load_lines <- function(date = Sys.Date(),
     )
   }
 
-  cache_dir <- file.path("data", "cache")
+  cache_dir <- nba_cache_dir()
   dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
   cache_file <- file.path(cache_dir, sprintf("prop_lines_%s.rds", format(date, "%Y-%m-%d")))
   cache_ttl_hours <- if (isTRUE(live_mode) && exists("ODDS_CACHE_TTL_MINUTES_LIVE")) {
@@ -1952,6 +1970,7 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
   date <- as.Date(date)
   season <- nba_season_from_date(date)
   log_info("Loading schedule for %s (season %d)", date, season)
+  is_historical_date <- isTRUE(!is.na(date) && date < Sys.Date())
 
   empty_sched <- tibble(game_id = character(), game_date = as.Date(character()),
                         home_team = character(), away_team = character(),
@@ -1966,12 +1985,38 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
     if (length(hit) == 0) return(rep(default, nrow(df)))
     as.character(df[[hit[1]]])
   }
+  provider_schedule_for_date <- function() {
+    if (!exists("provider_fetch_schedule", mode = "function")) return(NULL)
+    prov_sched <- tryCatch(
+      provider_fetch_schedule(date, preferred = c("hoopr", "nba_official", "balldontlie", "cache")),
+      error = function(e) list(provider = NA_character_, data = tibble())
+    )
+    if (is.null(prov_sched$data) || nrow(prov_sched$data) == 0) return(NULL)
+    log_info("Schedule from provider '%s': %d games",
+             prov_sched$provider %||% "unknown", nrow(prov_sched$data))
+    prov_sched$data %>%
+      transmute(
+        game_id = as.character(game_id),
+        game_date = as.Date(game_date),
+        home_team = abbrev_fn(home_team),
+        away_team = abbrev_fn(away_team),
+        commence_time_utc = pick_col(prov_sched$data, c("commence_time_utc", "commence_time"), NA_character_)
+      ) %>%
+      filter(game_date == !!date)
+  }
+
+  ## For historical replay/backfill, prefer provider/cache schedules first so
+  ## game IDs align to the requested historical date.
+  if (is_historical_date) {
+    prov_sched <- provider_schedule_for_date()
+    if (!is.null(prov_sched) && nrow(prov_sched) > 0) return(prov_sched)
+  }
 
   ## 1. Check Odds API events (stored by theodds_load_all_props)
   ##    Events are already pre-filtered by date via commenceTimeFrom/To,
   ##    so no further date filtering needed. (UTC dates != Eastern dates
   ##    for evening games, so substr-based filtering would drop games.)
-  if (exists("get_odds_api_events", mode = "function")) {
+  if (!is_historical_date && exists("get_odds_api_events", mode = "function")) {
     api_events <- get_odds_api_events()
     if (!is.null(api_events) && nrow(api_events) > 0) {
       sched <- api_events %>%
@@ -1989,7 +2034,7 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
 
   ## 2. Try Odds API directly if key available and events not yet loaded
   api_key <- if (exists("ODDS_API_KEY")) ODDS_API_KEY else Sys.getenv("ODDS_API_KEY", unset = "")
-  if (nzchar(api_key) && exists("theodds_list_events", mode = "function")) {
+  if (!is_historical_date && nzchar(api_key) && exists("theodds_list_events", mode = "function")) {
     api_events <- tryCatch(theodds_list_events(date, api_key), error = function(e) NULL)
     if (!is.null(api_events) && nrow(api_events) > 0) {
       sched <- api_events %>%
@@ -2006,7 +2051,8 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
   }
 
   ## 3. Try hoopR (if installed)
-  cache_file <- file.path("data", "cache", sprintf("schedule_%d.rds", season))
+  cache_file <- file.path(nba_cache_dir(), sprintf("schedule_%d.rds", season))
+  dir.create(dirname(cache_file), recursive = TRUE, showWarnings = FALSE)
   if (!force_refresh && file.exists(cache_file) && check_data_freshness(cache_file, 24)) {
     sched <- readRDS(cache_file)
   } else {
@@ -2030,25 +2076,9 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
   }
 
   ## 3b. Provider interface fallback (official/balldontlie/cache)
-  if ((is.null(sched) || nrow(sched) == 0) &&
-      exists("provider_fetch_schedule", mode = "function")) {
-    prov_sched <- tryCatch(
-      provider_fetch_schedule(date, preferred = c("hoopr", "nba_official", "balldontlie", "cache")),
-      error = function(e) list(provider = NA_character_, data = tibble())
-    )
-    if (!is.null(prov_sched$data) && nrow(prov_sched$data) > 0) {
-      log_info("Schedule from provider '%s': %d games",
-               prov_sched$provider %||% "unknown", nrow(prov_sched$data))
-      return(prov_sched$data %>%
-               transmute(
-                  game_id = as.character(game_id),
-                  game_date = as.Date(game_date),
-                  home_team = abbrev_fn(home_team),
-                  away_team = abbrev_fn(away_team),
-                  commence_time_utc = pick_col(prov_sched$data, c("commence_time_utc", "commence_time"), NA_character_)
-                ) %>%
-                filter(game_date == !!date))
-    }
+  if (is.null(sched) || nrow(sched) == 0) {
+    prov_sched <- provider_schedule_for_date()
+    if (!is.null(prov_sched) && nrow(prov_sched) > 0) return(prov_sched)
   }
 
   if (is.null(sched) || nrow(sched) == 0) {
@@ -2144,6 +2174,11 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
 .empty_score_result <- function(schedule = tibble(),
                                 schedule_all = tibble(),
                                 team_markets_raw = tibble(),
+                                team_market_health = if (exists("get_team_markets_health", mode = "function")) {
+                                  tryCatch(get_team_markets_health(), error = function(e) list())
+                                } else {
+                                  list()
+                                },
                                 status_counts = tibble(game_status = character(), n = integer()),
                                 requested_date = Sys.Date(),
                                 schedule_date_used = as.Date(NA),
@@ -2155,6 +2190,7 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
     player_rates = tibble(),
     team_market_table = tibble(),
     team_markets_raw = team_markets_raw,
+    team_market_health = team_market_health,
     prop_excluded_rows = if (exists("get_odds_api_prop_exclusions", mode = "function")) get_odds_api_prop_exclusions() else tibble(),
     prop_freshness = if (exists("get_odds_api_prop_freshness", mode = "function")) get_odds_api_prop_freshness() else list(),
     status_counts = status_counts,
@@ -2427,6 +2463,12 @@ score_games_today <- function(date = Sys.Date(),
     tibble()
   }
   if (is.null(team_markets)) team_markets <- tibble()
+  team_market_health <- attr(team_markets, "team_market_health")
+  if ((is.null(team_market_health) || length(team_market_health) == 0) &&
+      exists("get_team_markets_health", mode = "function")) {
+    team_market_health <- tryCatch(get_team_markets_health(), error = function(e) list())
+  }
+  if (is.null(team_market_health)) team_market_health <- list()
 
   ## 3) Load historical logs (multi-provider chain; may hard-stop if required)
   season <- nba_season_from_date(schedule_date_used)
@@ -2751,6 +2793,7 @@ score_games_today <- function(date = Sys.Date(),
     team_market_table = team_market_table,
     live_market_table = live_market_table,
     team_markets_raw = team_markets,
+    team_market_health = team_market_health,
     prop_excluded_rows = if (exists("get_odds_api_prop_exclusions", mode = "function")) get_odds_api_prop_exclusions() else tibble(),
     prop_freshness = if (exists("get_odds_api_prop_freshness", mode = "function")) get_odds_api_prop_freshness() else list(),
     status_counts = status_counts,

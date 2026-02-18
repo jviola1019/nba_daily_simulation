@@ -356,7 +356,9 @@ get_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")
     consecutive_skips = 0L,
     last_success_date = as.Date(NA),
     days_since_last_success = NA_integer_,
-    pending = FALSE
+    pending = FALSE,
+    pending_due_span = FALSE,
+    latest_event_type = NA_character_
   )
   if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(out)
 
@@ -366,23 +368,54 @@ get_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")
   out$has_log <- TRUE
   out$attempts <- as.integer(nrow(df))
   success <- tolower(as.character(df$success %||% "")) %in% c("true", "t", "1", "yes")
+  msg_vec <- tolower(trimws(as.character(df$message %||% "")))
+  event_type <- if ("event_type" %in% names(df)) {
+    tolower(trimws(as.character(df$event_type %||% "")))
+  } else {
+    rep("retrain_attempt", nrow(df))
+  }
+  is_skip <- if ("is_skip" %in% names(df)) {
+    tolower(as.character(df$is_skip %||% "")) %in% c("true", "t", "1", "yes")
+  } else {
+    grepl("^retraining skipped", msg_vec)
+  }
+  pending_due_span <- if ("pending_due_span" %in% names(df)) {
+    tolower(as.character(df$pending_due_span %||% "")) %in% c("true", "t", "1", "yes")
+  } else {
+    is_skip & grepl("span", msg_vec)
+  }
   ts <- suppressWarnings(as.POSIXct(df$timestamp_utc %||% NA_character_, tz = "UTC"))
   ord <- order(ts)
   if (length(ord) == nrow(df)) {
     df <- df[ord, , drop = FALSE]
     success <- success[ord]
+    msg_vec <- msg_vec[ord]
+    event_type <- event_type[ord]
+    is_skip <- is_skip[ord]
+    pending_due_span <- pending_due_span[ord]
     ts <- ts[ord]
   }
 
   out$latest_success <- if (length(success) > 0) success[[length(success)]] else NA
   out$latest_message <- as.character(df$message[[nrow(df)]] %||% NA_character_)
-  out$pending <- !isTRUE(out$latest_success)
+  out$latest_event_type <- as.character(event_type[[length(event_type)]] %||% NA_character_)
+  out$pending_due_span <- if (length(pending_due_span) > 0) isTRUE(pending_due_span[[length(pending_due_span)]]) else FALSE
+  out$pending <- !isTRUE(out$latest_success) || isTRUE(out$pending_due_span)
 
   consec <- 0L
-  if (length(success) > 0) {
+  if (length(success) > 0 && length(is_skip) == length(success)) {
     for (i in seq(length(success), 1L)) {
+      et <- as.character(event_type[[i]] %||% "")
+      if (identical(et, "span_recovered")) {
+        consec <- 0L
+        break
+      }
       if (isTRUE(success[[i]])) break
-      consec <- consec + 1L
+      if (isTRUE(is_skip[[i]])) {
+        consec <- consec + 1L
+      } else {
+        break
+      }
     }
   }
   out$consecutive_skips <- as.integer(consec)

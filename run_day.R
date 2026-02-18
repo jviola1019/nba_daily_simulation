@@ -326,13 +326,27 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     resolved_rows = 0L,
     push_rows = 0L,
     push_rate = NA_real_,
-    rolling_from = as.Date(NA)
+    rolling_from = as.Date(NA),
+    span_days = NA_integer_,
+    pending_due_span = FALSE
   )
   log_file <- if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")
 
   .write_retrain_log <- function(out_state) {
     if (!nzchar(log_file)) return(invisible(NULL))
     dir.create(dirname(log_file), recursive = TRUE, showWarnings = FALSE)
+    msg <- tolower(trimws(as.character(out_state$message %||% "")))
+    is_skip <- nzchar(msg) && grepl("^retraining skipped", msg)
+    skip_reason <- dplyr::case_when(
+      !is_skip ~ NA_character_,
+      grepl("span", msg) ~ "insufficient_span",
+      grepl("resolved backtest rows", msg) ~ "insufficient_resolved_rows",
+      grepl("training window too small", msg) ~ "training_window_too_small",
+      grepl("schema", msg) ~ "schema_missing",
+      grepl("integrity audit", msg) ~ "integrity_failed",
+      TRUE ~ "other_skip"
+    )
+    pending_due_span <- is_skip && identical(skip_reason, "insufficient_span")
     row <- tibble::tibble(
       timestamp_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
       backtest_file = backtest_file,
@@ -343,6 +357,11 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
       push_rows = as.integer(out_state$push_rows %||% 0L),
       push_rate = suppressWarnings(as.numeric(out_state$push_rate %||% NA_real_)),
       rolling_from = as.character(out_state$rolling_from %||% as.Date(NA)),
+      span_days = suppressWarnings(as.integer(out_state$span_days %||% NA_integer_)),
+      is_skip = isTRUE(is_skip),
+      skip_reason = as.character(skip_reason),
+      pending_due_span = isTRUE(out_state$pending_due_span) || isTRUE(pending_due_span),
+      event_type = "retrain_attempt",
       message = as.character(out_state$message %||% NA_character_)
     )
     if (file.exists(log_file)) {
@@ -464,8 +483,10 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     return(out)
   }
   span_days <- suppressWarnings(as.integer(max(train_df$game_date, na.rm = TRUE) - min(train_df$game_date, na.rm = TRUE) + 1L))
+  out$span_days <- span_days
   if (is.na(span_days) || span_days < min_span_days) {
     span_show <- ifelse(is.na(span_days), 0L, span_days)
+    out$pending_due_span <- TRUE
     out$message <- sprintf("Retraining skipped: insufficient training date span (%d < %d days).", span_show, min_span_days)
     return(out)
   }
@@ -597,6 +618,53 @@ append_backfill_log <- function(entry,
   }
   tryCatch(utils::write.csv(row, log_file, row.names = FALSE), error = function(e) NULL)
   invisible(NULL)
+}
+
+append_retraining_span_reset <- function(backtest_meta,
+                                         note = "Retraining pending span resolved after backfill/rebuild.",
+                                         log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+  if (is.null(backtest_meta) || !is.list(backtest_meta) || !nzchar(as.character(log_file %||% ""))) return(invisible(FALSE))
+  dir.create(dirname(log_file), recursive = TRUE, showWarnings = FALSE)
+
+  row <- tibble::tibble(
+    timestamp_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    backtest_file = as.character(backtest_meta$file %||% NA_character_),
+    success = FALSE,
+    models = 0L,
+    train_rows = 0L,
+    resolved_rows = as.integer(backtest_meta$resolved_non_push %||% backtest_meta$resolved_rows %||% 0L),
+    push_rows = as.integer(backtest_meta$push_rows %||% 0L),
+    push_rate = suppressWarnings(as.numeric(backtest_meta$push_rate %||% NA_real_)),
+    rolling_from = as.character(as.Date(NA)),
+    span_days = as.integer(backtest_meta$resolved_span_days %||% NA_integer_),
+    is_skip = FALSE,
+    skip_reason = "span_recovered",
+    pending_due_span = FALSE,
+    event_type = "span_recovered",
+    message = as.character(note %||% "Retraining pending span resolved.")
+  )
+
+  if (file.exists(log_file)) {
+    old <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+    if (!is.null(old) && is.data.frame(old) && nrow(old) > 0) {
+      old_tbl <- tibble::as_tibble(old)
+      last <- old_tbl %>% tail(1)
+      last_type <- tolower(as.character(last$event_type %||% ""))
+      last_file <- as.character(last$backtest_file %||% NA_character_)
+      last_span <- suppressWarnings(as.integer(last$span_days %||% NA_integer_))
+      if (identical(last_type, "span_recovered") &&
+          identical(last_file, as.character(row$backtest_file[[1]])) &&
+          !is.na(last_span) &&
+          !is.na(row$span_days[[1]]) &&
+          last_span == row$span_days[[1]]) {
+        return(invisible(FALSE))
+      }
+      row <- dplyr::bind_rows(old_tbl, row)
+    }
+  }
+
+  tryCatch(utils::write.csv(row, log_file, row.names = FALSE), error = function(e) NULL)
+  invisible(TRUE)
 }
 
 attempt_backfill_snapshots <- function(end_date,
@@ -733,10 +801,9 @@ export_artifacts <- function(results, html_path, run_date, n_games, total_props,
 
   log_dir <- file.path(getwd(), "run_logs")
   dir.create(log_dir, showWarnings = FALSE, recursive = TRUE)
-  timestamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
   elapsed <- (proc.time() - run_start)["elapsed"]
   log_lines <- c(
-    sprintf("timestamp=%s", timestamp),
+    sprintf("timestamp=%s", format(Sys.time(), "%Y%m%d_%H%M%S")),
     sprintf("date=%s", run_date),
     sprintf("cycle=%d", as.integer(cycle_idx)),
     sprintf("watch_mode=%s", watch_mode),
@@ -746,7 +813,12 @@ export_artifacts <- function(results, html_path, run_date, n_games, total_props,
     sprintf("simulations=%s", format(SIMULATION_COUNT, big.mark = ",")),
     sprintf("elapsed_sec=%.1f", elapsed)
   )
-  writeLines(log_lines, file.path(log_dir, sprintf("audit_context_%s.txt", timestamp)))
+  writeLines(log_lines, file.path(log_dir, "audit_context_latest.txt"))
+  ## Optional historical run-context retention (disabled by default).
+  if (exists("RUN_LOG_KEEP_HISTORY") && isTRUE(RUN_LOG_KEEP_HISTORY)) {
+    timestamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+    writeLines(log_lines, file.path(log_dir, sprintf("audit_context_%s.txt", timestamp)))
+  }
 }
 
 read_live_state_file <- function(path) {
@@ -881,10 +953,53 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   no_games_available <- n_games == 0L
 
   compute_backtest_meta <- function(no_games_flag, sched_date) {
-    meta <- list(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_)
+    meta <- list(
+      file = NA_character_,
+      rows = 0L,
+      resolved_rows = 0L,
+      resolved_non_push = 0L,
+      push_rows = 0L,
+      push_rate = NA_real_,
+      resolved_span_days = 0L,
+      accuracy = NA_real_
+    )
     if (isTRUE(no_games_flag) || is.na(sched_date) || !exists("build_backtest_csv_from_snapshots", mode = "function")) {
       return(meta)
     }
+
+    .resolved_span_from_file <- function(file_path) {
+      if (is.na(file_path) || !nzchar(as.character(file_path)) || !file.exists(file_path)) return(0L)
+      tryCatch({
+        bt <- utils::read.csv(file_path, stringsAsFactors = FALSE)
+        if (!is.data.frame(bt) || nrow(bt) == 0) return(0L)
+        d <- if ("game_date" %in% names(bt)) as.Date(bt$game_date) else if ("date" %in% names(bt)) as.Date(bt$date) else as.Date(NA)
+        if (!"actual_over" %in% names(bt)) return(0L)
+        y <- suppressWarnings(as.numeric(bt$actual_over))
+        keep <- !is.na(y)
+        if ("actual_push" %in% names(bt)) {
+          keep <- keep & (is.na(bt$actual_push) | suppressWarnings(as.integer(bt$actual_push)) != 1L)
+        }
+        d <- d[keep & !is.na(d)]
+        if (length(d) == 0) return(0L)
+        as.integer(max(d) - min(d) + 1L)
+      }, error = function(e) 0L)
+    }
+
+    .latest_pending_due_span <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+      if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(FALSE)
+      df <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+      if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(FALSE)
+      row <- df[nrow(df), , drop = FALSE]
+      if ("pending_due_span" %in% names(row)) {
+        val <- row$pending_due_span[[1]]
+        if (is.logical(val)) return(isTRUE(val))
+        return(tolower(as.character(val)) %in% c("true", "t", "1", "yes"))
+      }
+      success <- if ("success" %in% names(row)) tolower(as.character(row$success[[1]] %||% "")) %in% c("true", "t", "1", "yes") else FALSE
+      msg <- tolower(as.character(row$message[[1]] %||% ""))
+      !isTRUE(success) && grepl("span", msg)
+    }
+
     bt_end <- min(Sys.Date() - 1, as.Date(sched_date))
     meta <- tryCatch(
       build_backtest_csv_from_snapshots(
@@ -905,20 +1020,11 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     target_rows <- max(c(0L, min_pub_rows, min_re_rows), na.rm = TRUE)
     target_res <- max(c(0L, min_pub_res, min_re_res), na.rm = TRUE)
     rows_now <- suppressWarnings(as.integer(meta$rows %||% 0L))
-    resolved_now <- suppressWarnings(as.integer(meta$resolved_rows %||% 0L))
+    resolved_now <- suppressWarnings(as.integer(meta$resolved_non_push %||% meta$resolved_rows %||% 0L))
     min_span <- if (exists("AUTO_RETRAIN_MIN_SPAN_DAYS")) suppressWarnings(as.integer(AUTO_RETRAIN_MIN_SPAN_DAYS)) else 0L
     if (is.na(min_span) || min_span < 0L) min_span <- 0L
-    span_days <- NA_integer_
-    if (!is.na(meta$file %||% NA_character_) && nzchar(meta$file %||% "") && file.exists(meta$file)) {
-      span_days <- tryCatch({
-        bt <- utils::read.csv(meta$file, stringsAsFactors = FALSE)
-        if (!is.data.frame(bt) || nrow(bt) == 0) return(0L)
-        d <- if ("game_date" %in% names(bt)) as.Date(bt$game_date) else if ("date" %in% names(bt)) as.Date(bt$date) else as.Date(NA)
-        d <- d[!is.na(d)]
-        if (length(d) == 0) return(0L)
-        as.integer(max(d) - min(d) + 1L)
-      }, error = function(e) NA_integer_)
-    }
+    span_days <- suppressWarnings(as.integer(meta$resolved_span_days %||% NA_integer_))
+    if (is.na(span_days)) span_days <- .resolved_span_from_file(meta$file %||% NA_character_)
     span_short <- !is.na(span_days) && min_span > 0L && span_days < min_span
     needs_backfill <- (target_rows > 0L && rows_now < target_rows) || (target_res > 0L && resolved_now < target_res) || span_short
 
@@ -943,6 +1049,21 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       }
       meta$backfill <- bf
     }
+
+    rows_now <- suppressWarnings(as.integer(meta$rows %||% 0L))
+    resolved_now <- suppressWarnings(as.integer(meta$resolved_non_push %||% meta$resolved_rows %||% 0L))
+    span_days <- suppressWarnings(as.integer(meta$resolved_span_days %||% NA_integer_))
+    if (is.na(span_days)) span_days <- .resolved_span_from_file(meta$file %||% NA_character_)
+    span_ok <- min_span <= 0L || (!is.na(span_days) && span_days >= min_span)
+    rows_ok <- target_rows <= 0L || rows_now >= target_rows
+    resolved_ok <- target_res <= 0L || resolved_now >= target_res
+    if (span_ok && rows_ok && resolved_ok && .latest_pending_due_span()) {
+      append_retraining_span_reset(
+        backtest_meta = meta,
+        note = sprintf("Retraining pending span resolved (%d days >= %d days).", as.integer(span_days), as.integer(min_span))
+      )
+    }
+
     meta
   }
 
@@ -1045,6 +1166,29 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     saveRDS(results, file.path(report_dir, "full_results_latest.rds"))
   }
 
+  snapshot_status <- NA_character_
+  tryCatch({
+    always_on_src <- file.path("R", "always_on_site.R")
+    if (file.exists(always_on_src)) {
+      source(always_on_src, local = TRUE)
+      if (exists("nba_publish_snapshot_from_results", mode = "function")) {
+        keep_history <- tolower(Sys.getenv("KEEP_HISTORY", unset = "false")) %in% c("1", "true", "yes")
+        history_retention <- suppressWarnings(as.integer(Sys.getenv("HISTORY_RETENTION", unset = "200")))
+        if (is.na(history_retention) || history_retention < 1L) history_retention <- 200L
+        snap <- nba_publish_snapshot_from_results(
+          results_payload = results,
+          run_date = run_date,
+          output_dir = report_dir,
+          keep_history = keep_history,
+          history_retention = history_retention
+        )
+        snapshot_status <- as.character((snap$meta %||% list())$snapshot_publish_status %||% NA_character_)
+      }
+    }
+  }, error = function(e) {
+    message(sprintf("Always-on snapshot update skipped: %s", conditionMessage(e)))
+  })
+
   writeLines(capture.output(sessionInfo()), file.path(report_dir, "session_info_latest.txt"))
   config_vars <- ls(pattern = "^[A-Z]", envir = .GlobalEnv)
   config_list <- mget(config_vars, envir = .GlobalEnv)
@@ -1063,6 +1207,9 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     backtest_file = backtest_meta$file %||% NA_character_,
     backtest_rows = backtest_meta$rows %||% 0L,
     backtest_resolved = backtest_meta$resolved_rows %||% 0L,
+    backtest_resolved_non_push = backtest_meta$resolved_non_push %||% backtest_meta$resolved_rows %||% 0L,
+    backtest_span_days = backtest_meta$resolved_span_days %||% 0L,
+    backtest_push_rate = suppressWarnings(as.numeric(backtest_meta$push_rate %||% NA_real_)),
     backfill_attempted = !is.null(backtest_meta$backfill),
     backfill_message = as.character((backtest_meta$backfill %||% list())$message %||% ""),
     publish_state = as.character(policy$state %||% "A"),
@@ -1072,11 +1219,13 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     retrain_attempted = isTRUE(retrain_info$attempted),
     retrain_success = isTRUE(retrain_info$success),
     retrain_message = as.character(retrain_info$message %||% ""),
-    retrain_models = as.integer(retrain_info$models %||% 0L)
+    retrain_models = as.integer(retrain_info$models %||% 0L),
+    snapshot_status = as.character(snapshot_status %||% NA_character_)
   )
 }
 
-tryCatch({
+run_day_source_only <- tolower(Sys.getenv("RUN_DAY_SOURCE_ONLY", "false")) %in% c("1", "true", "yes")
+if (!isTRUE(run_day_source_only)) tryCatch({
   cat("\n")
   cat("=================================================================\n")
   cat("  RUNNING SIMULATION\n")
@@ -1105,8 +1254,11 @@ tryCatch({
       cat(sprintf("  Availability:   %s\n", out$availability_reason))
     }
     if (!is.na(out$backtest_file %||% NA_character_) && nzchar(out$backtest_file %||% "")) {
-      cat(sprintf("  Backtest CSV:   %s (%d rows; %d resolved)\n",
-                  out$backtest_file, as.integer(out$backtest_rows %||% 0L), as.integer(out$backtest_resolved %||% 0L)))
+      cat(sprintf("  Backtest CSV:   %s (%d rows; %d resolved_non_push; span=%d days)\n",
+                  out$backtest_file,
+                  as.integer(out$backtest_rows %||% 0L),
+                  as.integer(out$backtest_resolved_non_push %||% out$backtest_resolved %||% 0L),
+                  as.integer(out$backtest_span_days %||% 0L)))
     }
     if (isTRUE(out$backfill_attempted) && nzchar(out$backfill_message %||% "")) {
       cat(sprintf("  Backfill:       %s\n", out$backfill_message))
@@ -1171,8 +1323,11 @@ tryCatch({
   cat(sprintf("  Props analyzed:  %d\n", last_cycle$total_props %||% 0L))
   cat(sprintf("  Positive EV:     %d\n", last_cycle$pos_ev %||% 0L))
   if (!is.null(last_cycle$backtest_file) && !is.na(last_cycle$backtest_file) && nzchar(last_cycle$backtest_file)) {
-    cat(sprintf("  Backtest CSV:    %s (%d rows; %d resolved)\n",
-                last_cycle$backtest_file, as.integer(last_cycle$backtest_rows %||% 0L), as.integer(last_cycle$backtest_resolved %||% 0L)))
+    cat(sprintf("  Backtest CSV:    %s (%d rows; %d resolved_non_push; span=%d days)\n",
+                last_cycle$backtest_file,
+                as.integer(last_cycle$backtest_rows %||% 0L),
+                as.integer(last_cycle$backtest_resolved_non_push %||% last_cycle$backtest_resolved %||% 0L),
+                as.integer(last_cycle$backtest_span_days %||% 0L)))
   }
   if (isTRUE(last_cycle$backfill_attempted) && nzchar(last_cycle$backfill_message %||% "")) {
     cat(sprintf("  Backfill:        %s\n", last_cycle$backfill_message))
@@ -1204,4 +1359,4 @@ tryCatch({
   quit(status = 1)
 })
 
-cat("\nDone.\n")
+if (!isTRUE(run_day_source_only)) cat("\nDone.\n")

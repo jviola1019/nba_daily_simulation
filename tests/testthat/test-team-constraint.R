@@ -37,6 +37,8 @@ test_that(".bt_resolve_actuals uses team constraint when available", {
     player_id = c("pid_jw_okc", "pid_jw_other"),
     player_name = c("Jalen Williams", "Jalen Williams"),
     team = c("OKC", "MIA"),
+    opponent = c("BOS", "NYK"),
+    minutes = c(33, 30),
     points = c(28, 12),
     rebounds = c(5, 3),
     assists = c(4, 2)
@@ -47,7 +49,7 @@ test_that(".bt_resolve_actuals uses team constraint when available", {
   expect_equal(result$actual_value[1], 28)
 })
 
-test_that(".bt_resolve_actuals falls back to name-only when team missing", {
+test_that(".bt_resolve_actuals falls back to matchup+name when team is missing", {
   skip_if_not(exists(".bt_resolve_actuals", mode = "function"))
 
   ## Snapshot row with NA team
@@ -78,15 +80,18 @@ test_that(".bt_resolve_actuals falls back to name-only when team missing", {
     player_id = "pid_uniq",
     player_name = "Unique Player",
     team = "OKC",
+    opponent = "BOS",
+    minutes = 31,
     points = 15,
     rebounds = 10,
     assists = 3
   )
 
   result <- .bt_resolve_actuals(bt, logs)
-  ## Should still resolve via name fallback
+  ## Should still resolve via date + matchup + name fallback.
   expect_false(is.na(result$actual_value[1]))
   expect_equal(result$actual_value[1], 10)
+  expect_equal(result$resolution_method[1], "date_team_player")
 })
 
 test_that("date+1 matching uses team to disambiguate same-name players", {
@@ -110,6 +115,7 @@ test_that("date+1 matching uses team to disambiguate same-name players", {
     blended_prob_over = 0.50, prob_over_recal = NA_real_,
     market_prob_over = 0.48,
     bookmaker = "draftkings",
+    commence_time_utc = "2026-01-16 05:00:00",
     line_timestamp_utc = NA_character_,
     market_key = "mk_003",
     source = "test",
@@ -123,6 +129,8 @@ test_that("date+1 matching uses team to disambiguate same-name players", {
     player_id = c("pid_cn_lal", "pid_cn_chi"),
     player_name = c("Common Name", "Common Name"),
     team = c("LAL", "CHI"),
+    opponent = c("GSW", "NYK"),
+    minutes = c(34, 31),
     points = c(18, 22),
     rebounds = c(4, 7),
     assists = c(8, 3)
@@ -131,7 +139,7 @@ test_that("date+1 matching uses team to disambiguate same-name players", {
   result <- .bt_resolve_actuals(bt, logs)
   ## Should resolve to LAL's "Common Name" (8 assists), not CHI's (3 assists)
   expect_equal(result$actual_value[1], 8)
-  expect_true(grepl("team", result$resolution_method[1]))
+  expect_equal(result$resolution_method[1], "rollover_date_team_player")
 })
 
 test_that("resolution_method tracks team-constrained matches", {
@@ -164,11 +172,13 @@ test_that("resolution_method tracks team-constrained matches", {
     player_id = "pid_solo",
     player_name = "Solo Player",
     team = "DEN",
+    opponent = "PHX",
+    minutes = 32,
     points = 22,
     rebounds = 5,
     assists = 3
   )
 
   result <- .bt_resolve_actuals(bt, logs)
-  expect_equal(result$resolution_method[1], "name+team+date")
+  expect_equal(result$resolution_method[1], "date_team_player")
 })

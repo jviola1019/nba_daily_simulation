@@ -13,6 +13,20 @@ suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
+if (!exists(".nba_cache_root", mode = "function")) {
+  .nba_cache_root <- function() {
+    root <- get0("NBA_CACHE_DIR", envir = .GlobalEnv, inherits = TRUE, ifnotfound = NULL)
+    if (is.character(root) && length(root) == 1L && nzchar(root)) {
+      return(root)
+    }
+    env_root <- Sys.getenv("NBA_CACHE_DIR", unset = "")
+    if (nzchar(env_root)) {
+      return(env_root)
+    }
+    file.path("data", "cache")
+  }
+}
+
 .nba_official_empty_logs <- function() {
   tibble(
     game_id = character(),
@@ -313,7 +327,7 @@ suppressPackageStartupMessages({
     all_dates <- tail(all_dates, max_days)
   }
 
-  cache_dir <- file.path("data", "cache", "espn_logs")
+  cache_dir <- file.path(.nba_cache_root(), "espn_logs")
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
 
   daily_frames <- lapply(all_dates, function(d) {

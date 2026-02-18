@@ -54,11 +54,66 @@ suppressPackageStartupMessages({
   list(actual_over = over, actual_push = push)
 }
 
+.bt_name_aliases <- function() {
+  c(
+    "nicolas claxton" = "nic claxton"
+  )
+}
+
 .bt_norm_name <- function(x) {
-  x <- tolower(trimws(as.character(x %||% NA_character_)))
-  x <- gsub("[^a-z ]", "", x)
+  x <- as.character(x %||% NA_character_)
+  x <- iconv(x, from = "", to = "ASCII//TRANSLIT")
+  x <- tolower(trimws(x))
+  x <- gsub("[-]", " ", x)
+  x <- gsub("[\\.'`’]", "", x)
+  x <- gsub("\\b(jr|sr|ii|iii|iv|v)\\b", " ", x)
+  x <- gsub("[^a-z ]", " ", x)
   x <- gsub("\\s+", " ", x)
+  x <- trimws(x)
+  alias_map <- .bt_name_aliases()
+  hit <- which(!is.na(x) & nzchar(x) & x %in% names(alias_map))
+  if (length(hit) > 0) x[hit] <- unname(alias_map[x[hit]])
   x
+}
+
+.bt_team_norm <- function(t) {
+  t <- as.character(t)
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    t <- nba_team_to_abbrev(t)
+  }
+  t <- toupper(trimws(as.character(t)))
+  t[!nzchar(t)] <- NA_character_
+  t
+}
+
+.bt_team_pair_key <- function(home, away, directional = FALSE) {
+  h <- .bt_team_norm(home)
+  a <- .bt_team_norm(away)
+  if (isTRUE(directional)) {
+    return(ifelse(is.na(h) | is.na(a), NA_character_, paste0(h, "|", a)))
+  }
+  vapply(seq_along(h), function(i) {
+    hi <- h[[i]]
+    ai <- a[[i]]
+    if (is.na(hi) || is.na(ai)) return(NA_character_)
+    paste(sort(c(hi, ai)), collapse = "|")
+  }, character(1))
+}
+
+.bt_parse_utc <- function(x) {
+  suppressWarnings(as.POSIXct(as.character(x), tz = "UTC"))
+}
+
+.bt_active_participation <- function(minutes, points, rebounds, assists) {
+  mins <- suppressWarnings(as.numeric(minutes))
+  pts <- suppressWarnings(as.numeric(points))
+  reb <- suppressWarnings(as.numeric(rebounds))
+  ast <- suppressWarnings(as.numeric(assists))
+  has_minutes <- !is.na(mins)
+  participated_no_minutes <- (!has_minutes) & (
+    (!is.na(pts)) | (!is.na(reb)) | (!is.na(ast))
+  )
+  (has_minutes & mins > 0) | participated_no_minutes
 }
 
 .bt_select_benchmark_rows <- function(df) {
@@ -77,6 +132,11 @@ suppressPackageStartupMessages({
   out <- as_tibble(df)
   if (!"bookmaker" %in% names(out) && "sportsbook" %in% names(out)) out$bookmaker <- out$sportsbook
   if (!"bookmaker" %in% names(out)) out$bookmaker <- NA_character_
+  book_pref <- if (exists("PUBLISH_PRIMARY_BOOKS")) {
+    tolower(as.character(PUBLISH_PRIMARY_BOOKS))
+  } else {
+    c("draftkings", "fanduel", "betmgm", "caesars", "espnbet", "synthetic")
+  }
 
   group_cols <- intersect(c("event_id", "game_id", "player_id", "player_name", "stat", "line"), names(out))
   if (length(group_cols) == 0) return(out)
@@ -84,24 +144,27 @@ suppressPackageStartupMessages({
   out <- out %>%
     mutate(
       .book_lower = tolower(as.character(bookmaker)),
-      .is_benchmark = .book_lower == benchmark_book
+      .is_benchmark = .book_lower == benchmark_book,
+      .book_rank = match(.book_lower, book_pref),
+      .book_rank = ifelse(is.na(.book_rank), 999L, .book_rank)
     ) %>%
     group_by(across(all_of(group_cols)))
 
   if (isTRUE(require_benchmark)) {
     out <- out %>%
-      filter(any(.is_benchmark, na.rm = TRUE)) %>%
-      arrange(desc(.is_benchmark), .by_group = TRUE) %>%
+      mutate(.has_benchmark = any(.is_benchmark, na.rm = TRUE)) %>%
+      arrange(desc(.is_benchmark), .book_rank, .by_group = TRUE) %>%
+      filter(.has_benchmark | row_number() == 1L) %>%
       slice(1L)
   } else {
     out <- out %>%
-      arrange(desc(.is_benchmark), .by_group = TRUE) %>%
+      arrange(desc(.is_benchmark), .book_rank, .by_group = TRUE) %>%
       slice(1L)
   }
 
   out %>%
     ungroup() %>%
-    dplyr::select(-.book_lower, -.is_benchmark)
+    dplyr::select(-dplyr::any_of(c(".book_lower", ".is_benchmark", ".book_rank", ".has_benchmark")))
 }
 
 .bt_extract_snapshot_rows <- function(file_path) {
@@ -151,6 +214,7 @@ suppressPackageStartupMessages({
       prob_over_recal = if ("prob_over_recal" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_recal)) else NA_real_,
       market_prob_over = if ("market_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$market_prob_over)) else NA_real_,
       bookmaker = if ("bookmaker" %in% names(props)) as.character(props$bookmaker) else if ("sportsbook" %in% names(props)) as.character(props$sportsbook) else "snapshot",
+      commence_time_utc = if ("commence_time_utc" %in% names(props)) as.character(props$commence_time_utc) else if ("commence_time_utc" %in% names(g)) rep(as.character(g[["commence_time_utc"]]), n) else NA_character_,
       line_timestamp_utc = if ("last_update_utc" %in% names(props)) as.character(props$last_update_utc) else if ("last_update" %in% names(props)) as.character(props$last_update) else NA_character_,
       source = if ("source" %in% names(props)) as.character(props$source) else "snapshot_archive",
       snapshot_file = basename(file_path)
@@ -170,9 +234,10 @@ suppressPackageStartupMessages({
           .ts = suppressWarnings(as.POSIXct(line_timestamp_utc, tz = "UTC"))
         )
       ## If commence_time is available, filter to pre-tip lines
-      if ("commence_time" %in% names(combined)) {
+      ct_col <- if ("commence_time_utc" %in% names(combined)) "commence_time_utc" else if ("commence_time" %in% names(combined)) "commence_time" else NA_character_
+      if (!is.na(ct_col)) {
         combined <- combined %>%
-          mutate(.ct = suppressWarnings(as.POSIXct(commence_time, tz = "UTC"))) %>%
+          mutate(.ct = suppressWarnings(as.POSIXct(.data[[ct_col]], tz = "UTC"))) %>%
           group_by(game_id, player_name, stat, bookmaker) %>%
           filter(is.na(.ts) | is.na(.ct) | .ts <= .ct) %>%
           ungroup() %>%
@@ -210,21 +275,20 @@ suppressPackageStartupMessages({
 
 .bt_resolve_actuals <- function(bt_df, logs) {
   if (is.null(bt_df) || nrow(bt_df) == 0) return(bt_df)
-  if (is.null(logs) || nrow(logs) == 0) {
-    bt_df$actual_value <- NA_real_
-    bt_df$actual_over <- NA_integer_
-    bt_df$resolution_method <- NA_character_
-    return(bt_df)
+
+  make_unresolved <- function(df) {
+    df$actual_value <- NA_real_
+    df$actual_push <- NA_integer_
+    df$actual_over <- NA_real_
+    df$resolution_method <- NA_character_
+    df$match_reason <- NA_character_
+    df$match_confidence <- NA_real_
+    df$match_mismatch_flags <- NA_character_
+    df$resolved_game_date <- as.Date(NA)
+    df
   }
 
-  ## Normalize team abbreviation for team-constrained matching
-  .bt_team_norm <- function(t) {
-    t <- as.character(t)
-    if (exists("nba_team_to_abbrev", mode = "function")) {
-      t <- nba_team_to_abbrev(t)
-    }
-    ifelse(is.na(t) | !nzchar(t), NA_character_, toupper(t))
-  }
+  if (is.null(logs) || nrow(logs) == 0) return(make_unresolved(bt_df))
 
   work <- bt_df %>%
     mutate(
@@ -233,10 +297,17 @@ suppressPackageStartupMessages({
       player_id = as.character(player_id),
       game_id = as.character(game_id),
       .name_norm = .bt_norm_name(player_name),
-      .team_norm = .bt_team_norm(if ("team" %in% names(bt_df)) team else NA_character_)
+      .team_norm = .bt_team_norm(if ("team" %in% names(bt_df)) team else NA_character_),
+      .home_norm = .bt_team_norm(if ("home_team" %in% names(bt_df)) home_team else NA_character_),
+      .away_norm = .bt_team_norm(if ("away_team" %in% names(bt_df)) away_team else NA_character_),
+      .matchup_any = .bt_team_pair_key(.home_norm, .away_norm, directional = FALSE),
+      .commence_utc = .bt_parse_utc(if ("commence_time_utc" %in% names(bt_df)) commence_time_utc else NA_character_),
+      .commence_et_date = as.Date(format(.commence_utc, tz = "America/New_York", format = "%Y-%m-%d")),
+      .rollover_allowed = !is.na(.commence_et_date) & !is.na(game_date) &
+        abs(suppressWarnings(as.integer(.commence_et_date - game_date))) == 1L
     )
 
-  actual_long <- logs %>%
+  actual_base <- logs %>%
     mutate(
       game_date = as.Date(game_date),
       game_id = as.character(game_id),
@@ -244,105 +315,301 @@ suppressPackageStartupMessages({
       player_name = as.character(player_name),
       .name_norm = .bt_norm_name(player_name),
       .team_norm = .bt_team_norm(if ("team" %in% names(logs)) team else NA_character_),
+      .opp_norm = .bt_team_norm(if ("opponent" %in% names(logs)) opponent else NA_character_),
+      minutes = suppressWarnings(as.numeric(if ("minutes" %in% names(logs)) minutes else NA_real_)),
       points = suppressWarnings(as.numeric(points)),
       rebounds = suppressWarnings(as.numeric(rebounds)),
       assists = suppressWarnings(as.numeric(assists)),
-      pra = points + rebounds + assists
+      pra = points + rebounds + assists,
+      .is_active = .bt_active_participation(
+        minutes = if ("minutes" %in% names(logs)) minutes else NA_real_,
+        points = points,
+        rebounds = rebounds,
+        assists = assists
+      )
     ) %>%
-    dplyr::select(game_date, game_id, player_id, .name_norm, .team_norm, points, rebounds, assists, pra) %>%
+    filter(.is_active)
+
+  if (nrow(actual_base) == 0) return(make_unresolved(bt_df))
+
+  game_matchup_map <- actual_base %>%
+    mutate(.matchup_seed = .bt_team_pair_key(.team_norm, .opp_norm, directional = FALSE)) %>%
+    group_by(game_date, game_id) %>%
+    summarise(
+      .matchup_any = {
+        seeds <- unique(.matchup_seed[!is.na(.matchup_seed) & nzchar(.matchup_seed)])
+        if (length(seeds) > 0) {
+          seeds[[1]]
+        } else {
+          teams <- sort(unique(.team_norm[!is.na(.team_norm) & nzchar(.team_norm)]))
+          if (length(teams) >= 2) paste(teams[1:2], collapse = "|") else NA_character_
+        }
+      },
+      .groups = "drop"
+    )
+
+  actual_long <- actual_base %>%
+    dplyr::select(game_date, game_id, player_id, .name_norm, .team_norm, minutes, points, rebounds, assists, pra) %>%
     pivot_longer(
       cols = c(points, rebounds, assists, pra),
       names_to = "stat",
       values_to = "actual_value"
     ) %>%
-    mutate(stat = tolower(as.character(stat)))
+    mutate(stat = tolower(as.character(stat))) %>%
+    left_join(game_matchup_map, by = c("game_date", "game_id")) %>%
+    filter(!is.na(actual_value))
+
+  if (nrow(actual_long) == 0) return(make_unresolved(bt_df))
 
   by_id <- actual_long %>%
-    dplyr::select(game_id, player_id, stat, actual_value) %>%
-    distinct(game_id, player_id, stat, .keep_all = TRUE) %>%
-    rename(actual_value_id = actual_value)
+    filter(!is.na(game_id), nzchar(game_id), !is.na(player_id), nzchar(player_id)) %>%
+    dplyr::select(game_id, player_id, stat, actual_value, game_date, .team_norm, .matchup_any) %>%
+    group_by(game_id, player_id, stat) %>%
+    summarise(
+      actual_value_id = first(actual_value),
+      id_game_date = first(game_date),
+      id_team_norm = first(.team_norm),
+      id_matchup_any = first(.matchup_any),
+      .groups = "drop"
+    )
 
-  ## Team-constrained name joins (handles same-name players on different teams)
-  actual_with_team <- actual_long %>% filter(!is.na(.team_norm))
-  by_name_team <- actual_with_team %>%
-    dplyr::select(game_date, .name_norm, .team_norm, stat, actual_value) %>%
-    group_by(game_date, .name_norm, .team_norm, stat) %>%
-    summarise(actual_value_nt = first(actual_value), .groups = "drop")
-  by_name_team_plus1 <- actual_with_team %>%
-    dplyr::select(game_date, .name_norm, .team_norm, stat, actual_value) %>%
-    mutate(game_date = as.Date(game_date - 1L)) %>%
-    group_by(game_date, .name_norm, .team_norm, stat) %>%
-    summarise(actual_value_ntp1 = first(actual_value), .groups = "drop")
-  by_name_team_minus1 <- actual_with_team %>%
-    dplyr::select(game_date, .name_norm, .team_norm, stat, actual_value) %>%
-    mutate(game_date = as.Date(game_date + 1L)) %>%
-    group_by(game_date, .name_norm, .team_norm, stat) %>%
-    summarise(actual_value_ntm1 = first(actual_value), .groups = "drop")
+  by_date_team_player <- actual_long %>%
+    filter(
+      !is.na(game_date),
+      !is.na(.matchup_any), nzchar(.matchup_any),
+      !is.na(.name_norm), nzchar(.name_norm),
+      !is.na(.team_norm), nzchar(.team_norm)
+    ) %>%
+    dplyr::select(game_date, .matchup_any, .name_norm, .team_norm, stat, actual_value, game_id) %>%
+    group_by(game_date, .matchup_any, .name_norm, .team_norm, stat) %>%
+    summarise(
+      actual_value_dtp = first(actual_value),
+      dtp_game_date = first(game_date),
+      dtp_game_id = first(game_id),
+      dtp_team_norm = first(.team_norm),
+      .groups = "drop"
+    )
 
-  ## Name-only joins (fallback when team is missing on either side)
-  by_name <- actual_long %>%
-    dplyr::select(game_date, .name_norm, stat, actual_value) %>%
-    group_by(game_date, .name_norm, stat) %>%
-    summarise(actual_value_name = first(actual_value), .groups = "drop")
-  by_name_plus1 <- actual_long %>%
-    dplyr::select(game_date, .name_norm, stat, actual_value) %>%
-    mutate(game_date = as.Date(game_date - 1L)) %>%
-    group_by(game_date, .name_norm, stat) %>%
-    summarise(actual_value_name_plus1 = first(actual_value), .groups = "drop")
-  by_name_minus1 <- actual_long %>%
-    dplyr::select(game_date, .name_norm, stat, actual_value) %>%
-    mutate(game_date = as.Date(game_date + 1L)) %>%
-    group_by(game_date, .name_norm, stat) %>%
-    summarise(actual_value_name_minus1 = first(actual_value), .groups = "drop")
+  by_date_match_name <- actual_long %>%
+    filter(
+      !is.na(game_date),
+      !is.na(.matchup_any), nzchar(.matchup_any),
+      !is.na(.name_norm), nzchar(.name_norm)
+    ) %>%
+    dplyr::select(game_date, .matchup_any, .name_norm, stat, actual_value, game_id, .team_norm) %>%
+    group_by(game_date, .matchup_any, .name_norm, stat) %>%
+    summarise(
+      actual_value_dname = {
+        vals <- unique(actual_value[!is.na(actual_value)])
+        if (length(vals) == 1L) vals[[1]] else NA_real_
+      },
+      dname_game_date = first(game_date),
+      dname_game_id = first(game_id),
+      dname_team_norm = {
+        tms <- unique(.team_norm[!is.na(.team_norm) & nzchar(.team_norm)])
+        if (length(tms) == 1L) tms[[1]] else NA_character_
+      },
+      dname_ambiguous = dplyr::n_distinct(game_id) > 1L || dplyr::n_distinct(.team_norm[!is.na(.team_norm) & nzchar(.team_norm)]) > 1L,
+      .groups = "drop"
+    )
 
-  ## Hierarchical join: id → name+team+date → name+team+date±1 → name+date → name+date±1
+  by_roll_plus <- actual_long %>%
+    filter(
+      !is.na(game_date),
+      !is.na(.matchup_any), nzchar(.matchup_any),
+      !is.na(.name_norm), nzchar(.name_norm),
+      !is.na(.team_norm), nzchar(.team_norm)
+    ) %>%
+    transmute(
+      roll_bt_date = as.Date(game_date - 1L),
+      .matchup_any,
+      .name_norm,
+      .team_norm,
+      stat,
+      actual_value_roll_plus = actual_value,
+      roll_plus_game_date = as.Date(game_date),
+      roll_plus_game_id = as.character(game_id)
+    ) %>%
+    group_by(roll_bt_date, .matchup_any, .name_norm, .team_norm, stat) %>%
+    summarise(
+      actual_value_roll_plus = first(actual_value_roll_plus),
+      roll_plus_game_date = first(roll_plus_game_date),
+      roll_plus_game_id = first(roll_plus_game_id),
+      .groups = "drop"
+    )
+
+  by_roll_minus <- actual_long %>%
+    filter(
+      !is.na(game_date),
+      !is.na(.matchup_any), nzchar(.matchup_any),
+      !is.na(.name_norm), nzchar(.name_norm),
+      !is.na(.team_norm), nzchar(.team_norm)
+    ) %>%
+    transmute(
+      roll_bt_date = as.Date(game_date + 1L),
+      .matchup_any,
+      .name_norm,
+      .team_norm,
+      stat,
+      actual_value_roll_minus = actual_value,
+      roll_minus_game_date = as.Date(game_date),
+      roll_minus_game_id = as.character(game_id)
+    ) %>%
+    group_by(roll_bt_date, .matchup_any, .name_norm, .team_norm, stat) %>%
+    summarise(
+      actual_value_roll_minus = first(actual_value_roll_minus),
+      roll_minus_game_date = first(roll_minus_game_date),
+      roll_minus_game_id = first(roll_minus_game_id),
+      .groups = "drop"
+    )
+
   out <- work %>%
     left_join(by_id, by = c("game_id", "player_id", "stat")) %>%
-    left_join(by_name_team, by = c("game_date", ".name_norm", ".team_norm", "stat")) %>%
-    left_join(by_name_team_plus1, by = c("game_date", ".name_norm", ".team_norm", "stat")) %>%
-    left_join(by_name_team_minus1, by = c("game_date", ".name_norm", ".team_norm", "stat")) %>%
-    left_join(by_name, by = c("game_date", ".name_norm", "stat")) %>%
-    left_join(by_name_plus1, by = c("game_date", ".name_norm", "stat")) %>%
-    left_join(by_name_minus1, by = c("game_date", ".name_norm", "stat")) %>%
-    mutate(actual_value = coalesce(
-      actual_value_id,
-      actual_value_nt, actual_value_ntp1, actual_value_ntm1,
-      actual_value_name, actual_value_name_plus1, actual_value_name_minus1
-    ))
+    left_join(by_date_team_player, by = c("game_date", ".matchup_any", ".name_norm", ".team_norm", "stat")) %>%
+    left_join(by_date_match_name, by = c("game_date", ".matchup_any", ".name_norm", "stat")) %>%
+    left_join(by_roll_plus, by = c("game_date" = "roll_bt_date", ".matchup_any", ".name_norm", ".team_norm", "stat")) %>%
+    left_join(by_roll_minus, by = c("game_date" = "roll_bt_date", ".matchup_any", ".name_norm", ".team_norm", "stat"))
+
+  team_outside_matchup <- !is.na(out$.team_norm) & !is.na(out$.home_norm) & !is.na(out$.away_norm) &
+    !(out$.team_norm == out$.home_norm | out$.team_norm == out$.away_norm)
+  id_team_mismatch <- !is.na(out$actual_value_id) & !is.na(out$.team_norm) & !is.na(out$id_team_norm) &
+    out$.team_norm != out$id_team_norm
+  id_matchup_mismatch <- !is.na(out$actual_value_id) & !is.na(out$.matchup_any) & !is.na(out$id_matchup_any) &
+    out$.matchup_any != out$id_matchup_any
+  id_valid <- !is.na(out$actual_value_id) & !id_team_mismatch & !id_matchup_mismatch
+  dtp_valid <- !is.na(out$actual_value_dtp) &
+    (!is.na(out$.matchup_any) & nzchar(out$.matchup_any))
+  dname_team_mismatch <- !is.na(out$actual_value_dname) & !is.na(out$.team_norm) & !is.na(out$dname_team_norm) &
+    out$.team_norm != out$dname_team_norm
+  dname_valid <- !is.na(out$actual_value_dname) &
+    (!is.na(out$.matchup_any) & nzchar(out$.matchup_any)) &
+    !(out$dname_ambiguous %in% TRUE) &
+    !dname_team_mismatch
+  roll_plus_valid <- !is.na(out$actual_value_roll_plus) &
+    (out$.rollover_allowed %in% TRUE) &
+    !is.na(out$.commence_et_date) &
+    !is.na(out$roll_plus_game_date) &
+    (as.Date(out$roll_plus_game_date) == as.Date(out$.commence_et_date))
+  roll_minus_valid <- !is.na(out$actual_value_roll_minus) &
+    (out$.rollover_allowed %in% TRUE) &
+    !is.na(out$.commence_et_date) &
+    !is.na(out$roll_minus_game_date) &
+    (as.Date(out$roll_minus_game_date) == as.Date(out$.commence_et_date))
+
+  actual_value <- rep(NA_real_, nrow(out))
+  resolved_game_date <- as.Date(rep(NA_character_, nrow(out)))
+  match_reason <- rep(NA_character_, nrow(out))
+
+  idx_id <- which(id_valid)
+  if (length(idx_id) > 0) {
+    actual_value[idx_id] <- suppressWarnings(as.numeric(out$actual_value_id[idx_id]))
+    resolved_game_date[idx_id] <- as.Date(out$id_game_date[idx_id])
+    match_reason[idx_id] <- "game_id"
+  }
+
+  idx_dtp <- which(is.na(match_reason) & dtp_valid)
+  if (length(idx_dtp) > 0) {
+    actual_value[idx_dtp] <- suppressWarnings(as.numeric(out$actual_value_dtp[idx_dtp]))
+    resolved_game_date[idx_dtp] <- as.Date(out$dtp_game_date[idx_dtp])
+    match_reason[idx_dtp] <- "date_team_player"
+  }
+
+  idx_dname <- which(is.na(match_reason) & dname_valid)
+  if (length(idx_dname) > 0) {
+    actual_value[idx_dname] <- suppressWarnings(as.numeric(out$actual_value_dname[idx_dname]))
+    resolved_game_date[idx_dname] <- as.Date(out$dname_game_date[idx_dname])
+    match_reason[idx_dname] <- "date_team_player"
+  }
+
+  idx_roll_plus <- which(is.na(match_reason) & roll_plus_valid)
+  if (length(idx_roll_plus) > 0) {
+    actual_value[idx_roll_plus] <- suppressWarnings(as.numeric(out$actual_value_roll_plus[idx_roll_plus]))
+    resolved_game_date[idx_roll_plus] <- as.Date(out$roll_plus_game_date[idx_roll_plus])
+    match_reason[idx_roll_plus] <- "rollover_date_team_player"
+  }
+
+  idx_roll_minus <- which(is.na(match_reason) & roll_minus_valid)
+  if (length(idx_roll_minus) > 0) {
+    actual_value[idx_roll_minus] <- suppressWarnings(as.numeric(out$actual_value_roll_minus[idx_roll_minus]))
+    resolved_game_date[idx_roll_minus] <- as.Date(out$roll_minus_game_date[idx_roll_minus])
+    match_reason[idx_roll_minus] <- "rollover_date_team_player"
+  }
+
+  match_confidence <- ifelse(
+    match_reason == "game_id", 1.00,
+    ifelse(match_reason == "date_team_player", 0.92,
+      ifelse(match_reason == "rollover_date_team_player", 0.75, NA_real_)
+    )
+  )
+
+  rollover_candidate_present <- !is.na(out$actual_value_roll_plus) | !is.na(out$actual_value_roll_minus)
+  rollover_not_confirmed <- rollover_candidate_present & !(roll_plus_valid | roll_minus_valid)
+  missing_matchup <- is.na(out$.matchup_any) | !nzchar(as.character(out$.matchup_any))
+
+  mismatch_flags <- vapply(seq_len(nrow(out)), function(i) {
+    flags <- character(0)
+    if (isTRUE(team_outside_matchup[[i]])) flags <- c(flags, "team_outside_matchup")
+    if (isTRUE(id_team_mismatch[[i]])) flags <- c(flags, "id_team_mismatch")
+    if (isTRUE(id_matchup_mismatch[[i]])) flags <- c(flags, "id_matchup_mismatch")
+    if (isTRUE(dname_team_mismatch[[i]])) flags <- c(flags, "name_team_mismatch")
+    if (isTRUE(out$dname_ambiguous[[i]])) flags <- c(flags, "name_match_ambiguous")
+    if (isTRUE(rollover_not_confirmed[[i]])) flags <- c(flags, "rollover_not_confirmed")
+    if (isTRUE(missing_matchup[[i]])) flags <- c(flags, "missing_matchup")
+    if (length(flags) == 0) NA_character_ else paste(unique(flags), collapse = ";")
+  }, character(1))
 
   outcome <- .bt_resolve_prop_outcome(
-    actual_value = out$actual_value,
+    actual_value = actual_value,
     line = out$line,
     push_policy = if (exists("BACKTEST_PUSH_POLICY")) BACKTEST_PUSH_POLICY else "exclude"
   )
 
-  out <- out %>%
-    mutate(
-      resolution_method = case_when(
-        !is.na(actual_value_id) ~ "id+game",
-        !is.na(actual_value_nt) ~ "name+team+date",
-        !is.na(actual_value_ntp1) ~ "name+team+date+1",
-        !is.na(actual_value_ntm1) ~ "name+team+date-1",
-        !is.na(actual_value_name) ~ "name+date",
-        !is.na(actual_value_name_plus1) ~ "name+date+1",
-        !is.na(actual_value_name_minus1) ~ "name+date-1",
-        TRUE ~ NA_character_
-      ),
-      actual_push = suppressWarnings(as.integer(outcome$actual_push)),
-      actual_over = suppressWarnings(as.numeric(outcome$actual_over))
-    ) %>%
+  out$actual_value <- actual_value
+  out$resolved_game_date <- resolved_game_date
+  out$match_reason <- match_reason
+  out$resolution_method <- match_reason
+  out$match_confidence <- suppressWarnings(as.numeric(match_confidence))
+  out$match_mismatch_flags <- mismatch_flags
+  out$actual_push <- suppressWarnings(as.integer(outcome$actual_push))
+  out$actual_over <- suppressWarnings(as.numeric(outcome$actual_over))
+
+  ## Keep resolver backward-compatible with lean historical fixtures.
+  required_date <- c("game_date", "resolved_game_date")
+  required_num <- c(
+    "line", "over_odds", "under_odds",
+    "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
+    "actual_value", "actual_over", "match_confidence"
+  )
+  required_int <- c("actual_push")
+  required_chr <- c(
+    "game_id", "event_id", "home_team", "away_team",
+    "player_id", "player_name", "team", "stat", "bookmaker",
+    "commence_time_utc", "line_timestamp_utc", "market_key", "source", "snapshot_file",
+    "resolution_method", "match_reason", "match_mismatch_flags"
+  )
+  for (nm in required_date) if (!nm %in% names(out)) out[[nm]] <- as.Date(NA)
+  for (nm in required_num) if (!nm %in% names(out)) out[[nm]] <- NA_real_
+  for (nm in required_int) if (!nm %in% names(out)) out[[nm]] <- NA_integer_
+  for (nm in required_chr) if (!nm %in% names(out)) out[[nm]] <- NA_character_
+
+  out %>%
     dplyr::select(
       game_date, game_id, event_id, home_team, away_team,
       player_id, player_name, team, stat, line, over_odds, under_odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
-      bookmaker, line_timestamp_utc, market_key, source, snapshot_file,
-      actual_value, actual_push, actual_over, resolution_method,
-      -dplyr::any_of(c(".name_norm", ".team_norm",
-        "actual_value_id", "actual_value_nt", "actual_value_ntp1", "actual_value_ntm1",
-        "actual_value_name", "actual_value_name_plus1", "actual_value_name_minus1"))
+      bookmaker, commence_time_utc, line_timestamp_utc, market_key, source, snapshot_file,
+      actual_value, actual_push, actual_over,
+      resolution_method, match_reason, match_confidence, match_mismatch_flags, resolved_game_date,
+      -dplyr::any_of(c(
+        ".name_norm", ".team_norm", ".home_norm", ".away_norm", ".matchup_any",
+        ".commence_utc", ".commence_et_date", ".rollover_allowed",
+        "actual_value_id", "id_game_date", "id_team_norm", "id_matchup_any",
+        "actual_value_dtp", "dtp_game_date", "dtp_game_id", "dtp_team_norm",
+        "actual_value_dname", "dname_game_date", "dname_game_id", "dname_team_norm", "dname_ambiguous",
+        "actual_value_roll_plus", "roll_plus_game_date", "roll_plus_game_id",
+        "actual_value_roll_minus", "roll_minus_game_date", "roll_minus_game_id"
+      ))
     )
-
-  out
 }
 
 build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "snapshots"),
@@ -350,13 +617,27 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
                                               start_date = NULL,
                                               end_date = Sys.Date() - 1,
                                               min_rows = 50L) {
+  .bt_meta <- function(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_,
+                       resolved_non_push = 0L, push_rows = 0L, push_rate = NA_real_, resolved_span_days = 0L) {
+    list(
+      file = file,
+      rows = as.integer(rows),
+      resolved_rows = as.integer(resolved_rows),
+      resolved_non_push = as.integer(resolved_non_push),
+      push_rows = as.integer(push_rows),
+      push_rate = suppressWarnings(as.numeric(push_rate)),
+      resolved_span_days = as.integer(resolved_span_days),
+      accuracy = suppressWarnings(as.numeric(accuracy))
+    )
+  }
+
   if (!dir.exists(snapshot_dir)) {
-    return(list(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_))
+    return(.bt_meta())
   }
 
   files <- list.files(snapshot_dir, pattern = "^simulation_results_\\d{4}-\\d{2}-\\d{2}\\.rds$", full.names = TRUE)
   if (length(files) == 0) {
-    return(list(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_))
+    return(.bt_meta())
   }
 
   file_dates <- as.Date(sub("^simulation_results_(\\d{4}-\\d{2}-\\d{2})\\.rds$", "\\1", basename(files)))
@@ -365,17 +646,17 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
   if (!is.null(end_date)) keep <- keep & (file_dates <= as.Date(end_date))
   files <- files[keep]
   if (length(files) == 0) {
-    return(list(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_))
+    return(.bt_meta())
   }
 
   bt_rows <- bind_rows(lapply(files, .bt_extract_snapshot_rows))
   if (nrow(bt_rows) == 0) {
-    return(list(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_))
+    return(.bt_meta())
   }
   bt_rows <- bt_rows %>% arrange(game_date, game_id, player_name, stat, line)
 
   if (nrow(bt_rows) < suppressWarnings(as.integer(min_rows %||% 1L))) {
-    return(list(file = NA_character_, rows = nrow(bt_rows), resolved_rows = 0L, accuracy = NA_real_))
+    return(.bt_meta(rows = nrow(bt_rows)))
   }
 
   logs <- tibble()
@@ -395,14 +676,48 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
   utils::write.csv(bt_resolved, out_file, row.names = FALSE)
 
   resolved_rows <- sum(!is.na(bt_resolved$actual_over))
+  push_rows <- if ("actual_push" %in% names(bt_resolved)) {
+    sum(!is.na(bt_resolved$actual_push) & suppressWarnings(as.integer(bt_resolved$actual_push)) == 1L, na.rm = TRUE)
+  } else {
+    0L
+  }
+  resolved_non_push <- if ("actual_push" %in% names(bt_resolved)) {
+    sum(!is.na(bt_resolved$actual_over) & (is.na(bt_resolved$actual_push) | suppressWarnings(as.integer(bt_resolved$actual_push)) != 1L), na.rm = TRUE)
+  } else {
+    resolved_rows
+  }
+  resolved_dates <- bt_resolved$game_date[!is.na(bt_resolved$actual_over)]
+  if ("actual_push" %in% names(bt_resolved)) {
+    resolved_dates <- bt_resolved$game_date[!is.na(bt_resolved$actual_over) & (is.na(bt_resolved$actual_push) | suppressWarnings(as.integer(bt_resolved$actual_push)) != 1L)]
+  }
+  resolved_span_days <- if (length(resolved_dates) == 0) {
+    0L
+  } else {
+    suppressWarnings(as.integer(max(as.Date(resolved_dates), na.rm = TRUE) - min(as.Date(resolved_dates), na.rm = TRUE) + 1L))
+  }
+  push_rate <- if (nrow(bt_resolved) > 0) push_rows / nrow(bt_resolved) else NA_real_
+
   prob_col <- if ("blended_prob_over" %in% names(bt_resolved)) "blended_prob_over" else if ("prob_over" %in% names(bt_resolved)) "prob_over" else NA_character_
   acc <- NA_real_
-  if (!is.na(prob_col) && resolved_rows > 0) {
+  if (!is.na(prob_col) && resolved_non_push > 0) {
     p <- suppressWarnings(as.numeric(bt_resolved[[prob_col]]))
     y <- suppressWarnings(as.numeric(bt_resolved$actual_over))
     keep_acc <- !is.na(p) & !is.na(y)
+    if ("actual_push" %in% names(bt_resolved)) {
+      keep_acc <- keep_acc & (is.na(bt_resolved$actual_push) | suppressWarnings(as.integer(bt_resolved$actual_push)) != 1L)
+    }
     if (any(keep_acc)) acc <- mean((p[keep_acc] >= 0.5) == (y[keep_acc] == 1))
   }
 
-  list(file = out_file, rows = nrow(bt_resolved), resolved_rows = resolved_rows, accuracy = acc)
+  .bt_meta(
+    file = out_file,
+    rows = nrow(bt_resolved),
+    resolved_rows = resolved_rows,
+    resolved_non_push = resolved_non_push,
+    push_rows = push_rows,
+    push_rate = push_rate,
+    resolved_span_days = resolved_span_days,
+    accuracy = acc
+  )
 }
+

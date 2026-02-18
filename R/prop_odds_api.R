@@ -40,6 +40,7 @@ suppressPackageStartupMessages({
 .odds_api_events_store$last_events_status <- NA_integer_
 .odds_api_events_store$last_props_status <- NA_integer_
 .odds_api_events_store$last_team_status <- NA_integer_
+.odds_api_events_store$team_market_health <- list()
 
 .store_odds_api_events <- function(events) {
   .odds_api_events_store$events <- events
@@ -71,6 +72,10 @@ get_odds_api_last_props_status <- function() {
 
 get_odds_api_last_team_status <- function() {
   .odds_api_events_store$last_team_status
+}
+
+get_team_markets_health <- function() {
+  .odds_api_events_store$team_market_health
 }
 
 .feed_health_log_path <- function() {
@@ -1460,18 +1465,35 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
   selected_src <- if (length(hit_idx) > 0) as.character(names(source_rows)[hit_idx[[1]]]) else NA_character_
   rows_detail <- paste(sprintf("%s=%d", names(source_rows), as.integer(source_rows)), collapse = ";")
   team_status <- suppressWarnings(as.integer(get_odds_api_last_team_status() %||% NA_integer_))
+  auth_401 <- !is.na(team_status) && team_status == 401L
 
   if (length(batches) == 0) {
+    fail_status <- if (isTRUE(auth_401)) "auth_401_degraded" else "all_sources_exhausted"
+    fail_severity <- if (isTRUE(auth_401)) "warning" else "critical"
+    health <- list(
+      requested_date = as.Date(date),
+      primary_source = primary_src,
+      selected_source = NA_character_,
+      primary_status = team_status,
+      status = fail_status,
+      severity = fail_severity,
+      detail = ifelse(is.na(team_status), rows_detail, sprintf("primary_status=%d; %s", team_status, rows_detail)),
+      domain_disabled = TRUE,
+      available = FALSE
+    )
+    .odds_api_events_store$team_market_health <- health
     log_feed_health_event(
       component = "team_markets",
       requested_date = as.Date(date),
       primary_source = primary_src,
       selected_source = NA_character_,
-      severity = "critical",
-      status = "all_sources_exhausted",
-      detail = ifelse(is.na(team_status), rows_detail, sprintf("primary_status=%d; %s", team_status, rows_detail))
+      severity = fail_severity,
+      status = fail_status,
+      detail = health$detail
     )
-    return(tibble())
+    out <- tibble()
+    attr(out, "team_market_health") <- health
+    return(out)
   }
 
   out <- bind_rows(batches) %>%
@@ -1502,6 +1524,18 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
   }
 
   if (!is.na(selected_src) && !identical(selected_src, primary_src)) {
+    health <- list(
+      requested_date = as.Date(date),
+      primary_source = primary_src,
+      selected_source = selected_src,
+      primary_status = team_status,
+      status = "primary_unavailable_promoted_secondary",
+      severity = "warning",
+      detail = ifelse(is.na(team_status), rows_detail, sprintf("primary_status=%d; %s", team_status, rows_detail)),
+      domain_disabled = FALSE,
+      available = TRUE
+    )
+    .odds_api_events_store$team_market_health <- health
     log_feed_health_event(
       component = "team_markets",
       requested_date = as.Date(date),
@@ -1509,9 +1543,21 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
       selected_source = selected_src,
       severity = "warning",
       status = "primary_unavailable_promoted_secondary",
-      detail = ifelse(is.na(team_status), rows_detail, sprintf("primary_status=%d; %s", team_status, rows_detail))
+      detail = health$detail
     )
   } else {
+    health <- list(
+      requested_date = as.Date(date),
+      primary_source = primary_src,
+      selected_source = selected_src %||% primary_src,
+      primary_status = team_status,
+      status = "primary_active",
+      severity = "info",
+      detail = rows_detail,
+      domain_disabled = FALSE,
+      available = TRUE
+    )
+    .odds_api_events_store$team_market_health <- health
     log_feed_health_event(
       component = "team_markets",
       requested_date = as.Date(date),
@@ -1523,6 +1569,7 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
     )
   }
 
+  attr(out, "team_market_health") <- health
   out
 }
 

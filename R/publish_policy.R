@@ -128,6 +128,61 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   as_tibble(live)
 }
 
+.pp_feed_health_log <- function(log_file = if (exists("FEED_HEALTH_LOG_FILE")) as.character(FEED_HEALTH_LOG_FILE) else file.path("run_logs", "feed_health_log.csv")) {
+  if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(tibble())
+  out <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(out) || !is.data.frame(out) || nrow(out) == 0) return(tibble())
+  as_tibble(out)
+}
+
+.pp_team_market_health <- function(results, schedule_date = NA) {
+  out <- list(
+    domain_disabled = FALSE,
+    reason = NA_character_,
+    status = NA_character_,
+    severity = NA_character_,
+    primary_status = NA_integer_
+  )
+
+  rh <- results$team_market_health %||% list()
+  if (is.list(rh) && length(rh) > 0) {
+    status <- tolower(as.character(rh$status %||% NA_character_))
+    severity <- tolower(as.character(rh$severity %||% NA_character_))
+    primary_status <- suppressWarnings(as.integer(rh$primary_status %||% NA_integer_))
+    domain_disabled <- isTRUE(rh$domain_disabled) ||
+      (!is.na(primary_status) && primary_status == 401L) ||
+      status %in% c("auth_401_degraded", "all_sources_exhausted")
+    reason <- as.character(rh$reason %||% rh$detail %||% NA_character_)
+    out$domain_disabled <- isTRUE(domain_disabled)
+    out$reason <- reason
+    out$status <- status
+    out$severity <- severity
+    out$primary_status <- primary_status
+    return(out)
+  }
+
+  fh <- .pp_feed_health_log()
+  if (nrow(fh) == 0 || !"component" %in% names(fh)) return(out)
+  sub <- fh %>% filter(tolower(as.character(component)) == "team_markets")
+  if (!is.na(schedule_date) && "requested_date" %in% names(sub)) {
+    sub <- sub %>% filter(as.Date(requested_date) == as.Date(schedule_date))
+  }
+  if (nrow(sub) == 0) return(out)
+  row <- sub %>% tail(1)
+  status <- tolower(as.character(row$status[[1]] %||% NA_character_))
+  severity <- tolower(as.character(row$severity[[1]] %||% NA_character_))
+  detail <- tolower(as.character(row$detail[[1]] %||% ""))
+  primary_status <- suppressWarnings(as.integer(if (grepl("primary_status=", detail)) sub(".*primary_status=([0-9]+).*", "\\1", detail) else NA_character_))
+  auth_401 <- (!is.na(primary_status) && primary_status == 401L) || grepl("401", detail)
+  domain_disabled <- auth_401 || status %in% c("auth_401_degraded", "all_sources_exhausted")
+  out$domain_disabled <- isTRUE(domain_disabled)
+  out$reason <- as.character(row$detail[[1]] %||% NA_character_)
+  out$status <- status
+  out$severity <- severity
+  out$primary_status <- primary_status
+  out
+}
+
 .pp_market_key_from_team <- function(market_type) {
   mkt <- tolower(as.character(market_type %||% NA_character_))
   dplyr::case_when(
@@ -160,13 +215,25 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     tm_types <- unique(.pp_market_key_from_team(tm$market_type %||% NA_character_))
     pp_books <- .pp_norm_book(pp$bookmaker)
     tm_books <- .pp_norm_book(tm$bookmaker)
-    required_team_keys <- dplyr::case_when(
-      tolower(required_team) == "h2h" ~ "moneyline",
-      TRUE ~ .pp_market_key_from_team(required_team)
-    )
+    required_team_keys <- if (is.null(required_team) || length(required_team) == 0) {
+      character(0)
+    } else {
+      dplyr::case_when(
+        tolower(required_team) == "h2h" ~ "moneyline",
+        TRUE ~ .pp_market_key_from_team(required_team)
+      )
+    }
 
-    has_player <- setNames(vapply(required_player, function(s) s %in% pp_stats, logical(1)), paste0("player_", required_player))
-    has_team <- setNames(vapply(required_team_keys, function(s) s %in% tm_types, logical(1)), paste0("team_", required_team_keys))
+    has_player <- if (is.null(required_player) || length(required_player) == 0) {
+      setNames(logical(0), character(0))
+    } else {
+      setNames(vapply(required_player, function(s) s %in% pp_stats, logical(1)), paste0("player_", required_player))
+    }
+    has_team <- if (is.null(required_team_keys) || length(required_team_keys) == 0) {
+      setNames(logical(0), character(0))
+    } else {
+      setNames(vapply(required_team_keys, function(s) s %in% tm_types, logical(1)), paste0("team_", required_team_keys))
+    }
 
     has_primary_book <- any(c(pp_books, tm_books) %in% primary_books, na.rm = TRUE)
     has_any_odds <- (nrow(pp %>% filter(!is.na(as.numeric(over_odds)), !is.na(as.numeric(under_odds)))) > 0) ||
@@ -234,6 +301,9 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     df <- tryCatch(utils::read.csv(f, stringsAsFactors = FALSE), error = function(e) NULL)
     if (is.null(df) || nrow(df) == 0) return(tibble())
     df <- as_tibble(df)
+    for (nm in c("game_id", "event_id", "player_id", "player_name", "bookmaker", "sportsbook", "stat", "stat_type")) {
+      if (nm %in% names(df)) df[[nm]] <- as.character(df[[nm]])
+    }
     if (!"game_date" %in% names(df)) {
       if ("date" %in% names(df)) df$game_date <- as.Date(df$date)
       else df$game_date <- as.Date(NA)
@@ -545,7 +615,9 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     consecutive_skips = 0L,
     last_success_date = as.Date(NA),
     days_since_last_success = NA_integer_,
-    pending = FALSE
+    pending = FALSE,
+    pending_due_span = FALSE,
+    latest_event_type = NA_character_
   )
   if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(out)
   df <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
@@ -554,22 +626,53 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   out$has_log <- TRUE
   out$attempts <- as.integer(nrow(df))
   success <- tolower(as.character(df$success %||% "")) %in% c("true", "t", "1", "yes")
+  msg_vec <- tolower(trimws(as.character(df$message %||% "")))
+  event_type <- if ("event_type" %in% names(df)) {
+    tolower(trimws(as.character(df$event_type %||% "")))
+  } else {
+    rep("retrain_attempt", nrow(df))
+  }
+  is_skip <- if ("is_skip" %in% names(df)) {
+    tolower(as.character(df$is_skip %||% "")) %in% c("true", "t", "1", "yes")
+  } else {
+    grepl("^retraining skipped", msg_vec)
+  }
+  pending_due_span <- if ("pending_due_span" %in% names(df)) {
+    tolower(as.character(df$pending_due_span %||% "")) %in% c("true", "t", "1", "yes")
+  } else {
+    is_skip & grepl("span", msg_vec)
+  }
   ts <- suppressWarnings(as.POSIXct(df$timestamp_utc %||% NA_character_, tz = "UTC"))
   ord <- order(ts)
   if (length(ord) == nrow(df)) {
     df <- df[ord, , drop = FALSE]
     success <- success[ord]
+    msg_vec <- msg_vec[ord]
+    event_type <- event_type[ord]
+    is_skip <- is_skip[ord]
+    pending_due_span <- pending_due_span[ord]
     ts <- ts[ord]
   }
   out$latest_success <- if (length(success) > 0) success[[length(success)]] else NA
   out$latest_message <- as.character(df$message[[nrow(df)]] %||% NA_character_)
-  out$pending <- !isTRUE(out$latest_success)
+  out$latest_event_type <- as.character(event_type[[length(event_type)]] %||% NA_character_)
+  out$pending_due_span <- if (length(pending_due_span) > 0) isTRUE(pending_due_span[[length(pending_due_span)]]) else FALSE
+  out$pending <- !isTRUE(out$latest_success) || isTRUE(out$pending_due_span)
 
   consec <- 0L
-  if (length(success) > 0) {
+  if (length(success) > 0 && length(is_skip) == length(success)) {
     for (i in seq(length(success), 1L)) {
+      et <- as.character(event_type[[i]] %||% "")
+      if (identical(et, "span_recovered")) {
+        consec <- 0L
+        break
+      }
       if (isTRUE(success[[i]])) break
-      consec <- consec + 1L
+      if (isTRUE(is_skip[[i]])) {
+        consec <- consec + 1L
+      } else {
+        break
+      }
     }
   }
   out$consecutive_skips <- as.integer(consec)
@@ -595,6 +698,8 @@ evaluate_publish_policy <- function(results,
   player_props <- .pp_collect_player_props(results)
   team_markets <- .pp_collect_team_markets(results)
   live_rows <- .pp_collect_live(results)
+  team_health <- .pp_team_market_health(results, schedule_date = schedule_date_used)
+  team_domain_disabled <- isTRUE(team_health$domain_disabled)
 
   structural <- character(0)
   execution_gates <- character(0)
@@ -620,6 +725,15 @@ evaluate_publish_policy <- function(results,
       structural <- c(structural, "No market odds available for the active slate.")
       add_dq("critical", "market_data", "No market odds available for the active slate.")
     }
+  }
+
+  if (isTRUE(team_domain_disabled)) {
+    msg <- sprintf(
+      "Team markets domain degraded to research-only (%s).",
+      as.character(team_health$reason %||% team_health$status %||% "provider_unavailable")
+    )
+    advisory <- c(advisory, msg)
+    add_dq("warning", "team_markets", msg)
   }
 
   game_ids_sched <- unique(as.character(schedule$game_id %||% character()))
@@ -725,10 +839,12 @@ evaluate_publish_policy <- function(results,
     add_dq("critical", "ev", sprintf("EV calculation invalid (NA/Inf) in %d rows.", ev_bad))
   }
 
+  effective_required_team <- if (isTRUE(team_domain_disabled)) character(0) else if (exists("PUBLISH_REQUIRED_TEAM_MARKETS")) tolower(PUBLISH_REQUIRED_TEAM_MARKETS) else c("team_totals", "spreads", "h2h")
   coverage_tbl <- .pp_calc_game_market_coverage(
     schedule = schedule,
     player_props = player_props,
-    team_markets = team_markets
+    team_markets = team_markets,
+    required_team = effective_required_team
   )
   disabled_markets <- .pp_disabled_markets(coverage_tbl)
   coverage_pct <- if (nrow(coverage_tbl) > 0) mean(coverage_tbl$required_complete, na.rm = TRUE) else NA_real_
@@ -790,6 +906,9 @@ evaluate_publish_policy <- function(results,
 
   consec_skip <- suppressWarnings(as.integer(retrain_health$consecutive_skips %||% 0L))
   days_since_success <- suppressWarnings(as.integer(retrain_health$days_since_last_success %||% NA_integer_))
+  latest_msg <- tolower(as.character(retrain_health$latest_message %||% ""))
+  pending_due_span <- isTRUE(retrain_health$pending_due_span) ||
+    (!isTRUE(retrain_health$latest_success) && grepl("span", latest_msg))
 
   if (consec_skip >= skip_warn_after && consec_skip < skip_severe_after) {
     add_dq(
@@ -805,15 +924,22 @@ evaluate_publish_policy <- function(results,
       sprintf("Retraining skipped for %d consecutive slates.", consec_skip)
     )
   }
+  if (isTRUE(pending_due_span)) {
+    msg <- sprintf("Retraining pending due to insufficient resolved training span (consecutive skips=%d).", consec_skip)
+    execution_gates <- c(execution_gates, msg)
+    add_dq("warning", "auto_retraining", msg)
+  }
   if (!is.na(days_since_success) && days_since_success > stale_hard_days) {
     msg <- sprintf("Last successful retraining is stale (%d days > %d days).", days_since_success, stale_hard_days)
     structural <- c(structural, msg)
     add_dq("critical", "auto_retraining", msg)
   }
-  if (consec_skip >= skip_hard_after && isTRUE(rolling_cal_oob)) {
+  if (consec_skip >= skip_hard_after) {
     msg <- sprintf(
-      "Consecutive retraining skips with calibration out of bounds (%d skips >= %d).",
-      consec_skip, skip_hard_after
+      "Consecutive retraining skips exceeded hard-fail threshold (%d skips >= %d)%s.",
+      consec_skip,
+      skip_hard_after,
+      if (isTRUE(rolling_cal_oob)) " with calibration out of bounds" else ""
     )
     structural <- c(structural, msg)
     add_dq("critical", "auto_retraining", msg)
@@ -914,6 +1040,10 @@ evaluate_publish_policy <- function(results,
       value = as.character(consec_skip)
     ),
     tibble(
+      metric = "Retraining Pending Due Span",
+      value = ifelse(isTRUE(pending_due_span), "yes", "no")
+    ),
+    tibble(
       metric = "Last Successful Retrain",
       value = if (!is.na(retrain_health$last_success_date %||% as.Date(NA))) {
         as.character(as.Date(retrain_health$last_success_date))
@@ -980,6 +1110,9 @@ evaluate_publish_policy <- function(results,
     validation_checks = validation_checks,
     windows = windows_tbl,
     governance_rows = governance_rows,
-    dq_rows = bind_rows(dq_rows)
+    dq_rows = bind_rows(dq_rows),
+    retraining_pending_due_span = isTRUE(pending_due_span),
+    team_market_domain_disabled = isTRUE(team_domain_disabled),
+    team_market_health = team_health
   )
 }

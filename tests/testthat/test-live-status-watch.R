@@ -460,7 +460,7 @@ test_that("safe_load_lines uses historical cache for past dates even when stale"
   skip_if_not(exists("scrape_prop_lines", mode = "function"))
   skip_if_not(exists("check_data_freshness", mode = "function"))
 
-  cache_dir <- file.path("data", "cache")
+  cache_dir <- if (exists("nba_cache_dir", mode = "function")) nba_cache_dir() else file.path("data", "cache")
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
   target_date <- as.Date("2000-01-01")
   cache_file <- file.path(cache_dir, sprintf("prop_lines_%s.rds", format(target_date, "%Y-%m-%d")))
@@ -511,7 +511,7 @@ test_that("safe_load_lines ignores empty fresh cache and falls back to live sour
   skip_if_not(exists("check_data_freshness", mode = "function"))
 
   target_date <- as.Date("2099-12-30")
-  cache_dir <- file.path("data", "cache")
+  cache_dir <- if (exists("nba_cache_dir", mode = "function")) nba_cache_dir() else file.path("data", "cache")
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
   cache_file <- file.path(cache_dir, sprintf("prop_lines_%s.rds", format(target_date, "%Y-%m-%d")))
 
