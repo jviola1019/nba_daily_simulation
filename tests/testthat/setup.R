@@ -107,3 +107,8 @@ tryCatch(source(file.path(project_root, "R", "prop_odds_api.R")), error = functi
 tryCatch(source(file.path(project_root, "R", "espn_scoreboard.R")), error = function(e) {
   message("Could not source espn_scoreboard.R: ", conditionMessage(e))
 })
+
+## Source synthetic historical provider
+tryCatch(source(file.path(project_root, "R", "providers", "provider_synthetic_history.R")), error = function(e) {
+  message("Could not source provider_synthetic_history.R: ", conditionMessage(e))
+})

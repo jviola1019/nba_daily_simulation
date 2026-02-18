@@ -200,6 +200,7 @@ build_team_recommendations <- function(team_table) {
 }
 
 render_table_gt <- function(df, title = "Table", subtitle = NULL) {
+  df <- .strip_id_cols(df)  ## Guard against ID leakage
   if (is.null(df) || nrow(df) == 0) {
     return(gt(tibble(Message = "No rows available")) %>% tab_header(title = title))
   }

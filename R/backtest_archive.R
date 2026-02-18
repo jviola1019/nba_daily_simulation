@@ -158,7 +158,40 @@ suppressPackageStartupMessages({
   }
 
   if (length(rows) == 0) return(tibble())
-  bind_rows(rows) %>%
+  combined <- bind_rows(rows)
+
+  ## Closing-line filter: keep only the last line captured before game tip-off.
+  ## If timestamps are missing, all rows pass through (no data lost).
+  if ("line_timestamp_utc" %in% names(combined) && "game_date" %in% names(combined)) {
+    has_ts <- !is.na(combined$line_timestamp_utc) & nzchar(combined$line_timestamp_utc)
+    if (any(has_ts)) {
+      combined <- combined %>%
+        mutate(
+          .ts = suppressWarnings(as.POSIXct(line_timestamp_utc, tz = "UTC"))
+        )
+      ## If commence_time is available, filter to pre-tip lines
+      if ("commence_time" %in% names(combined)) {
+        combined <- combined %>%
+          mutate(.ct = suppressWarnings(as.POSIXct(commence_time, tz = "UTC"))) %>%
+          group_by(game_id, player_name, stat, bookmaker) %>%
+          filter(is.na(.ts) | is.na(.ct) | .ts <= .ct) %>%
+          ungroup() %>%
+          dplyr::select(-dplyr::any_of(".ct"))
+      }
+      ## Keep only the latest line per player/stat/book combination
+      combined <- combined %>%
+        group_by(game_id, player_name, stat, bookmaker) %>%
+        {if (".ts" %in% names(.)) {
+          arrange(., desc(.ts)) %>% slice(1L)
+        } else {
+          slice(., 1L)
+        }} %>%
+        ungroup() %>%
+        dplyr::select(-dplyr::any_of(".ts"))
+    }
+  }
+
+  combined %>%
     mutate(
       market_key = paste(
         as.character(game_id),
@@ -184,13 +217,23 @@ suppressPackageStartupMessages({
     return(bt_df)
   }
 
+  ## Normalize team abbreviation for team-constrained matching
+  .bt_team_norm <- function(t) {
+    t <- as.character(t)
+    if (exists("nba_team_to_abbrev", mode = "function")) {
+      t <- nba_team_to_abbrev(t)
+    }
+    ifelse(is.na(t) | !nzchar(t), NA_character_, toupper(t))
+  }
+
   work <- bt_df %>%
     mutate(
       game_date = as.Date(game_date),
       stat = tolower(as.character(stat)),
       player_id = as.character(player_id),
       game_id = as.character(game_id),
-      .name_norm = .bt_norm_name(player_name)
+      .name_norm = .bt_norm_name(player_name),
+      .team_norm = .bt_team_norm(if ("team" %in% names(bt_df)) team else NA_character_)
     )
 
   actual_long <- logs %>%
@@ -200,12 +243,13 @@ suppressPackageStartupMessages({
       player_id = as.character(player_id),
       player_name = as.character(player_name),
       .name_norm = .bt_norm_name(player_name),
+      .team_norm = .bt_team_norm(if ("team" %in% names(logs)) team else NA_character_),
       points = suppressWarnings(as.numeric(points)),
       rebounds = suppressWarnings(as.numeric(rebounds)),
       assists = suppressWarnings(as.numeric(assists)),
       pra = points + rebounds + assists
     ) %>%
-    dplyr::select(game_date, game_id, player_id, .name_norm, points, rebounds, assists, pra) %>%
+    dplyr::select(game_date, game_id, player_id, .name_norm, .team_norm, points, rebounds, assists, pra) %>%
     pivot_longer(
       cols = c(points, rebounds, assists, pra),
       names_to = "stat",
@@ -218,6 +262,24 @@ suppressPackageStartupMessages({
     distinct(game_id, player_id, stat, .keep_all = TRUE) %>%
     rename(actual_value_id = actual_value)
 
+  ## Team-constrained name joins (handles same-name players on different teams)
+  actual_with_team <- actual_long %>% filter(!is.na(.team_norm))
+  by_name_team <- actual_with_team %>%
+    dplyr::select(game_date, .name_norm, .team_norm, stat, actual_value) %>%
+    group_by(game_date, .name_norm, .team_norm, stat) %>%
+    summarise(actual_value_nt = first(actual_value), .groups = "drop")
+  by_name_team_plus1 <- actual_with_team %>%
+    dplyr::select(game_date, .name_norm, .team_norm, stat, actual_value) %>%
+    mutate(game_date = as.Date(game_date - 1L)) %>%
+    group_by(game_date, .name_norm, .team_norm, stat) %>%
+    summarise(actual_value_ntp1 = first(actual_value), .groups = "drop")
+  by_name_team_minus1 <- actual_with_team %>%
+    dplyr::select(game_date, .name_norm, .team_norm, stat, actual_value) %>%
+    mutate(game_date = as.Date(game_date + 1L)) %>%
+    group_by(game_date, .name_norm, .team_norm, stat) %>%
+    summarise(actual_value_ntm1 = first(actual_value), .groups = "drop")
+
+  ## Name-only joins (fallback when team is missing on either side)
   by_name <- actual_long %>%
     dplyr::select(game_date, .name_norm, stat, actual_value) %>%
     group_by(game_date, .name_norm, stat) %>%
@@ -233,12 +295,20 @@ suppressPackageStartupMessages({
     group_by(game_date, .name_norm, stat) %>%
     summarise(actual_value_name_minus1 = first(actual_value), .groups = "drop")
 
+  ## Hierarchical join: id → name+team+date → name+team+date±1 → name+date → name+date±1
   out <- work %>%
     left_join(by_id, by = c("game_id", "player_id", "stat")) %>%
+    left_join(by_name_team, by = c("game_date", ".name_norm", ".team_norm", "stat")) %>%
+    left_join(by_name_team_plus1, by = c("game_date", ".name_norm", ".team_norm", "stat")) %>%
+    left_join(by_name_team_minus1, by = c("game_date", ".name_norm", ".team_norm", "stat")) %>%
     left_join(by_name, by = c("game_date", ".name_norm", "stat")) %>%
     left_join(by_name_plus1, by = c("game_date", ".name_norm", "stat")) %>%
     left_join(by_name_minus1, by = c("game_date", ".name_norm", "stat")) %>%
-    mutate(actual_value = coalesce(actual_value_id, actual_value_name, actual_value_name_plus1, actual_value_name_minus1))
+    mutate(actual_value = coalesce(
+      actual_value_id,
+      actual_value_nt, actual_value_ntp1, actual_value_ntm1,
+      actual_value_name, actual_value_name_plus1, actual_value_name_minus1
+    ))
 
   outcome <- .bt_resolve_prop_outcome(
     actual_value = out$actual_value,
@@ -250,6 +320,9 @@ suppressPackageStartupMessages({
     mutate(
       resolution_method = case_when(
         !is.na(actual_value_id) ~ "id+game",
+        !is.na(actual_value_nt) ~ "name+team+date",
+        !is.na(actual_value_ntp1) ~ "name+team+date+1",
+        !is.na(actual_value_ntm1) ~ "name+team+date-1",
         !is.na(actual_value_name) ~ "name+date",
         !is.na(actual_value_name_plus1) ~ "name+date+1",
         !is.na(actual_value_name_minus1) ~ "name+date-1",
@@ -263,7 +336,10 @@ suppressPackageStartupMessages({
       player_id, player_name, team, stat, line, over_odds, under_odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
       bookmaker, line_timestamp_utc, market_key, source, snapshot_file,
-      actual_value, actual_push, actual_over, resolution_method
+      actual_value, actual_push, actual_over, resolution_method,
+      -dplyr::any_of(c(".name_norm", ".team_norm",
+        "actual_value_id", "actual_value_nt", "actual_value_ntp1", "actual_value_ntm1",
+        "actual_value_name", "actual_value_name_plus1", "actual_value_name_minus1"))
     )
 
   out

@@ -413,6 +413,12 @@ BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS <- 30L
 BACKTEST_AUTO_BACKFILL_MAX_DATES <- 14L
 BACKTEST_AUTO_BACKFILL_SIMS <- BACKTEST_TRIALS
 BACKTEST_BACKFILL_LOG_FILE <- file.path("run_logs", "backfill_log.csv")
+BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC <- TRUE
+
+## Synthetic historical prop line generation (bootstraps retraining span)
+SYNTHETIC_HISTORICAL_ENABLED <- TRUE
+SYNTHETIC_HISTORICAL_ROLLING_GAMES <- 10L
+SYNTHETIC_HISTORICAL_MIN_GAMES <- 5L
 
 ## Watch mode defaults
 WATCH_POLL_SECONDS_DEFAULT <- 120
@@ -697,6 +703,18 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.character(BACKTEST_BACKFILL_LOG_FILE) || length(BACKTEST_BACKFILL_LOG_FILE) != 1 || !nzchar(BACKTEST_BACKFILL_LOG_FILE)) {
     errors <- c(errors, "BACKTEST_BACKFILL_LOG_FILE must be a single non-empty string.")
+  }
+  if (!is.logical(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC) || length(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC) != 1) {
+    errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC=%s is invalid. Must be TRUE/FALSE.", BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC))
+  }
+  if (!is.logical(SYNTHETIC_HISTORICAL_ENABLED) || length(SYNTHETIC_HISTORICAL_ENABLED) != 1) {
+    errors <- c(errors, sprintf("SYNTHETIC_HISTORICAL_ENABLED=%s is invalid. Must be TRUE/FALSE.", SYNTHETIC_HISTORICAL_ENABLED))
+  }
+  if (!is.numeric(SYNTHETIC_HISTORICAL_ROLLING_GAMES) || SYNTHETIC_HISTORICAL_ROLLING_GAMES < 3) {
+    errors <- c(errors, sprintf("SYNTHETIC_HISTORICAL_ROLLING_GAMES=%s is invalid. Must be >= 3.", SYNTHETIC_HISTORICAL_ROLLING_GAMES))
+  }
+  if (!is.numeric(SYNTHETIC_HISTORICAL_MIN_GAMES) || SYNTHETIC_HISTORICAL_MIN_GAMES < 3) {
+    errors <- c(errors, sprintf("SYNTHETIC_HISTORICAL_MIN_GAMES=%s is invalid. Must be >= 3.", SYNTHETIC_HISTORICAL_MIN_GAMES))
   }
   if (!is.character(BACKTEST_PUSH_POLICY) || length(BACKTEST_PUSH_POLICY) != 1 ||
       !tolower(BACKTEST_PUSH_POLICY) %in% c("exclude", "half", "under")) {

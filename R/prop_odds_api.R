@@ -2120,8 +2120,8 @@ scrape_prop_lines <- function(book = "DraftKings",
   } else {
     c("rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
   }
-  source_order <- source_order[source_order %in% c("rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive")]
-  if (length(source_order) == 0) source_order <- c("rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
+  source_order <- source_order[source_order %in% c("rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "synthetic_historical")]
+  if (length(source_order) == 0) source_order <- c("rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive", "synthetic_historical")
   primary_source <- as.character(source_order[[1]])
 
   add_attempt <- function(source, status, rows = 0L, detail = NA_character_) {
@@ -2246,6 +2246,43 @@ scrape_prop_lines <- function(book = "DraftKings",
       add_attempt(src, ifelse(snap_n > 0, "ok", "no_rows"), snap_n, NA_character_)
       if (!is.null(snap_rows) && snap_n > 0) {
         result <- snap_rows
+        selected_source <- src
+        break
+      }
+    }
+
+    if (identical(src, "synthetic_historical")) {
+      synth_enabled <- if (exists("SYNTHETIC_HISTORICAL_ENABLED")) isTRUE(SYNTHETIC_HISTORICAL_ENABLED) else TRUE
+      if (!synth_enabled) {
+        add_attempt(src, "disabled", 0L, "SYNTHETIC_HISTORICAL_ENABLED=FALSE")
+        next
+      }
+      if (is.na(date) || date >= as.Date(Sys.Date())) {
+        add_attempt(src, "skipped_non_historical", 0L, "synthetic disabled for current/future dates")
+        next
+      }
+      if (!exists("generate_synthetic_prop_lines", mode = "function")) {
+        add_attempt(src, "unavailable", 0L, "provider_synthetic_history.R not sourced")
+        next
+      }
+      log_info("Trying synthetic historical fallback for %s...", date)
+      synth_rows <- tryCatch({
+        logs <- if (exists("provider_fetch_player_logs", mode = "function")) {
+          rolling_n <- if (exists("SYNTHETIC_HISTORICAL_ROLLING_GAMES")) as.integer(SYNTHETIC_HISTORICAL_ROLLING_GAMES) else 10L
+          res <- provider_fetch_player_logs(as.Date(date) - rolling_n * 3L, as.Date(date))
+          if (is.data.frame(res)) res else (res$data %||% tibble())
+        } else {
+          tibble()
+        }
+        if (nrow(logs) > 0) generate_synthetic_prop_lines(date, logs) else NULL
+      }, error = function(e) {
+        log_warn("Synthetic historical fallback failed: %s", conditionMessage(e))
+        NULL
+      })
+      synth_n <- if (!is.null(synth_rows)) nrow(synth_rows) else 0L
+      add_attempt(src, ifelse(synth_n > 0, "ok", "no_rows"), synth_n, NA_character_)
+      if (!is.null(synth_rows) && synth_n > 0) {
+        result <- synth_rows
         selected_source <- src
         break
       }

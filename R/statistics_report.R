@@ -94,11 +94,21 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
 
   if (!exists("safe_load_player_logs", mode = "function")) return(bt_df)
 
+  ## Normalize team abbreviation for team-constrained matching
+  .stats_team_norm <- function(t) {
+    t <- as.character(t)
+    if (exists("nba_team_to_abbrev", mode = "function")) {
+      t <- nba_team_to_abbrev(t)
+    }
+    ifelse(is.na(t) | !nzchar(t), NA_character_, toupper(t))
+  }
+
   bt <- bt_df %>%
     mutate(
       game_id = as.character(game_id),
       player_id = as.character(player_id),
       .name_norm = if ("player_name" %in% names(bt_df)) .stats_norm_name(player_name) else NA_character_,
+      .team_norm = .stats_team_norm(if ("team" %in% names(bt_df)) team else NA_character_),
       .stat_key = tolower(as.character(.data[[stat_col]])),
       .line = suppressWarnings(as.numeric(.data[[line_col]])),
       .date = as.Date(.data[[date_col]])
@@ -119,12 +129,13 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
       player_id = as.character(player_id),
       game_date = as.Date(game_date),
       .name_norm = .stats_norm_name(player_name),
+      .team_norm = .stats_team_norm(if ("team" %in% names(logs)) team else NA_character_),
       points = suppressWarnings(as.numeric(points)),
       rebounds = suppressWarnings(as.numeric(rebounds)),
       assists = suppressWarnings(as.numeric(assists)),
       pra = points + rebounds + assists
     ) %>%
-    dplyr::select(game_id, player_id, game_date, .name_norm, points, rebounds, assists, pra) %>%
+    dplyr::select(game_id, player_id, game_date, .name_norm, .team_norm, points, rebounds, assists, pra) %>%
     tidyr::pivot_longer(
       cols = c(points, rebounds, assists, pra),
       names_to = ".stat_key",
@@ -135,6 +146,25 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
     dplyr::select(game_id, player_id, .stat_key, .actual_value) %>%
     distinct(game_id, player_id, .stat_key, .keep_all = TRUE) %>%
     rename(.actual_value_id = .actual_value)
+
+  ## Team-constrained name joins (handles same-name players on different teams)
+  actual_with_team <- actual_long %>% filter(!is.na(.team_norm))
+  by_name_team <- actual_with_team %>%
+    dplyr::select(game_date, .name_norm, .team_norm, .stat_key, .actual_value) %>%
+    group_by(game_date, .name_norm, .team_norm, .stat_key) %>%
+    summarise(.actual_value_nt = first(.actual_value), .groups = "drop")
+  by_name_team_plus1 <- actual_with_team %>%
+    dplyr::select(game_date, .name_norm, .team_norm, .stat_key, .actual_value) %>%
+    mutate(game_date = as.Date(game_date - 1L)) %>%
+    group_by(game_date, .name_norm, .team_norm, .stat_key) %>%
+    summarise(.actual_value_ntp1 = first(.actual_value), .groups = "drop")
+  by_name_team_minus1 <- actual_with_team %>%
+    dplyr::select(game_date, .name_norm, .team_norm, .stat_key, .actual_value) %>%
+    mutate(game_date = as.Date(game_date + 1L)) %>%
+    group_by(game_date, .name_norm, .team_norm, .stat_key) %>%
+    summarise(.actual_value_ntm1 = first(.actual_value), .groups = "drop")
+
+  ## Name-only joins (fallback when team is missing on either side)
   by_name <- actual_long %>%
     dplyr::select(game_date, .name_norm, .stat_key, .actual_value) %>%
     group_by(game_date, .name_norm, .stat_key) %>%
@@ -150,13 +180,21 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
     group_by(game_date, .name_norm, .stat_key) %>%
     summarise(.actual_value_name_minus1 = first(.actual_value), .groups = "drop")
 
+  ## Hierarchical join: id → name+team+date → name+team+date±1 → name+date → name+date±1
   merged <- bt %>%
     left_join(by_id, by = c("game_id", "player_id", ".stat_key")) %>%
+    left_join(by_name_team, by = c(".date" = "game_date", ".name_norm", ".team_norm", ".stat_key")) %>%
+    left_join(by_name_team_plus1, by = c(".date" = "game_date", ".name_norm", ".team_norm", ".stat_key")) %>%
+    left_join(by_name_team_minus1, by = c(".date" = "game_date", ".name_norm", ".team_norm", ".stat_key")) %>%
     left_join(by_name, by = c(".date" = "game_date", ".name_norm", ".stat_key")) %>%
     left_join(by_name_plus1, by = c(".date" = "game_date", ".name_norm", ".stat_key")) %>%
     left_join(by_name_minus1, by = c(".date" = "game_date", ".name_norm", ".stat_key")) %>%
     mutate(
-      .actual_value = dplyr::coalesce(.actual_value_id, .actual_value_name, .actual_value_name_plus1, .actual_value_name_minus1)
+      .actual_value = dplyr::coalesce(
+        .actual_value_id,
+        .actual_value_nt, .actual_value_ntp1, .actual_value_ntm1,
+        .actual_value_name, .actual_value_name_plus1, .actual_value_name_minus1
+      )
     )
 
   outcome <- resolve_prop_outcome(
@@ -167,7 +205,13 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
   merged$actual_push <- suppressWarnings(as.integer(outcome$actual_push))
   merged$actual_over <- suppressWarnings(as.numeric(outcome$actual_over))
   merged %>%
-    dplyr::select(-.actual_value_id, -.actual_value_name, -.actual_value_name_plus1, -.actual_value_name_minus1, -.line, -.date, -.stat_key, -.name_norm)
+    dplyr::select(
+      -dplyr::any_of(c(
+        ".actual_value_id", ".actual_value_nt", ".actual_value_ntp1", ".actual_value_ntm1",
+        ".actual_value_name", ".actual_value_name_plus1", ".actual_value_name_minus1",
+        ".line", ".date", ".stat_key", ".name_norm", ".team_norm"
+      ))
+    )
 }
 
 .stats_backtest_metrics <- function(bt_df) {

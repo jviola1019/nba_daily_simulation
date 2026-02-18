@@ -635,6 +635,38 @@ attempt_backfill_snapshots <- function(end_date,
     pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
     date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
   )
+  ## Generate synthetic prop lines for dates lacking real cache
+  allow_synthetic <- if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC")) {
+    isTRUE(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC)
+  } else {
+    TRUE
+  }
+  synth_enabled <- if (exists("SYNTHETIC_HISTORICAL_ENABLED")) {
+    isTRUE(SYNTHETIC_HISTORICAL_ENABLED)
+  } else {
+    TRUE
+  }
+  if (allow_synthetic && synth_enabled &&
+      exists("generate_and_cache_synthetic_lines", mode = "function")) {
+    all_range_dates <- seq.Date(start_date, as.Date(end_date), by = "day")
+    uncached <- all_range_dates[!(all_range_dates %in% cache_dates) & all_range_dates < Sys.Date()]
+    if (length(uncached) > 0) {
+      log_info("Generating synthetic prop lines for %d uncached dates...", length(uncached))
+      for (ud in uncached) {
+        tryCatch(
+          generate_and_cache_synthetic_lines(as.Date(ud, origin = "1970-01-01"), cache_dir = cache_dir),
+          error = function(e) log_warn("Synthetic gen failed for %s: %s", ud, conditionMessage(e))
+        )
+      }
+      ## Refresh cache_dates after synthetic generation
+      cache_dates <- .parse_dated_files(
+        cache_dir,
+        pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
+        date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
+      )
+    }
+  }
+
   candidate_dates <- sort(unique(cache_dates[cache_dates >= start_date & cache_dates <= as.Date(end_date)]), decreasing = TRUE)
   if (length(candidate_dates) == 0L) {
     out$message <- "Backfill skipped: no cached prop dates available in lookback window."
