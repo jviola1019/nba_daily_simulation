@@ -197,6 +197,39 @@
       color: var(--muted);
       font-size: 12px;
     }
+    .view-toggle {
+      margin-top: 10px;
+      display: flex;
+      gap: 4px;
+    }
+    .view-btn {
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 6px 14px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+    }
+    .view-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .qa-banner {
+      display: none;
+      margin-top: 8px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 13px;
+      background: #fff1f3;
+      border: 1px solid #efc0c8;
+      color: var(--bad);
+    }
+    .qa-banner.visible { display: block; }
     @media (max-width: 960px) {
       .kpis { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
       .bar-row { grid-template-columns: 1fr; gap: 6px; }
@@ -216,7 +249,15 @@
         <div class="kpi"><div class="k">Team Mkts</div><div class="v" id="kTeams">0</div></div>
         <div class="kpi"><div class="k">Live</div><div class="v" id="kLive">0</div></div>
       </div>
+      <div class="view-toggle">
+        <button class="view-btn active" data-view="simple">Simple</button>
+        <button class="view-btn" data-view="analytical">Analytical</button>
+      </div>
     </section>
+
+    <div id="qaBanner" class="qa-banner">
+      QA HARD FAIL: <span id="qaFailures"></span>. Recommendations blocked. Serving last-known-good data.
+    </div>
 
     <nav class="tabs">
       <button class="tab active" data-panel="pRecs">Best Recommendations</button>
@@ -286,6 +327,7 @@
   <script>
     const state = { meta: {}, recs: { rows: [] }, props: { rows: [] }, teams: { rows: [] }, live: { rows: [] }, qa: {} };
     let pollTimer = null;
+    let viewMode = localStorage.getItem("nba_view_mode") || "simple";
 
     const tabs = Array.from(document.querySelectorAll(".tab"));
     tabs.forEach(btn => btn.addEventListener("click", () => {
@@ -295,6 +337,16 @@
       const panel = document.getElementById(btn.dataset.panel);
       if (panel) panel.classList.add("active");
     }));
+
+    const viewBtns = Array.from(document.querySelectorAll(".view-btn"));
+    function setViewMode(mode) {
+      viewMode = mode;
+      localStorage.setItem("nba_view_mode", mode);
+      viewBtns.forEach(b => b.classList.toggle("active", b.dataset.view === mode));
+      renderRecs(); renderProps(); renderTeams(); renderLive();
+    }
+    viewBtns.forEach(b => b.addEventListener("click", () => setViewMode(b.dataset.view)));
+    viewBtns.forEach(b => b.classList.toggle("active", b.dataset.view === viewMode));
 
     function esc(v) {
       const s = String(v ?? "");
@@ -377,22 +429,27 @@
         if (b && String(r.bookmaker || "").toLowerCase() !== b) return false;
         return true;
       });
-      document.getElementById("tblRecs").innerHTML = buildTable(rows, [
+      const recsCols = [
         { key: "selection", label: "Selection" },
         { key: "market_type", label: "Market" },
         { key: "stat_type", label: "Stat" },
         { key: "side", label: "Side" },
         { key: "line", label: "Line", num: true },
         { key: "odds_display", label: "Odds" },
-        { key: "market_prob", label: "Mkt P", num: true },
         { key: "model_prob", label: "Model P", num: true },
         { key: "ev", label: "EV", num: true },
         { key: "edge", label: "Edge", num: true },
         { key: "bookmaker", label: "Book" },
         { key: "warning_stale_price", label: "Stale Flag" },
-        { key: "warning_injury_uncertainty", label: "Injury Flag" },
-        { key: "rationale", label: "Rationale" }
-      ]);
+        { key: "warning_injury_uncertainty", label: "Injury Flag" }
+      ];
+      if (viewMode === "analytical") {
+        recsCols.splice(7, 0, { key: "market_prob", label: "Mkt P", num: true });
+        recsCols.push({ key: "rationale", label: "Rationale" });
+        recsCols.push({ key: "kelly_fraction", label: "Kelly", num: true });
+        recsCols.push({ key: "edge_tier", label: "Edge Tier" });
+      }
+      document.getElementById("tblRecs").innerHTML = buildTable(rows, recsCols);
 
       const chartBox = document.getElementById("recsChart");
       if (rows.length === 0) {
@@ -418,7 +475,7 @@
         search: "searchProps", team: "teamProps", stat: "statProps",
         book: "bookProps", stale: "staleProps", status: "statusProps"
       });
-      document.getElementById("tblProps").innerHTML = buildTable(rows, [
+      const propsCols = [
         { key: "matchup", label: "Matchup" },
         { key: "player_name", label: "Player" },
         { key: "team", label: "Team" },
@@ -426,15 +483,19 @@
         { key: "side", label: "Side" },
         { key: "line", label: "Line", num: true },
         { key: "odds_display", label: "Odds" },
-        { key: "market_prob", label: "Mkt P", num: true },
         { key: "model_prob", label: "Model P", num: true },
         { key: "ev", label: "EV", num: true },
         { key: "edge", label: "Edge", num: true },
         { key: "bookmaker", label: "Book" },
-        { key: "last_update_utc", label: "Updated (UTC)" },
-        { key: "is_stale", label: "Stale" },
-        { key: "game_status", label: "Status" }
-      ]);
+        { key: "injury_status", label: "Injury" },
+        { key: "is_stale", label: "Stale" }
+      ];
+      if (viewMode === "analytical") {
+        propsCols.splice(7, 0, { key: "market_prob", label: "Mkt P", num: true });
+        propsCols.push({ key: "last_update_utc", label: "Updated (UTC)" });
+        propsCols.push({ key: "game_status", label: "Status" });
+      }
+      document.getElementById("tblProps").innerHTML = buildTable(rows, propsCols);
     }
 
     function renderTeams() {
@@ -451,20 +512,23 @@
       } else {
         msg.innerHTML = "";
       }
-      document.getElementById("tblTeams").innerHTML = buildTable(rows, [
+      const teamsCols = [
         { key: "matchup", label: "Matchup" },
         { key: "market_type", label: "Market" },
         { key: "side", label: "Side" },
         { key: "line", label: "Line", num: true },
         { key: "odds_display", label: "Odds" },
-        { key: "market_prob", label: "Mkt P", num: true },
         { key: "model_prob", label: "Model P", num: true },
         { key: "ev", label: "EV", num: true },
         { key: "edge", label: "Edge", num: true },
         { key: "bookmaker", label: "Book" },
-        { key: "last_update_utc", label: "Updated (UTC)" },
         { key: "is_stale", label: "Stale" }
-      ]);
+      ];
+      if (viewMode === "analytical") {
+        teamsCols.splice(5, 0, { key: "market_prob", label: "Mkt P", num: true });
+        teamsCols.push({ key: "last_update_utc", label: "Updated (UTC)" });
+      }
+      document.getElementById("tblTeams").innerHTML = buildTable(rows, teamsCols);
     }
 
     function renderLive() {
@@ -502,6 +566,14 @@
         `Active slate: ${esc(m.active_slate_date || "")} | Last update UTC: ${esc(m.generated_utc || "")} | Next poll: ${esc(m.recommended_poll_seconds || 30)}s`;
       document.getElementById("kPublish").innerHTML = esc(m.publish_state || "-");
       document.getElementById("kQa").innerHTML = qa.ok ? badge("PASS", "ok") : badge("FAIL", "bad");
+      const banner = document.getElementById("qaBanner");
+      if (qa.ok) {
+        banner.classList.remove("visible");
+      } else {
+        const fails = Array.isArray(qa.failures) ? qa.failures.join(", ") : "unknown";
+        document.getElementById("qaFailures").textContent = fails;
+        banner.classList.add("visible");
+      }
       document.getElementById("kGames").innerHTML = esc(m.n_games ?? 0);
       document.getElementById("kProps").innerHTML = esc(m.n_props ?? 0);
       document.getElementById("kTeams").innerHTML = esc(m.n_team_markets ?? 0);
@@ -545,7 +617,7 @@
       const checks = Array.isArray(qa.checks) ? qa.checks : [];
       document.getElementById("tblQa").innerHTML = buildTable(checks, [
         { key: "check", label: "Check" },
-        { key: "status", label: "Status" },
+        { key: "status", label: "Status", render: (v) => v === "PASS" ? "PASS" : "FAIL" },
         { key: "severity", label: "Severity" },
         { key: "detail", label: "Detail" }
       ]);

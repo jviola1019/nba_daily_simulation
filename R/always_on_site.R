@@ -207,6 +207,7 @@ nba_player_rows_long <- function(player_tbl) {
   if (!"line" %in% names(pt)) pt$line <- NA_real_
   if (!"prob_over_recal" %in% names(pt)) pt$prob_over_recal <- NA_real_
   if (!"prob_under_recal" %in% names(pt)) pt$prob_under_recal <- NA_real_
+  if (!"injury_status" %in% names(pt)) pt$injury_status <- "Active"
 
   over <- pt %>%
     transmute(
@@ -224,7 +225,8 @@ nba_player_rows_long <- function(player_tbl) {
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
       is_stale = as.logical(is_stale),
-      game_status = as.character(game_status)
+      game_status = as.character(game_status),
+      injury_status = as.character(injury_status)
     )
   under <- pt %>%
     transmute(
@@ -242,7 +244,8 @@ nba_player_rows_long <- function(player_tbl) {
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
       is_stale = as.logical(is_stale),
-      game_status = as.character(game_status)
+      game_status = as.character(game_status),
+      injury_status = as.character(injury_status)
     )
 
   bind_rows(over, under) %>%

@@ -424,6 +424,11 @@ SYNTHETIC_HISTORICAL_MIN_GAMES <- 5L
 WATCH_POLL_SECONDS_DEFAULT <- 120
 WATCH_MAX_CYCLES_DEFAULT <- 0   # 0 = run until no active games remain
 
+## Always-on site: injury cache refresh interval (minutes).
+## In serve mode, force injury re-fetch after this many minutes even if
+## Sleeper cache TTL hasn't expired, to keep injury data fresh.
+ALWAYS_ON_INJURY_REFRESH_MINUTES <- 30L
+
 ## Live in-game model defaults
 LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
 
@@ -749,7 +754,20 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
     errors <- c(errors, sprintf("CALIBRATION_METHOD='%s' is invalid.", CALIBRATION_METHOD))
   }
   if (!INJURY_MODE %in% c("sleeper", "hoopr", "manual", "off")) {
-    errors <- c(errors, sprintf("INJURY_MODE='%s' is invalid. Must be sleeper/hoopr/manual/off.", INJURY_MODE))
+    errors <- c(errors, sprintf(
+      "INJURY_MODE='%s' is invalid. Must be sleeper/hoopr/manual/off.",
+      INJURY_MODE))
+  }
+  if (!is.character(TIMEZONE) || !nzchar(TIMEZONE) ||
+      !TIMEZONE %in% OlsonNames()) {
+    errors <- c(errors, sprintf(
+      "TIMEZONE='%s' is invalid. Must be a valid OlsonNames() entry.",
+      TIMEZONE))
+  }
+  if (!is.numeric(ALWAYS_ON_INJURY_REFRESH_MINUTES) ||
+      ALWAYS_ON_INJURY_REFRESH_MINUTES < 1) {
+    errors <- c(errors,
+      "ALWAYS_ON_INJURY_REFRESH_MINUTES must be >= 1.")
   }
   if (CALIBRATION_METHOD == "ensemble" && !file.exists(ENSEMBLE_CALIBRATION_FILE)) {
     warnings <- c(warnings, sprintf("ENSEMBLE_CALIBRATION_FILE '%s' not found. Calibration will be identity.",
