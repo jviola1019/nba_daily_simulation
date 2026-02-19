@@ -2,6 +2,12 @@ context("Run day artifact governance")
 
 library(testthat)
 
+test_run_date <- if (exists("TEST_RUN_DATE", inherits = TRUE)) {
+  as.Date(get("TEST_RUN_DATE", inherits = TRUE))
+} else {
+  as.Date(Sys.Date() - 1)
+}
+
 test_that("default artifact/log behavior overwrites latest files without growth", {
   skip_if_not(exists("render_nba_latest_html", mode = "function"))
 
@@ -74,13 +80,13 @@ test_that("default artifact/log behavior overwrites latest files without growth"
   for (i in 1:2) {
     render_nba_latest_html(
       results = results,
-      run_date = as.Date("2026-02-19"),
+      run_date = test_run_date,
       output_path = file.path("output", "nba_latest.html")
     )
     export_artifacts(
       results = results,
       html_path = file.path("output", "nba_latest.html"),
-      run_date = as.Date("2026-02-19"),
+      run_date = test_run_date,
       n_games = 1L,
       total_props = 3L,
       pos_ev = 1L,

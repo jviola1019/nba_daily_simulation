@@ -218,40 +218,44 @@ first_non_missing_typed <- function(x) {
 
 ### Slate date logic (game-completion-based rollover)
 
-## Determine the active slate date in ET using ESPN game status.
-## Before the cutoff hour, check if yesterday's games are all Final.
-## Falls back to cutoff-hour logic if ESPN is unreachable.
+## Determine the active slate date using scoreboard completion status.
+## Primary rule: do not roll to next slate until yesterday is Final.
+## Fallback rule (if status unavailable): cutoff-hour behavior.
 ## @return Date (the active slate date)
-get_active_slate_date_et <- function() {
-  tz <- if (exists("TIMEZONE", inherits = TRUE) &&
-            nzchar(TIMEZONE %||% "")) TIMEZONE else "America/New_York"
-  now_et <- as.POSIXct(Sys.time(), tz = tz)
-  today_et <- as.Date(now_et)
-  cutoff <- if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) {
-    suppressWarnings(as.integer(DEFAULT_RUN_DATE_CUTOFF_HOUR))
-  } else {
-    6L
-  }
+get_active_slate_date_et <- function(now_time = Sys.time(),
+                                     timezone = NULL,
+                                     cutoff_hour = NULL,
+                                     all_games_final_fn = NULL) {
+  tz <- as.character(
+    timezone %||%
+      if (exists("TIMEZONE", inherits = TRUE) && nzchar(TIMEZONE %||% "")) TIMEZONE else "America/Chicago"
+  )
+  if (!nzchar(tz)) tz <- "America/Chicago"
+
+  now_local <- as.POSIXct(now_time, tz = tz)
+  today_local <- as.Date(now_local)
+  yesterday_local <- today_local - 1
+
+  cutoff <- suppressWarnings(as.integer(
+    cutoff_hour %||%
+      if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) DEFAULT_RUN_DATE_CUTOFF_HOUR else 6L
+  ))
   if (is.na(cutoff) || cutoff < 0L || cutoff > 23L) cutoff <- 6L
-  hour_et <- as.integer(format(now_et, "%H"))
 
-  ## Before cutoff hour: likely on yesterday's slate
-
-  if (hour_et < cutoff) {
-    yesterday <- today_et - 1
-    if (exists("espn_all_games_final", mode = "function")) {
-      all_done <- tryCatch(
-        espn_all_games_final(yesterday),
-        error = function(e) NA
-      )
-      if (isTRUE(all_done)) return(today_et)
-      if (isFALSE(all_done)) return(yesterday)
-    }
-    return(yesterday)
+  status_fn <- all_games_final_fn
+  if (is.null(status_fn) && exists("espn_all_games_final", mode = "function")) {
+    status_fn <- espn_all_games_final
   }
 
-  ## After cutoff: today is the active slate
-  today_et
+  if (is.function(status_fn)) {
+    y_done <- tryCatch(status_fn(yesterday_local), error = function(e) NA)
+    if (isFALSE(y_done)) return(yesterday_local)
+    if (isTRUE(y_done)) return(today_local)
+  }
+
+  hour_local <- as.integer(format(now_local, "%H"))
+  if (!is.na(hour_local) && hour_local < cutoff) return(yesterday_local)
+  today_local
 }
 
 ### Upcoming games helper
@@ -262,7 +266,7 @@ get_active_slate_date_et <- function() {
 ## @return tibble with date, home, away, start_et columns
 get_next_games_et <- function(days_ahead = 2L) {
   tz <- if (exists("TIMEZONE", inherits = TRUE) &&
-            nzchar(TIMEZONE %||% "")) TIMEZONE else "America/New_York"
+            nzchar(TIMEZONE %||% "")) TIMEZONE else "America/Chicago"
   api_key <- if (exists("ODDS_API_KEY", inherits = TRUE)) {
     ODDS_API_KEY
   } else {

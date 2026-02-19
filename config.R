@@ -204,6 +204,17 @@ ODDS_API_BOOKMAKERS <- c("draftkings", "fanduel", "betmgm", "caesars")
 ## primary and can be promoted/failover at runtime when unavailable.
 ## Supported: "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive"
 PROP_LINE_SOURCES <- c("rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
+## Auto-refresh prop CSV artifacts on each run from the selected source/cache.
+PROP_CSV_AUTO_REFRESH <- TRUE
+## Output directory for prop CSV artifacts.
+PROP_LINES_CSV_DIR <- file.path("data", "props")
+## Write date-keyed prop CSV (prop_lines_YYYY-MM-DD.csv) on refresh.
+PROP_CSV_WRITE_DATED <- TRUE
+## Write latest prop CSV (prop_lines.csv) on refresh.
+PROP_CSV_WRITE_LATEST <- TRUE
+## Allow implicit fallback to undated generic CSV file data/props/prop_lines.csv.
+## Keep FALSE for daily production runs to avoid stale static CSV reuse.
+CSV_FALLBACK_ALLOW_UNDATED_GENERIC <- FALSE
 ## Keep all bookmaker rows in market outputs (TRUE) or collapse to best-book
 ## per market key using ODDS_API_BOOKMAKERS priority (FALSE).
 INCLUDE_ALL_BOOKMAKER_LINES <- TRUE
@@ -453,7 +464,7 @@ FRESHNESS_PROPS_HOURS  <- 3
 ## TIMEZONE
 ## =============================================================================
 
-TIMEZONE <- "America/New_York"
+TIMEZONE <- "America/Chicago"
 ## Default run-date cutoff hour (local TIMEZONE). Before this hour, default
 ## date resolves to prior day unless a date is explicitly passed on CLI.
 DEFAULT_RUN_DATE_CUTOFF_HOUR <- 6L
@@ -515,11 +526,26 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(PROP_LINE_SOURCES) || length(PROP_LINE_SOURCES) < 1) {
     errors <- c(errors, "PROP_LINE_SOURCES must be a non-empty character vector.")
   } else {
-    allowed_prop_sources <- c("rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive")
+    allowed_prop_sources <- c("rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "synthetic_historical")
     bad_prop_sources <- setdiff(tolower(PROP_LINE_SOURCES), allowed_prop_sources)
     if (length(bad_prop_sources) > 0) {
       errors <- c(errors, sprintf("PROP_LINE_SOURCES has unsupported source(s): %s", paste(bad_prop_sources, collapse = ", ")))
     }
+  }
+  if (!is.logical(CSV_FALLBACK_ALLOW_UNDATED_GENERIC) || length(CSV_FALLBACK_ALLOW_UNDATED_GENERIC) != 1) {
+    errors <- c(errors, sprintf("CSV_FALLBACK_ALLOW_UNDATED_GENERIC=%s is invalid. Must be TRUE/FALSE.", CSV_FALLBACK_ALLOW_UNDATED_GENERIC))
+  }
+  if (!is.logical(PROP_CSV_AUTO_REFRESH) || length(PROP_CSV_AUTO_REFRESH) != 1) {
+    errors <- c(errors, sprintf("PROP_CSV_AUTO_REFRESH=%s is invalid. Must be TRUE/FALSE.", PROP_CSV_AUTO_REFRESH))
+  }
+  if (!is.character(PROP_LINES_CSV_DIR) || length(PROP_LINES_CSV_DIR) != 1 || !nzchar(PROP_LINES_CSV_DIR)) {
+    errors <- c(errors, "PROP_LINES_CSV_DIR must be a single non-empty path string.")
+  }
+  if (!is.logical(PROP_CSV_WRITE_DATED) || length(PROP_CSV_WRITE_DATED) != 1) {
+    errors <- c(errors, sprintf("PROP_CSV_WRITE_DATED=%s is invalid. Must be TRUE/FALSE.", PROP_CSV_WRITE_DATED))
+  }
+  if (!is.logical(PROP_CSV_WRITE_LATEST) || length(PROP_CSV_WRITE_LATEST) != 1) {
+    errors <- c(errors, sprintf("PROP_CSV_WRITE_LATEST=%s is invalid. Must be TRUE/FALSE.", PROP_CSV_WRITE_LATEST))
   }
   if (!is.character(GAME_LINE_SOURCES) || length(GAME_LINE_SOURCES) < 1) {
     errors <- c(errors, "GAME_LINE_SOURCES must be a non-empty character vector.")

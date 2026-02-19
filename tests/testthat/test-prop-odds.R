@@ -128,6 +128,74 @@ test_that("load_prop_odds_from_csv returns NULL when no path", {
   expect_null(result)
 })
 
+test_that("load_prop_odds_from_csv implicit fallback ignores undated generic CSV by default", {
+  td <- tempfile("props_csv_implicit_default_")
+  dir.create(file.path(td, "data", "props"), recursive = TRUE, showWarnings = FALSE)
+  old_wd <- getwd()
+  old_flag <- if (exists("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", inherits = TRUE)) {
+    get("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", envir = .GlobalEnv)
+  } else {
+    FALSE
+  }
+  on.exit({
+    setwd(old_wd)
+    assign("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", old_flag, envir = .GlobalEnv)
+    unlink(td, recursive = TRUE, force = TRUE)
+  }, add = TRUE)
+  setwd(td)
+  assign("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", FALSE, envir = .GlobalEnv)
+
+  csv_data <- data.frame(
+    player_name = "Alpha Star",
+    stat = "points",
+    line = 22.5,
+    over_odds = -110,
+    under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(csv_data, file.path("data", "props", "prop_lines.csv"), row.names = FALSE)
+
+  result <- load_prop_odds_from_csv(date = as.Date("2099-01-01"), path = NULL)
+  expect_null(result)
+})
+
+test_that("load_prop_odds_from_csv implicit generic fallback requires matching date rows", {
+  td <- tempfile("props_csv_implicit_dated_")
+  dir.create(file.path(td, "data", "props"), recursive = TRUE, showWarnings = FALSE)
+  old_wd <- getwd()
+  old_flag <- if (exists("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", inherits = TRUE)) {
+    get("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", envir = .GlobalEnv)
+  } else {
+    FALSE
+  }
+  on.exit({
+    setwd(old_wd)
+    assign("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", old_flag, envir = .GlobalEnv)
+    unlink(td, recursive = TRUE, force = TRUE)
+  }, add = TRUE)
+  setwd(td)
+  assign("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", TRUE, envir = .GlobalEnv)
+
+  csv_data <- data.frame(
+    date = c("2099-01-01", "2099-01-02"),
+    player_name = c("Alpha Star", "Beta Guard"),
+    stat = c("points", "rebounds"),
+    line = c(22.5, 8.5),
+    over_odds = c(-110, -115),
+    under_odds = c(-110, -105),
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(csv_data, file.path("data", "props", "prop_lines.csv"), row.names = FALSE)
+
+  matched <- load_prop_odds_from_csv(date = as.Date("2099-01-01"), path = NULL)
+  expect_true(is.data.frame(matched))
+  expect_equal(nrow(matched), 1)
+  expect_equal(as.character(matched$player_name[[1]]), "Alpha Star")
+
+  mismatched <- load_prop_odds_from_csv(date = as.Date("2099-01-03"), path = NULL)
+  expect_null(mismatched)
+})
+
 test_that("load_prop_odds_from_csv loads valid CSV", {
   tmp <- tempfile(fileext = ".csv")
   on.exit(unlink(tmp))

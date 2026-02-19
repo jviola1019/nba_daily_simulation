@@ -39,8 +39,8 @@ port <- suppressWarnings(as.integer(.flag_value("port", Sys.getenv("ALWAYS_ON_PO
 if (is.na(port) || port < 1 || port > 65535) stop("Invalid --port value.")
 
 run_day_script <- .flag_value("run_day_script", Sys.getenv("RUN_DAY_SCRIPT", unset = "run_day.R"))
-tz <- Sys.getenv("TZ", unset = TIMEZONE %||% "America/New_York")
-if (!nzchar(tz)) tz <- "America/New_York"
+tz <- Sys.getenv("TZ", unset = TIMEZONE %||% "America/Chicago")
+if (!nzchar(tz)) tz <- "America/Chicago"
 output_dir <- OUTPUT_DIR %||% "output"
 
 keep_history <- nba_bool_env("KEEP_HISTORY", FALSE)

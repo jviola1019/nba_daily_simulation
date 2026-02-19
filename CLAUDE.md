@@ -1,85 +1,87 @@
-# NBA Monte Carlo Simulation - Developer Guide
+# NBA Monte Carlo Site Contract
 
-## Quick Reference
+## Scope
+Institutional NBA Monte Carlo pipeline with:
+- daily run mode (`run_day.R`)
+- always-on website mode (`scripts/run_always_on_site.R`)
+- latest snapshot publishing with QA gates (`R/always_on_site.R`)
 
+## Non-Negotiable Product Rules
+
+### 1) Date Rollover (America/Chicago)
+- Default timezone is `America/Chicago`.
+- Active slate date must not roll to next day until prior slate is Final.
+- Fallback behavior (only if game-final status is unavailable): cutoff-hour logic via `DEFAULT_RUN_DATE_CUTOFF_HOUR`.
+
+### 2) Always-On Update Model
+- Service updates continuously (pregame + live cadence).
+- Latest artifacts are overwritten by default:
+  - `output/latest_snapshot.json`
+  - `output/latest_snapshot.rds`
+  - `output/latest_snapshot_lkg.json`
+  - `output/latest_snapshot_lkg.rds`
+  - `output/latest_qa.json`
+  - `output/latest_qa.rds`
+- History is opt-in only:
+  - `KEEP_HISTORY=TRUE`
+  - bounded by `HISTORY_RETENTION`.
+
+### 3) UI ID Policy
+- Never display internal IDs in user-facing UI:
+  - `game_id`, `event_id`, `player_id`, `team_id`
+- Display labels only:
+  - player name, team, matchup, market descriptors.
+
+### 4) Simple vs Analytical Views
+- Every market panel supports:
+  - `Simple` view (default): core decision columns.
+  - `Analytical` view: expanded diagnostics/calibration fields.
+- View state persists client-side (`localStorage`).
+
+### 5) QA Hard-Fail Rules
+- Snapshot publish/recommendations must hard-fail on:
+  - probability bounds violations (`0 <= p <= 1`)
+  - positive American odds rendered without `+`
+  - EV recompute mismatch over tolerance
+  - freshness incoherence (`is_stale=FALSE` but missing/unparseable `last_update_utc`)
+  - domain isolation breach (team-domain degrade poisoning global state C while props domain healthy)
+- On QA fail:
+  - keep serving last-known-good snapshot
+  - block recommendations.
+
+### 6) Injury Refresh
+- Injury source: Sleeper (+ cache).
+- In always-on mode, force injury recheck cadence by `ALWAYS_ON_INJURY_REFRESH_MINUTES`.
+- Injury status is surfaced in player-prop rows.
+
+## Core Commands
+
+### Run full tests
 ```bash
-# Standard run (auto-selects date based on ET timezone + ESPN game status)
+Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"
+```
+
+### Run daily simulation
+```bash
 Rscript run_day.R
-
-# Explicit date
-Rscript run_day.R 2026-02-19
-
-# Custom bankroll / unit value
-Rscript run_day.R --unit_value_usd=50 --bankroll_units=200
-
-# Watch mode (live polling)
-Rscript run_day.R --watch --poll_seconds=120
-
-# Run tests
-Rscript -e "testthat::test_dir('tests/testthat')"
+Rscript run_day.R <YYYY-MM-DD>
 ```
 
-## Architecture
-
-- **config.R** - All tunable parameters (sourced first by everything)
-- **NBAsimulation.R** - Core Monte Carlo engine (NegBin + Gaussian copula)
-- **NBAmarket.R** - HTML report renderer + validation
-- **NBAmetrics.R** - Staking, EV, Kelly, calibration metrics
-- **R/nba_utils.R** - Odds conversion, team mapping, shared helpers
-- **R/prop_odds_api.R** - The Odds API integration (events + player props + team markets)
-- **R/espn_scoreboard.R** - ESPN scoreboard API for game completion status
-- **R/id_registry.R** - Deterministic player ID registry
-- **run_day.R** - CLI entry point with watch mode
-
-## Output
-
-- **Legacy HTML**: `output/nba_latest.html` (overwritten each run)
-- **Always-On Site**: `reporting/always_on_site.html` served via httpuv (JSON polling)
-- **Snapshot JSON**: `output/latest_snapshot.json` (updated each cycle, QA-gated)
-- **Last-Known-Good**: `output/latest_snapshot_lkg.json` (preserved on QA fail)
-
-## Key Rules
-
-- Always use `dplyr::select()` explicitly (MASS::select conflict)
-- Tests must suppress config output: `options(nba_sim.show_config = FALSE)`
-- New R source files in `R/` must be added to `tests/testthat/setup.R`
-- Devig BEFORE shrinkage: `p_fair = p_raw / (p_raw_over + p_raw_under)`
-- Odds API returns full team names; use `nba_team_to_abbrev()` for abbreviation
-- Player IDs are deterministic: `ply_{sha1(name|team)[:12]}`
-- Keep `event_id` on props for game-prop matching in market-anchored mode
-
-## Site Rules (Always-On)
-
-- **No long IDs in UI**: `game_id`, `player_id`, `event_id` must never appear in user-facing HTML. Enforced by `.strip_id_cols()` server-side and regex tests.
-- **No CDN dependencies**: All CSS/JS is inline in `reporting/always_on_site.html`. No external script/link tags.
-- **QA hard-fail**: Snapshot must pass `nba_snapshot_qa()` (prob bounds, odds sign, EV consistency, freshness coherence, domain isolation). On FAIL, site serves LKG data and recommendations are hidden.
-- **Simple/Analytical toggle**: Two view modes. Simple shows core columns (matchup, player, stat, line, odds, model P, EV, edge, book, injury, stale). Analytical adds raw prob, calibrated prob, shrinkage weight, Kelly, edge tier, timestamps.
-- **Date rollover**: `get_active_slate_date_et()` checks ESPN `espn_all_games_final()` before switching dates. Configurable via `TIMEZONE` (default `America/New_York`). Do NOT switch until ALL games are Final or cutoff hour (6 AM) reached.
-- **Bounded file growth**: Snapshot history capped by `HISTORY_RETENTION` (default 200). Pruning automatic.
-- **Injury display**: `injury_status` column visible in player props tables. Source: Sleeper API with 4-hour cache.
-
-## Governance
-
-- **Publish State Machine**: A (execution), B (research-only), C (hard-fail)
-- **Retraining**: Auto-triggered on governance gate failure. Min 30-day span, 150 resolved rows.
-- **Synthetic backfill**: Generates prop lines from player game logs for dates without live data. Tagged `source="synthetic_historical"`, `bookmaker="synthetic"`.
-
-## Always-On Server
-
+### Start always-on site
 ```bash
-# Start server
 Rscript scripts/run_always_on_site.R
-
-# Custom host/port
-Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=9090
-
-# Without scheduler (static serve)
-Rscript scripts/run_always_on_site.R --no_scheduler
+Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080
 ```
 
-Endpoints: `/`, `/meta`, `/recs`, `/props`, `/teams`, `/live`, `/qa`, `/health`, `/refresh`
-
-## API Keys
-
-Set `ODDS_API_KEY` in `.env` file (gitignored) or as environment variable.
-Free tier: 500 requests/month at https://the-odds-api.com
+## Key Environment Variables
+- `TZ` (default inherits `TIMEZONE` from `config.R`)
+- `UPDATE_INTERVAL_PREGAME`
+- `UPDATE_INTERVAL_LIVE`
+- `UPDATE_JITTER_PCT`
+- `UPDATE_BACKOFF_MAX`
+- `KEEP_HISTORY`
+- `HISTORY_RETENTION`
+- `ALWAYS_ON_HOST`
+- `ALWAYS_ON_PORT`
+- `ODDS_API_KEY`
+- `NBA_TEST_REF_DATE` (tests only; must be `< Sys.Date()`)

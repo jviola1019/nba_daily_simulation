@@ -5,7 +5,7 @@
 ## negative binomial distributions and Gaussian copula correlation.
 ##
 ## VERSION: 1.0.0
-## LAST UPDATED: 2026-02-10
+## LAST UPDATED: tracked via git history
 ##
 ## DEPENDENCIES:
 ##   dplyr, tidyr, purrr, tibble, lubridate, MASS, mvtnorm, Matrix
@@ -104,6 +104,84 @@ nba_cache_dir <- function() {
     return(env_root)
   }
   file.path("data", "cache")
+}
+
+nba_prop_csv_dir <- function() {
+  root <- get0("NBA_PROP_CSV_DIR", envir = .GlobalEnv, inherits = TRUE, ifnotfound = NULL)
+  if (is.character(root) && length(root) == 1L && nzchar(root)) {
+    return(root)
+  }
+  env_root <- Sys.getenv("NBA_PROP_CSV_DIR", unset = "")
+  if (nzchar(env_root)) {
+    return(env_root)
+  }
+  cfg_root <- if (exists("PROP_LINES_CSV_DIR", inherits = TRUE)) as.character(PROP_LINES_CSV_DIR) else ""
+  if (is.character(cfg_root) && length(cfg_root) == 1L && nzchar(cfg_root)) {
+    return(cfg_root)
+  }
+  file.path("data", "props")
+}
+
+.refresh_prop_csv_artifacts <- function(lines, date, source_hint = NA_character_) {
+  date <- as.Date(date)
+  if (length(date) < 1 || is.na(date[[1]])) return(invisible(NULL))
+  date <- as.Date(date[[1]])
+  auto_refresh <- if (exists("PROP_CSV_AUTO_REFRESH", inherits = TRUE)) isTRUE(PROP_CSV_AUTO_REFRESH) else TRUE
+  if (!isTRUE(auto_refresh)) return(invisible(NULL))
+  if (is.null(lines) || !is.data.frame(lines)) return(invisible(NULL))
+
+  n <- nrow(lines)
+  run_date_chr <- as.character(date)
+  pick_col <- function(df, candidates, default = NA_character_) {
+    for (nm in candidates) if (nm %in% names(df)) return(df[[nm]])
+    rep(default, nrow(df))
+  }
+
+  out <- tibble(
+    date = rep(run_date_chr, n),
+    game_date = rep(run_date_chr, n),
+    event_id = as.character(pick_col(lines, c("event_id"), NA_character_)),
+    game_id = as.character(pick_col(lines, c("game_id"), NA_character_)),
+    commence_time_utc = as.character(pick_col(lines, c("commence_time_utc"), NA_character_)),
+    home_team = as.character(pick_col(lines, c("home_team"), NA_character_)),
+    away_team = as.character(pick_col(lines, c("away_team"), NA_character_)),
+    player_id = as.character(pick_col(lines, c("player_id"), NA_character_)),
+    player_name = as.character(pick_col(lines, c("player_name"), NA_character_)),
+    team = as.character(pick_col(lines, c("team"), NA_character_)),
+    stat = tolower(as.character(pick_col(lines, c("stat", "stat_type"), NA_character_))),
+    line = suppressWarnings(as.numeric(pick_col(lines, c("line"), NA_real_))),
+    over_odds = suppressWarnings(as.numeric(pick_col(lines, c("over_odds", "odds_over"), NA_real_))),
+    under_odds = suppressWarnings(as.numeric(pick_col(lines, c("under_odds", "odds_under"), NA_real_))),
+    sportsbook = as.character(pick_col(lines, c("sportsbook", "bookmaker"), NA_character_)),
+    bookmaker = as.character(pick_col(lines, c("bookmaker", "sportsbook"), NA_character_)),
+    last_update_utc = as.character(pick_col(lines, c("last_update_utc", "last_update"), NA_character_)),
+    source = as.character(pick_col(lines, c("source"), source_hint %||% NA_character_))
+  ) %>%
+    mutate(
+      stat = ifelse(is.na(stat) | !nzchar(stat), tolower(as.character(pick_col(lines, c("stat_type"), NA_character_))), stat),
+      source = ifelse(is.na(source) | !nzchar(source), as.character(source_hint %||% "unknown"), source)
+    ) %>%
+    filter(!is.na(player_name), nzchar(trimws(player_name)), !is.na(stat), nzchar(trimws(stat))) %>%
+    distinct(event_id, game_id, player_name, team, stat, line, over_odds, under_odds, sportsbook, .keep_all = TRUE)
+
+  out_dir <- nba_prop_csv_dir()
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  write_dated <- if (exists("PROP_CSV_WRITE_DATED", inherits = TRUE)) isTRUE(PROP_CSV_WRITE_DATED) else TRUE
+  write_latest <- if (exists("PROP_CSV_WRITE_LATEST", inherits = TRUE)) isTRUE(PROP_CSV_WRITE_LATEST) else TRUE
+
+  if (isTRUE(write_dated)) {
+    dated_file <- file.path(out_dir, sprintf("prop_lines_%s.csv", format(date, "%Y-%m-%d")))
+    tryCatch(utils::write.csv(out, dated_file, row.names = FALSE), error = function(e) {
+      log_warn("Could not refresh dated prop CSV %s: %s", dated_file, conditionMessage(e))
+    })
+  }
+  if (isTRUE(write_latest)) {
+    latest_file <- file.path(out_dir, "prop_lines.csv")
+    tryCatch(utils::write.csv(out, latest_file, row.names = FALSE), error = function(e) {
+      log_warn("Could not refresh latest prop CSV %s: %s", latest_file, conditionMessage(e))
+    })
+  }
+  invisible(NULL)
 }
 
 ## Load historical player game logs via multi-provider interface with RDS caching.
@@ -411,6 +489,7 @@ safe_load_lines <- function(date = Sys.Date(),
         detail = sprintf("cache_file=%s; rows=%d", cache_file, nrow(cached)),
         selected_source = "cache"
       )
+      .refresh_prop_csv_artifacts(cached, date = date, source_hint = "cache")
       return(cached)
     }
     if (!is.null(cached) && nrow(cached) == 0) {
@@ -455,6 +534,7 @@ safe_load_lines <- function(date = Sys.Date(),
   })
 
   if (!is.null(lines) && nrow(lines) > 0) {
+    selected_source <- as.character(attr(lines, "active_prop_source") %||% "source_policy")
     ## Filter by minimum probability
     lines <- lines %>%
       mutate(
@@ -478,6 +558,7 @@ safe_load_lines <- function(date = Sys.Date(),
         log_warn("Prop source IDs not aligned to schedule IDs; retaining rows for name-based matching")
       }
     }
+    .refresh_prop_csv_artifacts(lines, date = date, source_hint = selected_source)
     return(lines)
   }
 
@@ -492,11 +573,16 @@ safe_load_lines <- function(date = Sys.Date(),
         detail = sprintf("cache_file=%s; rows=%d", cache_file, nrow(cached)),
         selected_source = "cache"
       )
+      .refresh_prop_csv_artifacts(cached, date = date, source_hint = "cache_stale_after_exhaustion")
       return(cached)
     }
   }
-  if (isTRUE(allow_empty)) return(tibble())
-  tibble(
+  if (isTRUE(allow_empty)) {
+    empty_lines <- tibble()
+    .refresh_prop_csv_artifacts(empty_lines, date = date, source_hint = "empty")
+    return(empty_lines)
+  }
+  empty_lines <- tibble(
     event_id = character(), game_id = character(), commence_time_utc = character(),
     home_team = character(), away_team = character(),
     player_id = character(), player_name = character(), team = character(),
@@ -507,6 +593,8 @@ safe_load_lines <- function(date = Sys.Date(),
     last_update_utc = character(), last_update = character(),
     source = character()
   )
+  .refresh_prop_csv_artifacts(empty_lines, date = date, source_hint = "empty")
+  empty_lines
 }
 
 ## =============================================================================

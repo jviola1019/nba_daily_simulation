@@ -14,6 +14,8 @@ run_logs/
 # Cache (regenerated)
 data/cache/
 data/snapshots/
+data/props/prop_lines.csv
+data/props/prop_lines_*.csv
 
 # Backtest results (large)
 backtest/results/*.csv

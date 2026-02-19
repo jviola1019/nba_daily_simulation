@@ -43,7 +43,7 @@ Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080 --skip-prime
 - `HISTORY_RETENTION` default `200`
 - `ALWAYS_ON_HOST` default `127.0.0.1`
 - `ALWAYS_ON_PORT` default `8080`
-- `TZ` default `America/New_York`
+- `TZ` default `America/Chicago`
 
 Example:
 ```bash

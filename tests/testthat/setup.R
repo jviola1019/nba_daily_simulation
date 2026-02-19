@@ -34,6 +34,7 @@ dir.create(file.path(test_runtime_dir, "backtest", "results"), recursive = TRUE,
 dir.create(file.path(test_runtime_dir, "run_logs"), recursive = TRUE, showWarnings = FALSE)
 dir.create(file.path(test_runtime_dir, "calibration", "calibration_models"), recursive = TRUE, showWarnings = FALSE)
 dir.create(file.path(test_runtime_dir, "data", "cache"), recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(test_runtime_dir, "data", "props"), recursive = TRUE, showWarnings = FALSE)
 assign("OUTPUT_DIR", file.path(test_runtime_dir, "output"), envir = .GlobalEnv)
 assign("SEASON_BACKTEST_RESULTS_DIR", file.path(test_runtime_dir, "backtest", "results"), envir = .GlobalEnv)
 assign("AUTO_RETRAIN_LOG_FILE", file.path(test_runtime_dir, "run_logs", "retraining_log.csv"), envir = .GlobalEnv)
@@ -42,6 +43,7 @@ assign("BACKTEST_INTEGRITY_LOG_FILE", file.path(test_runtime_dir, "run_logs", "i
 assign("FEED_HEALTH_LOG_FILE", file.path(test_runtime_dir, "run_logs", "feed_health_log.csv"), envir = .GlobalEnv)
 assign("AUTO_RETRAIN_MODEL_DIR", file.path(test_runtime_dir, "calibration", "calibration_models"), envir = .GlobalEnv)
 assign("NBA_CACHE_DIR", file.path(test_runtime_dir, "data", "cache"), envir = .GlobalEnv)
+assign("NBA_PROP_CSV_DIR", file.path(test_runtime_dir, "data", "props"), envir = .GlobalEnv)
 assign("RUN_LOG_KEEP_HISTORY", FALSE, envir = .GlobalEnv)
 
 ## Shared date anchors for tests: always historical relative to current system date.

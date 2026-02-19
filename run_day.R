@@ -5,10 +5,10 @@
 #
 # Usage:
 #   Rscript run_day.R
-#   Rscript run_day.R 2026-02-11
-#   Rscript run_day.R 2026-02-11 --unit_value_usd=50 --bankroll_units=200
-#   Rscript run_day.R 2026-02-11 --watch --poll_seconds=120 --max_cycles=0
-#   Rscript run_day.R 2026-02-11 --watch --live_game_state=live_games.csv --live_player_state=live_players.csv
+#   Rscript run_day.R <YYYY-MM-DD>
+#   Rscript run_day.R <YYYY-MM-DD> --unit_value_usd=50 --bankroll_units=200
+#   Rscript run_day.R <YYYY-MM-DD> --watch --poll_seconds=120 --max_cycles=0
+#   Rscript run_day.R <YYYY-MM-DD> --watch --live_game_state=live_games.csv --live_player_state=live_players.csv
 #
 # Output:
 #   HTML report in output/nba_latest.html (overwritten each run)
@@ -49,6 +49,7 @@ cli_max_cycles <- .flag_value("max_cycles")
 cli_live_game_state <- .flag_value("live_game_state")
 cli_live_player_state <- .flag_value("live_player_state")
 watch_mode <- .has_flag("watch")
+run_day_source_only <- tolower(Sys.getenv("RUN_DAY_SOURCE_ONLY", "false")) %in% c("1", "true", "yes")
 
 source("config.R")
 
@@ -81,37 +82,46 @@ tryCatch(source("R/backtest_integrity.R"), error = function(e) {
 ## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
 default_date_note <- NULL
 if (!isTRUE(user_supplied_date)) {
-  if (exists("get_active_slate_date_et", mode = "function")) {
-    run_date <- tryCatch(get_active_slate_date_et(), error = function(e) {
-      message("Slate date lookup failed: ", conditionMessage(e))
-      as.Date(NA)
-    })
-  }
-
-  ## Fallback to cutoff-hour logic if get_active_slate_date_et() not available or failed
-  if (is.na(run_date)) {
-    local_tz <- if (exists("TIMEZONE", inherits = TRUE) && nzchar(TIMEZONE %||% "")) TIMEZONE else Sys.timezone()
-    cutoff_hour <- if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) {
-      suppressWarnings(as.integer(DEFAULT_RUN_DATE_CUTOFF_HOUR))
+  if (isTRUE(run_day_source_only)) {
+    run_date <- if (exists("TEST_RUN_DATE", inherits = TRUE)) {
+      as.Date(get("TEST_RUN_DATE", inherits = TRUE))
     } else {
-      6L
+      as.Date(Sys.Date() - 1)
     }
-    if (is.na(cutoff_hour) || cutoff_hour < 0L || cutoff_hour > 23L) cutoff_hour <- 6L
-
-    now_local <- as.POSIXlt(Sys.time(), tz = local_tz)
-    run_date <- as.Date(now_local)
-    if (!is.na(now_local$hour) && now_local$hour < cutoff_hour) {
-      run_date <- run_date - 1
-    }
-    default_date_note <- sprintf(
-      "Auto-selected %s via cutoff-hour fallback (%s %02d:00).",
-      run_date, local_tz, cutoff_hour
-    )
+    default_date_note <- sprintf("Source-only mode date anchor: %s.", run_date)
   } else {
-    default_date_note <- sprintf(
-      "Auto-selected %s via ESPN game-completion check.",
-      run_date
-    )
+    if (exists("get_active_slate_date_et", mode = "function")) {
+      run_date <- tryCatch(get_active_slate_date_et(), error = function(e) {
+        message("Slate date lookup failed: ", conditionMessage(e))
+        as.Date(NA)
+      })
+    }
+
+    ## Fallback to cutoff-hour logic if get_active_slate_date_et() not available or failed
+    if (is.na(run_date)) {
+      local_tz <- if (exists("TIMEZONE", inherits = TRUE) && nzchar(TIMEZONE %||% "")) TIMEZONE else Sys.timezone()
+      cutoff_hour <- if (exists("DEFAULT_RUN_DATE_CUTOFF_HOUR", inherits = TRUE)) {
+        suppressWarnings(as.integer(DEFAULT_RUN_DATE_CUTOFF_HOUR))
+      } else {
+        6L
+      }
+      if (is.na(cutoff_hour) || cutoff_hour < 0L || cutoff_hour > 23L) cutoff_hour <- 6L
+
+      now_local <- as.POSIXlt(Sys.time(), tz = local_tz)
+      run_date <- as.Date(now_local)
+      if (!is.na(now_local$hour) && now_local$hour < cutoff_hour) {
+        run_date <- run_date - 1
+      }
+      default_date_note <- sprintf(
+        "Auto-selected %s via cutoff-hour fallback (%s %02d:00).",
+        run_date, local_tz, cutoff_hour
+      )
+    } else {
+      default_date_note <- sprintf(
+        "Auto-selected %s via ESPN game-completion check.",
+        run_date
+      )
+    }
   }
 }
 
@@ -146,42 +156,44 @@ if (exists(".validate_config", mode = "function")) {
   .validate_config()
 }
 
-cat("\n")
-cat("=================================================================\n")
-cat("  NBA PLAYER PROP ANALYSIS\n")
-cat("=================================================================\n")
-cat(sprintf("  Date:        %s\n", run_date))
-cat(sprintf("  Simulations: %s\n", format(SIMULATION_COUNT, big.mark = ",")))
-cat(sprintf("  Seed:        %d\n", SEED))
-cat(sprintf("  Calibration: %s\n", CALIBRATION_METHOD))
-cat(sprintf("  Shrinkage:   %.0f%% market weight\n", SHRINKAGE * 100))
-cat(sprintf("  Bankroll:    %.0f units\n", BANKROLL_UNITS))
-cat(sprintf("  Unit size:   %.3f%% bankroll\n", UNIT_SIZE))
-cat(sprintf("  Unit value:  $%.2f\n", UNIT_VALUE_USD))
-cat(sprintf("  Odds API:    %s\n", if (nzchar(ODDS_API_KEY)) "configured" else "NOT SET"))
-cat(sprintf("  hoopR:       %s\n", if (requireNamespace("hoopR", quietly = TRUE)) "installed" else "not installed (market-anchored mode)"))
-cat(sprintf("  Watch mode:  %s\n", if (watch_mode) "ON" else "OFF"))
-if (watch_mode) {
-  cat(sprintf("  Poll sec:    %d\n", as.integer(poll_seconds)))
-  cat(sprintf("  Max cycles:  %d (0 = until no active games)\n", as.integer(max_cycles)))
-}
-if (!isTRUE(user_supplied_date) && !is.null(default_date_note)) {
-  cat(sprintf("  Date rule:   %s\n", default_date_note))
-}
-cat("=================================================================\n\n")
+if (!isTRUE(run_day_source_only)) {
+  cat("\n")
+  cat("=================================================================\n")
+  cat("  NBA PLAYER PROP ANALYSIS\n")
+  cat("=================================================================\n")
+  cat(sprintf("  Date:        %s\n", run_date))
+  cat(sprintf("  Simulations: %s\n", format(SIMULATION_COUNT, big.mark = ",")))
+  cat(sprintf("  Seed:        %d\n", SEED))
+  cat(sprintf("  Calibration: %s\n", CALIBRATION_METHOD))
+  cat(sprintf("  Shrinkage:   %.0f%% market weight\n", SHRINKAGE * 100))
+  cat(sprintf("  Bankroll:    %.0f units\n", BANKROLL_UNITS))
+  cat(sprintf("  Unit size:   %.3f%% bankroll\n", UNIT_SIZE))
+  cat(sprintf("  Unit value:  $%.2f\n", UNIT_VALUE_USD))
+  cat(sprintf("  Odds API:    %s\n", if (nzchar(ODDS_API_KEY)) "configured" else "NOT SET"))
+  cat(sprintf("  hoopR:       %s\n", if (requireNamespace("hoopR", quietly = TRUE)) "installed" else "not installed (market-anchored mode)"))
+  cat(sprintf("  Watch mode:  %s\n", if (watch_mode) "ON" else "OFF"))
+  if (watch_mode) {
+    cat(sprintf("  Poll sec:    %d\n", as.integer(poll_seconds)))
+    cat(sprintf("  Max cycles:  %d (0 = until no active games)\n", as.integer(max_cycles)))
+  }
+  if (!isTRUE(user_supplied_date) && !is.null(default_date_note)) {
+    cat(sprintf("  Date rule:   %s\n", default_date_note))
+  }
+  cat("=================================================================\n\n")
 
-required_pkgs <- c("dplyr", "tidyr", "purrr", "tibble", "lubridate", "MASS", "mvtnorm", "gt")
-missing_pkgs <- required_pkgs[!sapply(required_pkgs, requireNamespace, quietly = TRUE)]
-if (length(missing_pkgs) > 0) {
-  cat("Installing missing packages:", paste(missing_pkgs, collapse = ", "), "\n")
-  install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
+  required_pkgs <- c("dplyr", "tidyr", "purrr", "tibble", "lubridate", "MASS", "mvtnorm", "gt")
+  missing_pkgs <- required_pkgs[!sapply(required_pkgs, requireNamespace, quietly = TRUE)]
+  if (length(missing_pkgs) > 0) {
+    cat("Installing missing packages:", paste(missing_pkgs, collapse = ", "), "\n")
+    install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
+  }
+
+  message("Sourcing simulation engine...")
+  source("NBAsimulation.R")
+
+  message("Sourcing market module...")
+  source("NBAmarket.R")
 }
-
-message("Sourcing simulation engine...")
-source("NBAsimulation.R")
-
-message("Sourcing market module...")
-source("NBAmarket.R")
 
 run_start <- proc.time()
 
@@ -1224,7 +1236,6 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   )
 }
 
-run_day_source_only <- tolower(Sys.getenv("RUN_DAY_SOURCE_ONLY", "false")) %in% c("1", "true", "yes")
 if (!isTRUE(run_day_source_only)) tryCatch({
   cat("\n")
   cat("=================================================================\n")

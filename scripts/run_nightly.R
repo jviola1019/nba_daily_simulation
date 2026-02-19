@@ -14,11 +14,13 @@
 ##
 ## Usage:
 ##   Rscript scripts/run_nightly.R                          # Today, full run
-##   Rscript scripts/run_nightly.R --date=2026-02-11        # Specific date
+##   Rscript scripts/run_nightly.R --date=<YYYY-MM-DD>      # Specific date
 ##   Rscript scripts/run_nightly.R --stage=ingest           # Data ingest only
 ##   Rscript scripts/run_nightly.R --stage=validate         # Check data freshness
 ##   Rscript scripts/run_nightly.R --force-refresh          # Force cache bypass
 ##   Rscript scripts/run_nightly.R --quiet                  # Suppress console
+## Env:
+##   NIGHTLY_KEEP_HISTORY=TRUE to keep date-stamped nightly output folders
 ##
 ## For interactive analysis, use: Rscript run_day.R [date]
 ## =============================================================================
@@ -34,6 +36,7 @@ run_date      <- as.Date(parse_arg("date", format(Sys.Date(), "%Y-%m-%d")))
 stage         <- parse_arg("stage", "all")
 verbose       <- !("--quiet" %in% args)
 force_refresh <- ("--force-refresh" %in% args) || (stage == "ingest")
+keep_history  <- tolower(Sys.getenv("NIGHTLY_KEEP_HISTORY", unset = "false")) %in% c("1", "true", "yes")
 
 ## Set working directory to project root
 if (file.exists("config.R")) {
@@ -48,7 +51,11 @@ source("NBAsimulation.R")
 source("NBAmarket.R")
 
 ## Set up file-based logging (always write to log file in nightly mode)
-run_output_dir <- file.path(OUTPUT_DIR, format(run_date, "%Y-%m-%d"))
+run_output_dir <- if (isTRUE(keep_history)) {
+  file.path(OUTPUT_DIR, format(run_date, "%Y-%m-%d"))
+} else {
+  file.path(OUTPUT_DIR, "nightly_latest")
+}
 dir.create(run_output_dir, showWarnings = FALSE, recursive = TRUE)
 if (exists("set_log_file", mode = "function")) {
   set_log_file(file.path(run_output_dir, "nightly_run.log"))

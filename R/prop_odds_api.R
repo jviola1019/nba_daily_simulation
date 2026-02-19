@@ -1988,13 +1988,21 @@ scrape_prop_lines_dk <- function(date = Sys.Date()) {
 
 load_prop_odds_from_csv <- function(date = Sys.Date(), path = NULL) {
   date <- as.Date(date)
+  explicit_path <- !is.null(path)
+  allow_undated_generic <- if (exists("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", inherits = TRUE)) {
+    isTRUE(get("CSV_FALLBACK_ALLOW_UNDATED_GENERIC", inherits = TRUE))
+  } else {
+    FALSE
+  }
 
   if (is.null(path)) {
     candidates <- c(
       file.path("data", "props", sprintf("prop_lines_%s.csv", format(date, "%Y-%m-%d"))),
-      file.path("data", "props", "prop_lines.csv"),
       file.path("data", sprintf("prop_lines_%s.csv", format(date, "%Y-%m-%d")))
     )
+    if (isTRUE(allow_undated_generic)) {
+      candidates <- c(candidates, file.path("data", "props", "prop_lines.csv"))
+    }
     for (p in candidates) {
       if (file.exists(p)) { path <- p; break }
     }
@@ -2002,6 +2010,13 @@ load_prop_odds_from_csv <- function(date = Sys.Date(), path = NULL) {
 
   if (is.null(path) || !file.exists(path)) {
     log_debug("No prop lines CSV found")
+    return(NULL)
+  }
+
+  ## Guard against stale implicit fallback from undated generic files.
+  ## Explicit path loads are allowed for manual/offline workflows.
+  if (!isTRUE(explicit_path) && identical(basename(path), "prop_lines.csv") && !isTRUE(allow_undated_generic)) {
+    log_warn("Skipping undated generic CSV fallback (%s); provide dated CSV or set CSV_FALLBACK_ALLOW_UNDATED_GENERIC=TRUE.", path)
     return(NULL)
   }
 
@@ -2029,6 +2044,27 @@ load_prop_odds_from_csv <- function(date = Sys.Date(), path = NULL) {
   missing <- setdiff(required, names(raw))
   if (length(missing) > 0) {
     log_warn("Prop CSV missing columns: %s", paste(missing, collapse = ", "))
+    return(NULL)
+  }
+
+  row_date <- NULL
+  if ("date" %in% names(raw)) {
+    row_date <- suppressWarnings(as.Date(raw$date))
+  } else if ("game_date" %in% names(raw)) {
+    row_date <- suppressWarnings(as.Date(raw$game_date))
+  } else if ("commence_time_utc" %in% names(raw)) {
+    ts <- suppressWarnings(as.POSIXct(raw$commence_time_utc, tz = "UTC"))
+    row_date <- suppressWarnings(as.Date(format(ts, tz = "America/New_York", format = "%Y-%m-%d")))
+  }
+  if (!is.null(row_date)) {
+    keep <- !is.na(row_date) & row_date == as.Date(date)
+    raw <- raw[keep, , drop = FALSE]
+    if (nrow(raw) == 0) {
+      log_warn("Prop CSV rows did not match requested date %s; ignoring fallback file.", as.character(date))
+      return(NULL)
+    }
+  } else if (!isTRUE(explicit_path)) {
+    log_warn("Implicit prop CSV fallback has no date metadata; ignoring to avoid stale lines.")
     return(NULL)
   }
 

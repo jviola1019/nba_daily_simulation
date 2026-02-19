@@ -87,6 +87,84 @@ nba_safe_load_latest_results <- function(results_rds_path = file.path("output", 
   list(ok = TRUE, message = "ok", data = data)
 }
 
+nba_site_cache_dir <- function() {
+  if (exists("nba_cache_dir", mode = "function")) {
+    root <- tryCatch(nba_cache_dir(), error = function(e) NULL)
+    if (is.character(root) && length(root) == 1L && nzchar(root)) return(root)
+  }
+  if (exists(".nba_cache_root", mode = "function")) {
+    root <- tryCatch(.nba_cache_root(), error = function(e) NULL)
+    if (is.character(root) && length(root) == 1L && nzchar(root)) return(root)
+  }
+  root <- get0("NBA_CACHE_DIR", envir = .GlobalEnv, inherits = TRUE, ifnotfound = NULL)
+  if (is.character(root) && length(root) == 1L && nzchar(root)) return(root)
+  env_root <- Sys.getenv("NBA_CACHE_DIR", unset = "")
+  if (nzchar(env_root)) return(env_root)
+  file.path("data", "cache")
+}
+
+nba_maybe_force_injury_refresh <- function(run_date,
+                                           output_dir = "output",
+                                           interval_minutes = NULL) {
+  d <- as.Date(run_date)
+  if (is.na(d)) {
+    return(list(due = FALSE, forced = FALSE, reason = "invalid_run_date"))
+  }
+  interval <- suppressWarnings(as.integer(
+    interval_minutes %||%
+      get0("ALWAYS_ON_INJURY_REFRESH_MINUTES", envir = .GlobalEnv, inherits = TRUE, ifnotfound = 30L)
+  ))
+  if (is.na(interval) || interval < 1L) interval <- 30L
+
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  state_file <- file.path(output_dir, "injury_refresh_latest.rds")
+  now_utc <- as.POSIXct(Sys.time(), tz = "UTC")
+
+  st <- if (file.exists(state_file)) tryCatch(readRDS(state_file), error = function(e) list()) else list()
+  last_refresh <- tryCatch(
+    {
+      parsed <- nba_parse_utc(st$last_refresh_utc %||% NA_character_)
+      if (length(parsed) == 0) as.POSIXct(NA_real_, origin = "1970-01-01", tz = "UTC") else parsed[[1]]
+    },
+    error = function(e) as.POSIXct(NA_real_, origin = "1970-01-01", tz = "UTC")
+  )
+  last_date <- suppressWarnings(as.Date(st$run_date %||% NA_character_))
+
+  due_by_time <- is.na(last_refresh) || as.numeric(difftime(now_utc, last_refresh, units = "mins")) >= interval
+  due_by_date <- is.na(last_date) || last_date != d
+  due <- isTRUE(due_by_time) || isTRUE(due_by_date)
+
+  cache_file <- file.path(nba_site_cache_dir(), sprintf("injuries_%s.rds", format(d, "%Y-%m-%d")))
+  forced <- FALSE
+  if (isTRUE(due) && file.exists(cache_file)) {
+    forced <- isTRUE(tryCatch(unlink(cache_file, force = TRUE) == 0L, error = function(e) FALSE))
+  }
+  if (isTRUE(due)) {
+    tryCatch(
+      saveRDS(
+        list(
+          run_date = as.character(d),
+          last_refresh_utc = format(now_utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+          forced = isTRUE(forced),
+          cache_file = cache_file,
+          interval_minutes = as.integer(interval)
+        ),
+        state_file
+      ),
+      error = function(e) NULL
+    )
+  }
+
+  list(
+    due = isTRUE(due),
+    forced = isTRUE(forced),
+    run_date = as.character(d),
+    cache_file = cache_file,
+    state_file = state_file,
+    interval_minutes = as.integer(interval)
+  )
+}
+
 nba_american_to_decimal_safe <- function(odds) {
   v <- suppressWarnings(as.numeric(odds))
   if (exists("american_to_decimal", mode = "function")) {
@@ -769,7 +847,7 @@ nba_load_snapshot_bundle <- function(output_dir = "output") {
   list(snapshot = snap, source = source)
 }
 
-nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "America/New_York") {
+nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "America/Chicago") {
   rscript_bin <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
   if (!file.exists(rscript_bin)) rscript_bin <- "Rscript"
   args <- c(run_day_script, as.character(as.Date(run_date)))
@@ -796,7 +874,7 @@ nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "Ameri
 nba_update_once <- function(output_dir = "output",
                             run_day_script = "run_day.R",
                             run_date = NULL,
-                            tz = Sys.getenv("TZ", unset = "America/New_York"),
+                            tz = Sys.getenv("TZ", unset = "America/Chicago"),
                             keep_history = NULL,
                             history_retention = NULL) {
   target_date <- as.Date(run_date)
@@ -808,6 +886,11 @@ nba_update_once <- function(output_dir = "output",
     }
   }
 
+  injury_refresh <- nba_maybe_force_injury_refresh(
+    run_date = target_date,
+    output_dir = output_dir
+  )
+
   run <- nba_run_day_once(target_date, run_day_script = run_day_script, tz = tz)
   if (!isTRUE(run$ok)) {
     return(list(
@@ -816,7 +899,11 @@ nba_update_once <- function(output_dir = "output",
       published = FALSE,
       run_date = as.character(target_date),
       message = sprintf("run_day failed (status=%s)", run$status),
-      detail = run$log_tail,
+      detail = paste(c(
+        sprintf("injury_refresh_due=%s", as.character(isTRUE(injury_refresh$due))),
+        sprintf("injury_refresh_forced=%s", as.character(isTRUE(injury_refresh$forced))),
+        run$log_tail
+      ), collapse = "\n"),
       next_interval_sec = nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L)
     ))
   }
@@ -849,7 +936,12 @@ nba_update_once <- function(output_dir = "output",
     qa_ok = isTRUE(snapshot$qa$ok %||% FALSE),
     published = isTRUE(snapshot$meta$snapshot_written %||% FALSE),
     run_date = as.character(target_date),
-    message = as.character(snapshot$meta$snapshot_publish_status %||% "published"),
+    message = sprintf(
+      "%s; injury_refresh_due=%s; injury_refresh_forced=%s",
+      as.character(snapshot$meta$snapshot_publish_status %||% "published"),
+      as.character(isTRUE(injury_refresh$due)),
+      as.character(isTRUE(injury_refresh$forced))
+    ),
     detail = "",
     next_interval_sec = as.integer(interval),
     snapshot = snapshot
@@ -872,7 +964,7 @@ nba_compute_delay_sec <- function(base_interval,
 
 nba_schedule_updates <- function(output_dir = "output",
                                  run_day_script = "run_day.R",
-                                 tz = Sys.getenv("TZ", unset = "America/New_York"),
+                                 tz = Sys.getenv("TZ", unset = "America/Chicago"),
                                  keep_history = NULL,
                                  history_retention = NULL) {
   if (!requireNamespace("later", quietly = TRUE)) stop("Package 'later' is required for scheduling.")

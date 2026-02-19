@@ -1,212 +1,134 @@
-# Always-On Site Runbook
+# Runbook: Simulation + Always-On Website (24/7)
 
-**Date**: 2026-02-16
+Date: 2026-02-18
 
----
+## 1) Prerequisites
 
-## Prerequisites
+### Required
+- R 4.x
+- Packages: `testthat`, `dplyr`, `tibble`, `jsonlite`, `lubridate`, `httpuv`, `later`, `mvtnorm`, `MASS`
+- `ODDS_API_KEY` set in environment or `.env`
 
-### R Packages (required)
+### Timezone Rule
+- Default timezone is `America/Chicago`.
+- Active slate does not roll until prior-day games are Final (status-first rule).
 
-```r
-install.packages(c("tibble", "dplyr", "jsonlite", "httr", "lubridate",
-                    "MASS", "mvtnorm", "Hmisc", "httpuv", "later"))
-```
-
-### R Packages (optional)
-
-```r
-install.packages(c("hoopR", "gt"))
-```
-
-### API Keys
-
-Set in `.env` file (gitignored) or environment:
-
-```
-ODDS_API_KEY=your_key_here
-```
-
----
-
-## Quick Start
-
-### Run Once (generate HTML report)
+## 2) Full Test Run
 
 ```bash
-Rscript run_day.R
+Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"
 ```
 
-Output: `output/nba_latest.html`
+Optional exact historical reference date for test reproducibility:
 
-### Run Once for Specific Date
+```powershell
+$env:NBA_TEST_REF_DATE = "2026-02-17"   # must be < system date
+Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"
+Remove-Item Env:NBA_TEST_REF_DATE
+```
+
+## 3) One-Off Simulation Run
+
+Use an explicit historical date for deterministic backtest context:
 
 ```bash
-Rscript run_day.R 2026-02-16
+Rscript run_day.R <YYYY-MM-DD>
 ```
 
-### Watch Mode (auto-refresh)
+Expected key outputs:
+- `output/nba_latest.html`
+- `output/full_results_latest.rds`
+- `output/latest_snapshot.json`
+- `output/latest_qa.json`
+- `run_logs/audit_context_latest.txt`
+
+## 4) Start the Always-On Site
+
+Standard:
 
 ```bash
-Rscript run_day.R --watch
+Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080
 ```
 
-Polls every 120 seconds. Exits when all games are Final.
-
-### Start Always-On HTTP Server
+Serve existing snapshot without priming:
 
 ```bash
-Rscript scripts/run_always_on_site.R
+Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080 --skip-prime
 ```
 
-Visit: `http://127.0.0.1:8080`
-
-### Start with Custom Host/Port
+No scheduler (single refresh + serve):
 
 ```bash
-Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=9090
+Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080 --no-scheduler
 ```
 
-### Start Without Initial Prime
+## 5) Website + Endpoint Checks
 
-```bash
-Rscript scripts/run_always_on_site.R --skip-prime
+- Site shell: `http://127.0.0.1:8080/`
+- Meta: `http://127.0.0.1:8080/meta`
+- Props: `http://127.0.0.1:8080/props`
+- Teams: `http://127.0.0.1:8080/teams`
+- Live: `http://127.0.0.1:8080/live`
+- QA: `http://127.0.0.1:8080/qa`
+- Health: `http://127.0.0.1:8080/health`
+
+## 6) 24/7 Operations Configuration
+
+Recommended environment:
+
+```powershell
+$env:TZ = "America/Chicago"
+$env:UPDATE_INTERVAL_PREGAME = "300"
+$env:UPDATE_INTERVAL_LIVE = "20"
+$env:UPDATE_JITTER_PCT = "0.10"
+$env:UPDATE_BACKOFF_MAX = "900"
+$env:ALWAYS_ON_INJURY_REFRESH_MINUTES = "30"
+$env:KEEP_HISTORY = "FALSE"
+$env:HISTORY_RETENTION = "200"
+Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080
 ```
 
-Serves existing `output/latest_snapshot.json` immediately without running a fresh simulation.
+## 7) Publish + QA Governance Behavior
 
-### Start Without Scheduler
+### QA pass
+- `latest_snapshot.*` overwritten
+- `latest_snapshot_lkg.*` updated to same snapshot
+- recommendations visible only if execution-enabled
 
-```bash
-Rscript scripts/run_always_on_site.R --no_scheduler
-```
+### QA fail
+- `latest_snapshot.*` not advanced
+- last-known-good snapshot stays served
+- recommendations blocked
+- failures visible via `/qa` and site QA banner
 
-Primes once and serves static data. No automatic updates.
+## 8) File Growth Policy
 
----
+Default (`KEEP_HISTORY=FALSE`):
+- only latest snapshot/qa files are maintained (overwrite mode)
 
-## Configuration
+History mode (`KEEP_HISTORY=TRUE`):
+- files written under `output/snapshot_history/`
+- capped by `HISTORY_RETENTION`
 
-### Key Config Knobs (config.R)
+## 9) Windows 24/7 Deployment Pattern
 
-| Parameter | Default | Purpose |
-|-----------|---------|---------|
-| `SIMULATION_COUNT` | 10000 | Monte Carlo draws per player |
-| `SHRINKAGE` | 0.60 | Model-market blend weight |
-| `TIMEZONE` | `"America/New_York"` | Date rollover timezone |
-| `DEFAULT_RUN_DATE_CUTOFF_HOUR` | 6 | Hour before which prior day is used |
-| `INJURY_MODE` | `"sleeper"` | Injury data source |
-| `PROP_LINE_SOURCES` | rotowire, dk, odds_api, csv, snapshot, synthetic | Prop source priority |
-| `KELLY_FRACTION` | 0.125 | Fraction of Kelly criterion |
-| `MAX_EDGE` | 0.10 | Maximum believable edge |
-| `WATCH_POLL_SECONDS_DEFAULT` | 120 | Watch mode poll interval |
+1. Register service in Task Scheduler (start at boot).
+2. Command:
+   `Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080`
+3. Enable automatic restart on failure.
+4. Monitor:
+   - `/health` liveness
+   - `/qa` integrity
+   - `run_logs/feed_health_log.csv` for provider degradation.
 
-### Environment Variables
+## 10) Common Failure Cases
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `ODDS_API_KEY` | (none) | Odds API authentication |
-| `TZ` | `America/New_York` | Timezone override |
-| `ALWAYS_ON_HOST` | `127.0.0.1` | Server bind address |
-| `ALWAYS_ON_PORT` | `8080` | Server port |
-| `KEEP_HISTORY` | `FALSE` | Enable snapshot history |
-| `HISTORY_RETENTION` | `200` | Max history files |
+1. `ODDS_API_KEY` missing:
+- Props/team feeds degrade; check `/qa` and provider health details in `/meta`.
 
----
+2. Team market `401`:
+- Team domain should degrade only; props publish path should remain isolated if healthy.
 
-## HTTP Endpoints
-
-| Path | Method | Response |
-|------|--------|----------|
-| `/` | GET | HTML shell (always_on_site.html) |
-| `/meta` | GET | Snapshot metadata (publish state, counts, providers) |
-| `/recs` | GET | Best recommendations |
-| `/props` | GET | Player props table |
-| `/teams` | GET | Team markets table |
-| `/live` | GET | Live in-game table |
-| `/qa` | GET | QA check results |
-| `/health` | GET | Server health (ok, snapshot source, timestamp) |
-| `/refresh` | GET | Trigger manual refresh |
-
-All JSON endpoints return `application/json; charset=utf-8`.
-
----
-
-## Monitoring
-
-### Server Console Output
-
-On startup:
-```
-=================================================================
-  NBA ALWAYS-ON WEBSITE
-=================================================================
-  Host:                 127.0.0.1
-  Port:                 8080
-  Output dir:           output
-  Timezone:             America/New_York
-  run_day script:       run_day.R
-  KEEP_HISTORY:         FALSE
-  HISTORY_RETENTION:    200
-  Scheduler:            ON
-  Skip prime:           NO
-=================================================================
-```
-
-### Health Check
-
-```bash
-curl http://127.0.0.1:8080/health
-```
-
-Expected: `{"ok": true, "snapshot_source": "latest", "generated_utc": "2026-02-16T..."}`
-
-### QA Check
-
-```bash
-curl http://127.0.0.1:8080/qa
-```
-
-Expected: `{"ok": true, "checks": [...], "failures": []}`
-
----
-
-## Troubleshooting
-
-### Server won't start
-
-1. Check httpuv installed: `Rscript -e "library(httpuv)"`
-2. Check port not in use: `netstat -ano | findstr :8080`
-3. Check config.R loads without errors: `Rscript -e "source('config.R')"`
-
-### QA failing
-
-1. Check `/qa` endpoint for which checks fail
-2. Common: stale prop lines (no fresh data for >2 hours)
-3. Common: missing odds display sign (upstream rendering issue)
-4. LKG data served automatically — no manual intervention required
-
-### No games showing
-
-1. Check active slate date: `curl http://127.0.0.1:8080/meta | jq .active_slate_date`
-2. Verify ESPN API accessible
-3. Check TIMEZONE setting matches your intent
-4. Off-season: no games expected
-
-### Stale data after hours
-
-1. Check scheduler is running (no `--no_scheduler` flag)
-2. Check `/meta` for `update_loop.failure_count`
-3. If high failure count: backoff delays increasing. Trigger manual refresh via `/refresh`
-4. Check run_day.R can execute standalone: `Rscript run_day.R`
-
----
-
-## Production Considerations
-
-1. **Bind to 0.0.0.0** for network access: `--host=0.0.0.0`
-2. **Reverse proxy** (nginx/caddy) recommended for TLS and rate limiting
-3. **Process manager** (systemd/pm2) for auto-restart on crash
-4. **Log rotation**: `run_logs/` files grow unbounded; add external rotation
-5. **Odds API quota**: Free tier = 500 req/month. Monitor usage via Odds API dashboard
-6. **Memory**: R process grows with cached data. Restart periodically if needed
+3. No games found:
+- Verify active slate date and rollover status in `/meta`.
+- League calendar may legitimately have no playable slate.

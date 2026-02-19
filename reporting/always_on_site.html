@@ -265,6 +265,7 @@
       <button class="tab" data-panel="pTeams">Team Markets</button>
       <button class="tab" data-panel="pLive">Live In-Game</button>
       <button class="tab" data-panel="pQa">Data Quality</button>
+      <button class="tab" data-panel="pMethod">Methodology</button>
     </nav>
 
     <section id="pRecs" class="panel active">
@@ -321,6 +322,18 @@
       <div id="qaSummary"></div>
       <div id="tblQa"></div>
       <div class="foot">Snapshot updates are blocked if QA hard-fails. The site serves last-known-good data until checks pass.</div>
+    </section>
+
+    <section id="pMethod" class="panel">
+      <div class="row">
+        <div class="title">Methodology</div>
+      </div>
+      <div class="empty">
+        <strong>Model pipeline:</strong> market ingestion -> devigging -> Monte Carlo simulation -> calibration -> governed publish.<br>
+        <strong>QA hard-fails:</strong> probability bounds, odds sign integrity, EV recomputation tolerance, freshness coherence, and domain isolation checks.<br>
+        <strong>Rollover:</strong> default timezone is America/Chicago; active slate does not roll until prior-day games are final (status-first, cutoff fallback only on uncertainty).<br>
+        <strong>Execution gating:</strong> recommendations appear only when publish policy allows execution and QA passes.
+      </div>
     </section>
   </div>
 

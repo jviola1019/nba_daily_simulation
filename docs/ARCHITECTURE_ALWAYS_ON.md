@@ -80,7 +80,7 @@ Publish policy:
 - Publish state and retraining span pending status are surfaced in `/meta`.
 
 ## Rollover / Timezone
-- `TZ` defaults to `America/New_York` (config + env aware).
+- `TZ` defaults to `America/Chicago` (config + env aware).
 - Active slate resolution uses completion-aware logic:
   - avoid day rollover until prior slate is complete.
 
@@ -88,7 +88,7 @@ Publish policy:
 - `ALWAYS_ON_HOST` (default `127.0.0.1`)
 - `ALWAYS_ON_PORT` (default `8080`)
 - `RUN_DAY_SCRIPT` (default `run_day.R`)
-- `TZ` (default `America/New_York`)
+- `TZ` (default `America/Chicago`)
 - `KEEP_HISTORY` (default `FALSE`)
 - `HISTORY_RETENTION` (default `200`)
 
