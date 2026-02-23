@@ -317,9 +317,17 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     if (!"actual_over" %in% names(df)) df$actual_over <- NA_real_
     if (!"market_prob_over" %in% names(df)) {
       if ("over_odds" %in% names(df) && "under_odds" %in% names(df) &&
-          exists("american_to_probability", mode = "function")) {
-        over_imp <- american_to_probability(suppressWarnings(as.numeric(df$over_odds)))
-        under_imp <- american_to_probability(suppressWarnings(as.numeric(df$under_odds)))
+          (exists("odds_to_implied_probability", mode = "function") || exists("american_to_probability", mode = "function"))) {
+        over_imp <- if (exists("odds_to_implied_probability", mode = "function")) {
+          odds_to_implied_probability(suppressWarnings(as.numeric(df$over_odds)))
+        } else {
+          american_to_probability(suppressWarnings(as.numeric(df$over_odds)))
+        }
+        under_imp <- if (exists("odds_to_implied_probability", mode = "function")) {
+          odds_to_implied_probability(suppressWarnings(as.numeric(df$under_odds)))
+        } else {
+          american_to_probability(suppressWarnings(as.numeric(df$under_odds)))
+        }
         denom <- over_imp + under_imp
         df$market_prob_over <- ifelse(denom > 0, over_imp / denom, NA_real_)
       } else {
@@ -338,6 +346,25 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
       stat = tolower(as.character(stat %||% NA_character_))
     ) %>%
     filter(!is.na(game_date))
+
+  ## Exclude synthetic/low-fidelity sources from governance metrics.
+  ## Synthetic lines produce biased model probabilities that poison
+
+  ## calibration slope/intercept measurement.  Real-data-only metrics
+  ## give an accurate picture of production model quality.
+  excluded_sources <- if (exists("GATING_CALIBRATION_EXCLUDE_SOURCES")) {
+    tolower(trimws(as.character(GATING_CALIBRATION_EXCLUDE_SOURCES)))
+  } else {
+    c("synthetic_historical", "synthetic")
+  }
+  excluded_sources <- excluded_sources[nzchar(excluded_sources)]
+  if ("source" %in% names(out) && length(excluded_sources) > 0) {
+    src_vec <- tolower(trimws(as.character(out$source)))
+    is_synth <- !is.na(src_vec) & nzchar(src_vec) & src_vec %in% excluded_sources
+    if (any(is_synth)) {
+      out <- out[!is_synth, , drop = FALSE]
+    }
+  }
 
   if (nrow(out) > 0 && (exists("apply_gating_calibration_vector", mode = "function") || exists("apply_calibration_vector", mode = "function"))) {
     stat_col <- if ("stat" %in% names(out)) "stat" else if ("stat_type" %in% names(out)) "stat_type" else NA_character_
@@ -428,7 +455,7 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   cal_intercept <- NA_real_
   cal_slope <- NA_real_
   if (length(unique(y)) > 1 && nrow(work) >= 50) {
-    fit <- tryCatch(stats::glm(y ~ qlogis(p), family = stats::binomial()), error = function(e) NULL)
+    fit <- tryCatch(suppressWarnings(stats::glm(y ~ qlogis(p), family = stats::binomial())), error = function(e) NULL)
     if (!is.null(fit)) {
       cf <- suppressWarnings(as.numeric(stats::coef(fit)))
       if (length(cf) >= 2) {
@@ -642,6 +669,18 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   } else {
     is_skip & grepl("span", msg_vec)
   }
+  skip_reason <- if ("skip_reason" %in% names(df)) {
+    tolower(trimws(as.character(df$skip_reason %||% "")))
+  } else {
+    ifelse(
+      is_skip & grepl("span", msg_vec), "insufficient_span",
+      ifelse(
+        is_skip & grepl("resolved backtest rows", msg_vec), "insufficient_resolved_rows",
+        ifelse(is_skip, "other_skip", "")
+      )
+    )
+  }
+  backtest_file <- if ("backtest_file" %in% names(df)) as.character(df$backtest_file %||% "") else rep("", nrow(df))
   ts <- suppressWarnings(as.POSIXct(df$timestamp_utc %||% NA_character_, tz = "UTC"))
   ord <- order(ts)
   if (length(ord) == nrow(df)) {
@@ -651,6 +690,8 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     event_type <- event_type[ord]
     is_skip <- is_skip[ord]
     pending_due_span <- pending_due_span[ord]
+    skip_reason <- skip_reason[ord]
+    backtest_file <- backtest_file[ord]
     ts <- ts[ord]
   }
   out$latest_success <- if (length(success) > 0) success[[length(success)]] else NA
@@ -660,6 +701,7 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   out$pending <- !isTRUE(out$latest_success) || isTRUE(out$pending_due_span)
 
   consec <- 0L
+  seen_skip_keys <- character(0)
   if (length(success) > 0 && length(is_skip) == length(success)) {
     for (i in seq(length(success), 1L)) {
       et <- as.character(event_type[[i]] %||% "")
@@ -669,6 +711,15 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
       }
       if (isTRUE(success[[i]])) break
       if (isTRUE(is_skip[[i]])) {
+        dkey <- if (!is.na(ts[[i]])) as.character(as.Date(ts[[i]], tz = "UTC")) else sprintf("idx_%d", as.integer(i))
+        skey <- paste(
+          dkey,
+          as.character(backtest_file[[i]] %||% ""),
+          as.character(skip_reason[[i]] %||% ""),
+          sep = "|"
+        )
+        if (skey %in% seen_skip_keys) next
+        seen_skip_keys <- c(seen_skip_keys, skey)
         consec <- consec + 1L
       } else {
         break

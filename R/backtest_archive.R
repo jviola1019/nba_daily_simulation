@@ -10,6 +10,12 @@ suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
+.bt_clamp <- function(x, lo = 0, hi = 1) {
+  x <- suppressWarnings(as.numeric(x))
+  x[is.na(x)] <- NA_real_
+  pmin(pmax(x, lo), hi)
+}
+
 .bt_try_source_integrity <- function() {
   if (exists("resolve_prop_outcome", mode = "function")) return(invisible(TRUE))
   root <- if (exists("project_root", inherits = TRUE)) {
@@ -271,6 +277,200 @@ suppressPackageStartupMessages({
     filter(!is.na(line), !is.na(over_odds), !is.na(under_odds), !is.na(stat), nzchar(stat), !is.na(player_name), nzchar(player_name)) %>%
     distinct(market_key, .keep_all = TRUE) %>%
     .bt_select_benchmark_rows()
+}
+
+.bt_build_team_context <- function(logs,
+                                   blowout_margin = if (exists("BACKTEST_BLOWOUT_MARGIN_POINTS")) BACKTEST_BLOWOUT_MARGIN_POINTS else 20L) {
+  if (is.null(logs) || !is.data.frame(logs) || nrow(logs) == 0) return(tibble())
+  blowout_margin <- suppressWarnings(as.numeric(blowout_margin))
+  if (is.na(blowout_margin) || blowout_margin <= 0) blowout_margin <- 20
+
+  base <- as_tibble(logs) %>%
+    mutate(
+      game_id = as.character(game_id),
+      game_date = as.Date(game_date),
+      team = .bt_team_norm(team),
+      opponent = .bt_team_norm(opponent),
+      points = suppressWarnings(as.numeric(points))
+    ) %>%
+    filter(!is.na(game_id), nzchar(game_id), !is.na(game_date), !is.na(team), nzchar(team))
+
+  if (nrow(base) == 0) return(tibble())
+
+  team_points <- base %>%
+    group_by(game_id, game_date, team) %>%
+    summarise(team_points = sum(points, na.rm = TRUE), .groups = "drop")
+
+  matchup <- base %>%
+    filter(!is.na(opponent), nzchar(opponent)) %>%
+    group_by(game_id, game_date, team) %>%
+    summarise(opponent = first(opponent), .groups = "drop")
+
+  out <- matchup %>%
+    left_join(team_points, by = c("game_id", "game_date", "team")) %>%
+    left_join(
+      team_points %>% rename(opponent = team, opp_points = team_points),
+      by = c("game_id", "game_date", "opponent")
+    ) %>%
+    mutate(
+      context_point_diff = suppressWarnings(as.numeric(team_points - opp_points)),
+      context_total_points = suppressWarnings(as.numeric(team_points + opp_points)),
+      context_blowout_flag = as.integer(!is.na(context_point_diff) & abs(context_point_diff) >= blowout_margin)
+    ) %>%
+    arrange(team, game_date) %>%
+    group_by(team) %>%
+    mutate(
+      .row_id = row_number(),
+      .cum_blowout = cumsum(replace_na(context_blowout_flag, 0L)),
+      context_prior_blowout_rate = ifelse(
+        .row_id <= 1L,
+        NA_real_,
+        suppressWarnings((.cum_blowout - replace_na(context_blowout_flag, 0L)) / (.row_id - 1L))
+      ),
+      context_rest_days = as.numeric(game_date - lag(game_date)) - 1
+    ) %>%
+    ungroup() %>%
+    transmute(
+      game_id = as.character(game_id),
+      game_date = as.Date(game_date),
+      team = as.character(team),
+      opponent = as.character(opponent),
+      context_team_points = suppressWarnings(as.numeric(team_points)),
+      context_opp_points = suppressWarnings(as.numeric(opp_points)),
+      context_point_diff = suppressWarnings(as.numeric(context_point_diff)),
+      context_total_points = suppressWarnings(as.numeric(context_total_points)),
+      context_blowout_flag = suppressWarnings(as.integer(context_blowout_flag)),
+      context_prior_blowout_rate = suppressWarnings(as.numeric(context_prior_blowout_rate)),
+      context_rest_days = suppressWarnings(as.numeric(context_rest_days))
+    )
+
+  out
+}
+
+.bt_build_stats_context_rows <- function(logs,
+                                         start_date,
+                                         end_date,
+                                         window_games = if (exists("BACKTEST_STATS_ANCHOR_WINDOW_GAMES")) BACKTEST_STATS_ANCHOR_WINDOW_GAMES else 12L,
+                                         min_games = if (exists("BACKTEST_STATS_ANCHOR_MIN_GAMES")) BACKTEST_STATS_ANCHOR_MIN_GAMES else 6L,
+                                         minute_threshold = if (exists("BACKTEST_MINUTE_RESTRICTION_THRESHOLD")) BACKTEST_MINUTE_RESTRICTION_THRESHOLD else if (exists("MIN_PROJECTED_MINUTES")) MIN_PROJECTED_MINUTES else 24L) {
+  if (is.null(logs) || !is.data.frame(logs) || nrow(logs) == 0) return(tibble())
+  start_date <- as.Date(start_date)
+  end_date <- as.Date(end_date)
+  if (is.na(start_date) || is.na(end_date) || end_date < start_date) return(tibble())
+
+  window_games <- suppressWarnings(as.integer(window_games))
+  min_games <- suppressWarnings(as.integer(min_games))
+  minute_threshold <- suppressWarnings(as.numeric(minute_threshold))
+  if (is.na(window_games) || window_games < 3L) window_games <- 12L
+  if (is.na(min_games) || min_games < 2L) min_games <- 6L
+  if (is.na(minute_threshold) || minute_threshold <= 0) minute_threshold <- 24
+
+  core <- as_tibble(logs) %>%
+    mutate(
+      game_date = as.Date(game_date),
+      game_id = as.character(game_id),
+      player_id = as.character(player_id),
+      player_name = as.character(player_name),
+      team = .bt_team_norm(team),
+      opponent = .bt_team_norm(opponent),
+      minutes = suppressWarnings(as.numeric(minutes)),
+      points = suppressWarnings(as.numeric(points)),
+      rebounds = suppressWarnings(as.numeric(rebounds)),
+      assists = suppressWarnings(as.numeric(assists))
+    ) %>%
+    filter(
+      !is.na(game_date),
+      game_date >= as.Date(start_date),
+      game_date <= as.Date(end_date),
+      !is.na(game_id), nzchar(game_id),
+      !is.na(player_name), nzchar(player_name),
+      !is.na(team), nzchar(team)
+    ) %>%
+    arrange(player_name, game_date, game_id)
+
+  if (nrow(core) == 0) return(tibble())
+
+  context_tbl <- .bt_build_team_context(logs)
+  if (nrow(context_tbl) > 0) {
+    core <- core %>%
+      left_join(context_tbl, by = c("game_id", "game_date", "team", "opponent"))
+  }
+  if (!"context_team_points" %in% names(core)) core$context_team_points <- NA_real_
+  if (!"context_opp_points" %in% names(core)) core$context_opp_points <- NA_real_
+  if (!"context_point_diff" %in% names(core)) core$context_point_diff <- NA_real_
+  if (!"context_total_points" %in% names(core)) core$context_total_points <- NA_real_
+  if (!"context_blowout_flag" %in% names(core)) core$context_blowout_flag <- NA_integer_
+  if (!"context_prior_blowout_rate" %in% names(core)) core$context_prior_blowout_rate <- NA_real_
+  if (!"context_rest_days" %in% names(core)) core$context_rest_days <- NA_real_
+
+  long <- core %>%
+    dplyr::select(
+      game_date, game_id, player_id, player_name, team, opponent, minutes,
+      points, rebounds, assists,
+      context_team_points, context_opp_points, context_point_diff, context_total_points,
+      context_blowout_flag, context_prior_blowout_rate, context_rest_days
+    ) %>%
+    pivot_longer(
+      cols = c(points, rebounds, assists),
+      names_to = "stat",
+      values_to = "actual_value"
+    ) %>%
+    mutate(
+      stat = tolower(as.character(stat)),
+      .player_key = ifelse(!is.na(player_id) & nzchar(player_id), player_id, .bt_norm_name(player_name))
+    ) %>%
+    arrange(.player_key, stat, game_date, game_id)
+
+  out_rows <- list()
+  split_groups <- split(seq_len(nrow(long)), paste(long$.player_key, long$stat, sep = "|"))
+  for (idxs in split_groups) {
+    g <- long[idxs, , drop = FALSE]
+    if (nrow(g) <= min_games) next
+    vals <- suppressWarnings(as.numeric(g$actual_value))
+    mins <- suppressWarnings(as.numeric(g$minutes))
+    for (i in seq_len(nrow(g))) {
+      hist_end <- i - 1L
+      if (hist_end < 1L) next
+      hist_start <- max(1L, hist_end - window_games + 1L)
+      hidx <- hist_start:hist_end
+      hist_vals <- vals[hidx]
+      hist_vals <- hist_vals[!is.na(hist_vals)]
+      if (length(hist_vals) < min_games) next
+      hist_mins <- mins[hidx]
+      minutes_recent_mean <- if (all(is.na(hist_mins))) NA_real_ else suppressWarnings(mean(hist_mins, na.rm = TRUE))
+      minute_restriction_flag <- as.integer(!is.na(minutes_recent_mean) && minutes_recent_mean < minute_threshold)
+      expected_value <- suppressWarnings(mean(hist_vals))
+      expected_sd <- suppressWarnings(stats::sd(hist_vals))
+      if (is.na(expected_sd)) expected_sd <- NA_real_
+
+      out_rows[[length(out_rows) + 1L]] <- tibble(
+        game_date = as.Date(g$game_date[[i]]),
+        game_id = as.character(g$game_id[[i]]),
+        player_id = as.character(g$player_id[[i]] %||% NA_character_),
+        player_name = as.character(g$player_name[[i]]),
+        team = as.character(g$team[[i]]),
+        opponent = as.character(g$opponent[[i]] %||% NA_character_),
+        stat = as.character(g$stat[[i]]),
+        actual_value = suppressWarnings(as.numeric(g$actual_value[[i]])),
+        expected_value = suppressWarnings(as.numeric(expected_value)),
+        expected_sd = suppressWarnings(as.numeric(expected_sd)),
+        context_team_points = suppressWarnings(as.numeric(g$context_team_points[[i]])),
+        context_opp_points = suppressWarnings(as.numeric(g$context_opp_points[[i]])),
+        context_point_diff = suppressWarnings(as.numeric(g$context_point_diff[[i]])),
+        context_total_points = suppressWarnings(as.numeric(g$context_total_points[[i]])),
+        context_blowout_flag = suppressWarnings(as.integer(g$context_blowout_flag[[i]])),
+        context_prior_blowout_rate = suppressWarnings(as.numeric(g$context_prior_blowout_rate[[i]])),
+        context_rest_days = suppressWarnings(as.numeric(g$context_rest_days[[i]])),
+        context_minutes_recent_mean = suppressWarnings(as.numeric(minutes_recent_mean)),
+        context_minutes_restriction_flag = suppressWarnings(as.integer(minute_restriction_flag)),
+        source = "stats_context"
+      )
+    }
+  }
+
+  if (length(out_rows) == 0) return(tibble())
+  bind_rows(out_rows) %>%
+    filter(!is.na(game_date), !is.na(actual_value), !is.na(stat), nzchar(stat))
 }
 
 .bt_resolve_actuals <- function(bt_df, logs) {
@@ -578,9 +778,12 @@ suppressPackageStartupMessages({
   required_num <- c(
     "line", "over_odds", "under_odds",
     "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
-    "actual_value", "actual_over", "match_confidence"
+    "actual_value", "actual_over", "match_confidence",
+    "context_team_points", "context_opp_points", "context_point_diff",
+    "context_total_points", "context_prior_blowout_rate", "context_rest_days",
+    "context_minutes_recent_mean"
   )
-  required_int <- c("actual_push")
+  required_int <- c("actual_push", "context_blowout_flag", "context_minutes_restriction_flag")
   required_chr <- c(
     "game_id", "event_id", "home_team", "away_team",
     "player_id", "player_name", "team", "stat", "bookmaker",
@@ -598,6 +801,9 @@ suppressPackageStartupMessages({
       player_id, player_name, team, stat, line, over_odds, under_odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
       bookmaker, commence_time_utc, line_timestamp_utc, market_key, source, snapshot_file,
+      context_team_points, context_opp_points, context_point_diff, context_total_points,
+      context_blowout_flag, context_prior_blowout_rate, context_rest_days,
+      context_minutes_recent_mean, context_minutes_restriction_flag,
       actual_value, actual_push, actual_over,
       resolution_method, match_reason, match_confidence, match_mismatch_flags, resolved_game_date,
       -dplyr::any_of(c(
@@ -616,9 +822,11 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
                                               out_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
                                               start_date = NULL,
                                               end_date = Sys.Date() - 1,
-                                              min_rows = 50L) {
+                                              min_rows = 50L,
+                                              allow_stats_fallback = if (exists("BACKTEST_ALLOW_STATS_ANCHOR_FALLBACK")) isTRUE(BACKTEST_ALLOW_STATS_ANCHOR_FALLBACK) else TRUE) {
   .bt_meta <- function(file = NA_character_, rows = 0L, resolved_rows = 0L, accuracy = NA_real_,
-                       resolved_non_push = 0L, push_rows = 0L, push_rate = NA_real_, resolved_span_days = 0L) {
+                       resolved_non_push = 0L, push_rows = 0L, push_rate = NA_real_, resolved_span_days = 0L,
+                       stats_anchor_rows = 0L, stats_context_file = NA_character_) {
     list(
       file = file,
       rows = as.integer(rows),
@@ -627,45 +835,90 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
       push_rows = as.integer(push_rows),
       push_rate = suppressWarnings(as.numeric(push_rate)),
       resolved_span_days = as.integer(resolved_span_days),
-      accuracy = suppressWarnings(as.numeric(accuracy))
+      accuracy = suppressWarnings(as.numeric(accuracy)),
+      stats_anchor_rows = as.integer(stats_anchor_rows),
+      stats_context_file = as.character(stats_context_file %||% NA_character_)
     )
   }
 
-  if (!dir.exists(snapshot_dir)) {
-    return(.bt_meta())
+  min_rows <- suppressWarnings(as.integer(min_rows %||% 1L))
+  if (is.na(min_rows) || min_rows < 1L) min_rows <- 1L
+  end_date <- as.Date(end_date)
+  if (is.na(end_date)) end_date <- as.Date(Sys.Date() - 1L)
+  start_date <- if (is.null(start_date)) NA else as.Date(start_date)
+
+  bt_rows <- tibble()
+  files <- character(0)
+  if (dir.exists(snapshot_dir)) {
+    files <- list.files(snapshot_dir, pattern = "^simulation_results_\\d{4}-\\d{2}-\\d{2}\\.rds$", full.names = TRUE)
+    if (length(files) > 0) {
+      file_dates <- as.Date(sub("^simulation_results_(\\d{4}-\\d{2}-\\d{2})\\.rds$", "\\1", basename(files)))
+      keep <- !is.na(file_dates)
+      if (!is.na(start_date)) keep <- keep & (file_dates >= as.Date(start_date))
+      if (!is.na(end_date)) keep <- keep & (file_dates <= as.Date(end_date))
+      files <- files[keep]
+      if (length(files) > 0) {
+        bt_rows <- bind_rows(lapply(files, .bt_extract_snapshot_rows))
+      }
+    }
   }
 
-  files <- list.files(snapshot_dir, pattern = "^simulation_results_\\d{4}-\\d{2}-\\d{2}\\.rds$", full.names = TRUE)
-  if (length(files) == 0) {
-    return(.bt_meta())
+  range_start <- if (!is.na(start_date)) {
+    as.Date(start_date)
+  } else if (nrow(bt_rows) > 0) {
+    suppressWarnings(min(as.Date(bt_rows$game_date), na.rm = TRUE))
+  } else {
+    suppressWarnings(as.Date(end_date) - 45L)
   }
-
-  file_dates <- as.Date(sub("^simulation_results_(\\d{4}-\\d{2}-\\d{2})\\.rds$", "\\1", basename(files)))
-  keep <- !is.na(file_dates)
-  if (!is.null(start_date)) keep <- keep & (file_dates >= as.Date(start_date))
-  if (!is.null(end_date)) keep <- keep & (file_dates <= as.Date(end_date))
-  files <- files[keep]
-  if (length(files) == 0) {
-    return(.bt_meta())
+  range_end <- if (!is.na(end_date)) {
+    as.Date(end_date)
+  } else if (nrow(bt_rows) > 0) {
+    suppressWarnings(max(as.Date(bt_rows$game_date), na.rm = TRUE))
+  } else {
+    suppressWarnings(as.Date(Sys.Date() - 1L))
   }
-
-  bt_rows <- bind_rows(lapply(files, .bt_extract_snapshot_rows))
-  if (nrow(bt_rows) == 0) {
+  if (is.na(range_start) || is.na(range_end) || range_end < range_start) {
     return(.bt_meta())
-  }
-  bt_rows <- bt_rows %>% arrange(game_date, game_id, player_name, stat, line)
-
-  if (nrow(bt_rows) < suppressWarnings(as.integer(min_rows %||% 1L))) {
-    return(.bt_meta(rows = nrow(bt_rows)))
   }
 
   logs <- tibble()
   if (exists("safe_load_player_logs", mode = "function")) {
     logs <- tryCatch(
-      safe_load_player_logs(min(bt_rows$game_date, na.rm = TRUE), max(bt_rows$game_date, na.rm = TRUE), force_refresh = FALSE),
+      safe_load_player_logs(range_start, range_end, force_refresh = FALSE),
       error = function(e) tibble()
     )
   }
+
+  stats_anchor_rows <- tibble()
+  stats_context_file <- NA_character_
+  if (isTRUE(allow_stats_fallback) && exists(".bt_build_stats_context_rows", mode = "function") && nrow(logs) > 0) {
+    stats_anchor_rows <- tryCatch(
+      .bt_build_stats_context_rows(
+        logs = logs,
+        start_date = range_start,
+        end_date = range_end
+      ),
+      error = function(e) tibble()
+    )
+    if (nrow(stats_anchor_rows) > 0) {
+      dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+      stats_context_file <- file.path(
+        out_dir,
+        sprintf("context_backtest_%s_%s.csv", format(range_start, "%Y-%m-%d"), format(range_end, "%Y-%m-%d"))
+      )
+      utils::write.csv(stats_anchor_rows, stats_context_file, row.names = FALSE)
+    }
+  }
+
+  if (nrow(bt_rows) == 0) {
+    return(.bt_meta(rows = 0L, stats_anchor_rows = nrow(stats_anchor_rows), stats_context_file = stats_context_file))
+  }
+
+  bt_rows <- bt_rows %>% arrange(game_date, game_id, player_name, stat, line)
+  if (nrow(bt_rows) < min_rows) {
+    return(.bt_meta(rows = nrow(bt_rows), stats_anchor_rows = nrow(stats_anchor_rows), stats_context_file = stats_context_file))
+  }
+
   bt_resolved <- .bt_resolve_actuals(bt_rows, logs)
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -717,7 +970,9 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
     push_rows = push_rows,
     push_rate = push_rate,
     resolved_span_days = resolved_span_days,
-    accuracy = acc
+    accuracy = acc,
+    stats_anchor_rows = nrow(stats_anchor_rows),
+    stats_context_file = stats_context_file
   )
 }
 

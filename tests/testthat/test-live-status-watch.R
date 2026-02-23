@@ -35,6 +35,12 @@ test_that("attach_schedule_status prioritizes official NBA status by team key", 
   skip_if_not(exists("attach_schedule_status", mode = "function"))
   skip_if_not(exists("nba_list_scores_official", mode = "function"))
   skip_if_not(exists("theodds_list_scores", mode = "function"))
+  base_date <- as.Date(if (exists("TEST_PREV_DATE", inherits = TRUE)) {
+    get("TEST_PREV_DATE", inherits = TRUE)
+  } else {
+    Sys.Date() - 2
+  })
+  base_date_str <- format(base_date, "%Y-%m-%d")
 
   old_nba <- get("nba_list_scores_official", mode = "function")
   old_odds <- get("theodds_list_scores", mode = "function")
@@ -51,7 +57,7 @@ test_that("attach_schedule_status prioritizes official NBA status by team key", 
       is_final = TRUE,
       is_live = FALSE,
       status_source = "nba_official_scoreboard",
-      status_updated_utc = "2026-02-11T22:00:00Z"
+      status_updated_utc = sprintf("%sT22:00:00Z", base_date_str)
     )
   }, envir = .GlobalEnv)
 
@@ -67,7 +73,7 @@ test_that("attach_schedule_status prioritizes official NBA status by team key", 
       is_final = FALSE,
       is_live = TRUE,
       status_source = "odds_api_scores",
-      status_updated_utc = "2026-02-11T21:59:00Z"
+      status_updated_utc = sprintf("%sT21:59:00Z", base_date_str)
     )
   }, envir = .GlobalEnv)
 
@@ -78,13 +84,13 @@ test_that("attach_schedule_status prioritizes official NBA status by team key", 
 
   schedule <- tibble::tibble(
     game_id = "odds_event_1",
-    game_date = as.Date("2026-02-11"),
+    game_date = base_date,
     home_team = "BOS",
     away_team = "MIA",
-    commence_time_utc = "2026-02-11T00:00:00Z"
+    commence_time_utc = sprintf("%sT00:00:00Z", base_date_str)
   )
 
-  out <- attach_schedule_status(schedule, date = as.Date("2026-02-11"))
+  out <- attach_schedule_status(schedule, date = base_date)
   expect_equal(nrow(out), 1)
   expect_true(out$is_finished[[1]])
   expect_equal(out$status_source[[1]], "nba_official_scoreboard")
@@ -132,24 +138,30 @@ test_that("scrape_prop_lines skips hard-stop in live mode and allow_empty", {
 
 test_that("prior-day carryover predicate works before cutoff for requested today", {
   skip_if_not(exists(".should_use_prior_day_carryover", mode = "function"))
+  base_date <- as.Date(if (exists("TEST_PREV_DATE", inherits = TRUE)) {
+    get("TEST_PREV_DATE", inherits = TRUE)
+  } else {
+    Sys.Date() - 2
+  })
+  next_date <- as.Date(base_date + 1)
 
   expect_true(.should_use_prior_day_carryover(
-    requested_date = as.Date("2026-02-13"),
-    now_time = as.POSIXct("2026-02-13 00:15:00", tz = "America/New_York"),
+    requested_date = next_date,
+    now_time = as.POSIXct(sprintf("%s 00:15:00", format(next_date, "%Y-%m-%d")), tz = "America/New_York"),
     timezone = "America/New_York",
     cutoff_hour = 6
   ))
 
   expect_false(.should_use_prior_day_carryover(
-    requested_date = as.Date("2026-02-13"),
-    now_time = as.POSIXct("2026-02-13 07:00:00", tz = "America/New_York"),
+    requested_date = next_date,
+    now_time = as.POSIXct(sprintf("%s 07:00:00", format(next_date, "%Y-%m-%d")), tz = "America/New_York"),
     timezone = "America/New_York",
     cutoff_hour = 6
   ))
 
   expect_false(.should_use_prior_day_carryover(
-    requested_date = as.Date("2026-02-12"),
-    now_time = as.POSIXct("2026-02-13 00:15:00", tz = "America/New_York"),
+    requested_date = base_date,
+    now_time = as.POSIXct(sprintf("%s 00:15:00", format(next_date, "%Y-%m-%d")), tz = "America/New_York"),
     timezone = "America/New_York",
     cutoff_hour = 6
   ))

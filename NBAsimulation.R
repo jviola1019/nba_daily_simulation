@@ -155,6 +155,8 @@ nba_prop_csv_dir <- function() {
     sportsbook = as.character(pick_col(lines, c("sportsbook", "bookmaker"), NA_character_)),
     bookmaker = as.character(pick_col(lines, c("bookmaker", "sportsbook"), NA_character_)),
     last_update_utc = as.character(pick_col(lines, c("last_update_utc", "last_update"), NA_character_)),
+    timestamp_missing = as.logical(pick_col(lines, c("timestamp_missing"), NA)),
+    age_minutes = suppressWarnings(as.numeric(pick_col(lines, c("age_minutes"), NA_real_))),
     source = as.character(pick_col(lines, c("source"), source_hint %||% NA_character_))
   ) %>%
     mutate(
@@ -182,6 +184,107 @@ nba_prop_csv_dir <- function() {
     })
   }
   invisible(NULL)
+}
+
+.parse_utc_time_safe <- function(x) {
+  suppressWarnings(as.POSIXct(
+    as.character(x),
+    tz = "UTC",
+    tryFormats = c(
+      "%Y-%m-%dT%H:%M:%OSZ",
+      "%Y-%m-%dT%H:%M:%S%z",
+      "%Y-%m-%d %H:%M:%OS",
+      "%Y-%m-%d %H:%M:%S"
+    )
+  ))
+}
+
+.format_utc_safe <- function(x) {
+  if (length(x) == 0) return(character())
+  ts <- .parse_utc_time_safe(x)
+  out <- rep(NA_character_, length(ts))
+  ok <- !is.na(ts)
+  if (any(ok)) {
+    out[ok] <- format(ts[ok], "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  }
+  out
+}
+
+.cache_file_mtime_utc <- function(path) {
+  if (is.null(path) || !nzchar(path) || !file.exists(path)) return(NA_character_)
+  mt <- tryCatch(file.info(path)$mtime[[1]], error = function(e) NA)
+  if (is.na(mt)) return(NA_character_)
+  format(as.POSIXct(mt, tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+}
+
+.prop_missing_timestamp_force_stale <- function() {
+  if (exists("PROP_MISSING_TIMESTAMP_FORCE_STALE")) {
+    return(isTRUE(PROP_MISSING_TIMESTAMP_FORCE_STALE))
+  }
+  FALSE
+}
+
+.cohere_prop_line_metadata <- function(lines,
+                                       fallback_timestamp_utc = NA_character_,
+                                       force_missing_stale = FALSE) {
+  if (is.null(lines) || !is.data.frame(lines)) return(lines)
+  out <- as_tibble(lines)
+  n <- nrow(out)
+  if (n == 0) return(out)
+
+  if (!"last_update_utc" %in% names(out)) {
+    if ("last_update" %in% names(out)) {
+      out$last_update_utc <- as.character(out$last_update)
+    } else {
+      out$last_update_utc <- NA_character_
+    }
+  }
+  if (!"last_update" %in% names(out)) {
+    out$last_update <- as.character(out$last_update_utc)
+  }
+  if (!"is_stale" %in% names(out)) out$is_stale <- NA
+  if (!"timestamp_missing" %in% names(out)) out$timestamp_missing <- NA
+
+  lu_raw <- as.character(out$last_update_utc %||% NA_character_)
+  lu_raw <- trimws(lu_raw)
+  lu_raw[lu_raw %in% c("", "NA", "NULL", "null")] <- NA_character_
+  parsed <- .parse_utc_time_safe(lu_raw)
+
+  fallback_ts <- .parse_utc_time_safe(fallback_timestamp_utc %||% NA_character_)
+  if (length(fallback_ts) == 0 || is.na(fallback_ts[[1]])) {
+    fallback_ts <- as.POSIXct(Sys.time(), tz = "UTC")
+  } else {
+    fallback_ts <- fallback_ts[[1]]
+  }
+  fallback_chr <- format(fallback_ts, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+
+  raw_missing <- is.na(parsed)
+  lu_final <- lu_raw
+  lu_final[raw_missing] <- fallback_chr
+  parsed_final <- .parse_utc_time_safe(lu_final)
+  age_min <- suppressWarnings(as.numeric(difftime(Sys.time(), parsed_final, units = "mins")))
+
+  ts_missing_existing <- as.logical(out$timestamp_missing)
+  ts_missing_final <- ifelse(is.na(ts_missing_existing), raw_missing, ts_missing_existing | raw_missing)
+
+  stale_existing <- as.logical(out$is_stale)
+  ttl <- if (exists("ODDS_STALENESS_TTL_MINUTES")) {
+    suppressWarnings(as.numeric(ODDS_STALENESS_TTL_MINUTES))
+  } else {
+    120
+  }
+  if (is.na(ttl) || ttl <= 0) ttl <- 120
+
+  stale_by_age <- is.na(age_min) | age_min > ttl
+  stale_final <- ifelse(is.na(stale_existing), stale_by_age, stale_existing | stale_by_age)
+  if (isTRUE(force_missing_stale)) stale_final <- stale_final | ts_missing_final
+
+  out$last_update_utc <- lu_final
+  out$last_update <- lu_final
+  out$timestamp_missing <- as.logical(ts_missing_final)
+  out$age_minutes <- suppressWarnings(as.numeric(age_min))
+  out$is_stale <- as.logical(stale_final)
+  out
 }
 
 ## Load historical player game logs via multi-provider interface with RDS caching.
@@ -327,6 +430,149 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   attr(result, "provider_used") <- provider_used
   result
 }
+
+.normalize_injury_status_label <- function(status_raw) {
+  status <- as.character(status_raw %||% "Active")
+  status <- gsub("[_\\-]+", " ", status)
+  status <- trimws(status)
+  if (!nzchar(status)) return("Active")
+  low <- tolower(status)
+  if (low %in% c("out", "o")) return("Out")
+  if (low %in% c("doubtful", "d")) return("Doubtful")
+  if (low %in% c("questionable", "q")) return("Questionable")
+  if (low %in% c("probable", "p")) return("Probable")
+  if (low %in% c("day to day", "day-to-day", "daytoday", "dtd")) return("Day_To_Day")
+  if (low %in% c("active", "healthy")) return("Active")
+  if (low %in% c("suspended", "suspension")) return("Suspended")
+  if (grepl("injured reserve|\\bir\\b", low)) return("IR")
+  tools::toTitleCase(low)
+}
+
+.injury_availability <- function(status_raw) {
+  status <- .normalize_injury_status_label(status_raw)
+  avail <- INJURY_AVAILABILITY_MAP[[status]] %||% NA_real_
+  if (!is.finite(avail)) {
+    low <- tolower(status)
+    avail <- dplyr::case_when(
+      grepl("out|suspend|ir", low) ~ 0.0,
+      grepl("doubt", low) ~ 0.2,
+      grepl("question", low) ~ 0.65,
+      grepl("probable|day", low) ~ 0.75,
+      TRUE ~ 1.0
+    )
+  }
+  as.numeric(avail)
+}
+
+.load_espn_injuries <- function() {
+  enabled <- if (exists("INJURY_ENABLE_ESPN_OVERRIDE")) isTRUE(INJURY_ENABLE_ESPN_OVERRIDE) else TRUE
+  if (!isTRUE(enabled)) {
+    return(tibble(
+      player_id = character(),
+      player_name = character(),
+      team = character(),
+      injury_status = character(),
+      availability = numeric(),
+      source = character(),
+      status_timestamp_utc = character()
+    ))
+  }
+  if (!requireNamespace("jsonlite", quietly = TRUE)) {
+    stop("jsonlite package required for ESPN injuries endpoint")
+  }
+  endpoint <- if (exists("INJURY_ESPN_URL")) INJURY_ESPN_URL else "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+  payload <- jsonlite::fromJSON(endpoint, simplifyVector = FALSE)
+  team_nodes <- payload$injuries %||% list()
+  rows <- list()
+
+  for (team_node in team_nodes) {
+    injuries <- team_node$injuries %||% list()
+    for (inj in injuries) {
+      athlete <- inj$athlete %||% list()
+      team_raw <- athlete$team$abbreviation %||% team_node$displayName %||% NA_character_
+      team_abbrev <- if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev(team_raw) else toupper(trimws(as.character(team_raw)))
+      player_name <- athlete$displayName %||% paste(athlete$firstName %||% "", athlete$lastName %||% "")
+      status_raw <- inj$status %||% inj$type$description %||% athlete$status$type$name %||% "Active"
+      status_norm <- .normalize_injury_status_label(status_raw)
+      rows[[length(rows) + 1L]] <- tibble(
+        player_name = as.character(player_name),
+        player_name_norm = if (exists(".normalize_registry_name", mode = "function")) .normalize_registry_name(player_name) else tolower(trimws(as.character(player_name))),
+        team = as.character(team_abbrev),
+        injury_status = status_norm,
+        availability = .injury_availability(status_norm),
+        source = "espn",
+        status_timestamp_utc = as.character(inj$date %||% payload$timestamp %||% NA_character_)
+      )
+    }
+  }
+
+  out <- bind_rows(rows)
+  if (nrow(out) == 0) {
+    return(tibble(
+      player_id = character(),
+      player_name = character(),
+      team = character(),
+      injury_status = character(),
+      availability = numeric(),
+      source = character(),
+      status_timestamp_utc = character()
+    ))
+  }
+
+  out <- out %>%
+    filter(!is.na(player_name), nzchar(player_name), !is.na(team), nzchar(team)) %>%
+    distinct(player_name_norm, team, .keep_all = TRUE)
+
+  out$player_id <- NA_character_
+  if (exists("load_player_registry", mode = "function")) {
+    reg <- tryCatch(load_player_registry(), error = function(e) tibble())
+    if (is.data.frame(reg) && nrow(reg) > 0) {
+      if (!"player_name_norm" %in% names(reg) && "player_name" %in% names(reg)) {
+        reg$player_name_norm <- if (exists(".normalize_registry_name", mode = "function")) {
+          .normalize_registry_name(reg$player_name)
+        } else {
+          tolower(trimws(as.character(reg$player_name)))
+        }
+      }
+      if (!"team" %in% names(reg)) reg$team <- NA_character_
+      reg <- reg %>%
+        transmute(
+          player_id = as.character(player_id),
+          player_name_norm = as.character(player_name_norm),
+          team = if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev(team) else toupper(trimws(as.character(team)))
+        ) %>%
+        filter(!is.na(player_id), nzchar(player_id), !is.na(player_name_norm), nzchar(player_name_norm))
+
+      by_name_team <- out %>%
+        left_join(reg, by = c("player_name_norm", "team"), suffix = c("", "_reg")) %>%
+        mutate(player_id = dplyr::coalesce(player_id, player_id_reg)) %>%
+        dplyr::select(-player_id_reg)
+
+      unresolved <- is.na(by_name_team$player_id) | !nzchar(by_name_team$player_id)
+      if (any(unresolved)) {
+        reg_name <- reg %>%
+          group_by(player_name_norm) %>%
+          summarise(player_id_name = if (n_distinct(player_id) == 1L) first(player_id) else NA_character_, .groups = "drop")
+        by_name_team <- by_name_team %>%
+          left_join(reg_name, by = "player_name_norm") %>%
+          mutate(player_id = dplyr::coalesce(player_id, player_id_name)) %>%
+          dplyr::select(-player_id_name)
+      }
+      out <- by_name_team
+    }
+  }
+
+  out %>%
+    transmute(
+      player_id = as.character(player_id),
+      player_name = as.character(player_name),
+      team = as.character(team),
+      injury_status = as.character(injury_status),
+      availability = suppressWarnings(as.numeric(availability)),
+      source = as.character(source),
+      status_timestamp_utc = as.character(status_timestamp_utc)
+    )
+}
 ## Load injury reports from Sleeper API with caching.
 safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
   date <- as.Date(date)
@@ -466,7 +712,11 @@ safe_load_lines <- function(date = Sys.Date(),
         log_warn("Cached prop IDs not aligned to schedule IDs; retaining cache rows for name-based matching")
       }
     }
-    cached
+    .cohere_prop_line_metadata(
+      cached,
+      fallback_timestamp_utc = .cache_file_mtime_utc(path),
+      force_missing_stale = .prop_missing_timestamp_force_stale()
+    )
   }
 
   is_past_date <- !is.na(date) && date < as.Date(Sys.Date())
@@ -538,8 +788,8 @@ safe_load_lines <- function(date = Sys.Date(),
     ## Filter by minimum probability
     lines <- lines %>%
       mutate(
-        implied_over  = american_to_probability(over_odds),
-        implied_under = american_to_probability(under_odds)
+        implied_over  = odds_to_implied_probability(over_odds),
+        implied_under = odds_to_implied_probability(under_odds)
       ) %>%
       filter(implied_over >= MIN_MARKET_PROBABILITY | implied_under >= MIN_MARKET_PROBABILITY) %>%
       dplyr::select(-implied_over, -implied_under)
@@ -558,6 +808,11 @@ safe_load_lines <- function(date = Sys.Date(),
         log_warn("Prop source IDs not aligned to schedule IDs; retaining rows for name-based matching")
       }
     }
+    lines <- .cohere_prop_line_metadata(
+      lines,
+      fallback_timestamp_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+      force_missing_stale = .prop_missing_timestamp_force_stale()
+    )
     .refresh_prop_csv_artifacts(lines, date = date, source_hint = selected_source)
     return(lines)
   }
@@ -1112,13 +1367,19 @@ simulate_game_nb <- function(player_rates,
     ## Proportional normalization: p_fair = p_raw / (p_raw_over + p_raw_under)
     prop_probs <- prop_probs %>%
       mutate(
-        .raw_over    = american_to_probability(over_odds),
-        .raw_under   = american_to_probability(under_odds),
+        .raw_over    = odds_to_implied_probability(over_odds),
+        .raw_under   = odds_to_implied_probability(under_odds),
         .total_impl  = .raw_over + .raw_under,
-        market_prob_over  = ifelse(.total_impl > 0, .raw_over / .total_impl, NA_real_),
-        market_prob_under = ifelse(.total_impl > 0, .raw_under / .total_impl, NA_real_)
+        .has_pair = !is.na(.raw_over) & !is.na(.raw_under) & (.total_impl > 0),
+        raw_implied_prob_over = .raw_over,
+        raw_implied_prob_under = .raw_under,
+        no_vig_prob_over  = ifelse(.has_pair, .raw_over / .total_impl, .raw_over),
+        no_vig_prob_under = ifelse(.has_pair, .raw_under / .total_impl, .raw_under),
+        vig_unknown = !.has_pair,
+        market_prob_over = no_vig_prob_over,
+        market_prob_under = no_vig_prob_under
       ) %>%
-      dplyr::select(-.raw_over, -.raw_under, -.total_impl)
+      dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair)
 
     ## Sanity check: devigged probs should sum to ~1
     devig_sum <- prop_probs$market_prob_over + prop_probs$market_prob_under
@@ -1175,7 +1436,9 @@ simulate_game_nb <- function(player_rates,
         benchmark_market_prob_under = suppressWarnings(as.numeric(benchmark_market_prob_under)),
         benchmark_available = !is.na(benchmark_market_prob_over) & !is.na(benchmark_market_prob_under),
         market_anchor_over = ifelse(isTRUE(use_benchmark) & benchmark_available, benchmark_market_prob_over, market_prob_over),
-        market_anchor_under = ifelse(isTRUE(use_benchmark) & benchmark_available, benchmark_market_prob_under, market_prob_under)
+        market_anchor_under = ifelse(isTRUE(use_benchmark) & benchmark_available, benchmark_market_prob_under, market_prob_under),
+        final_market_prob_over = market_anchor_over,
+        final_market_prob_under = market_anchor_under
       )
 
     ## Determine effective shrinkage (higher when market-anchored)
@@ -1207,10 +1470,10 @@ simulate_game_nb <- function(player_rates,
       mutate(
         blended_prob_over  = shrink_probability_toward_market(
           if_else(!is.na(prob_over_cal), prob_over_cal, prob_over),
-          market_anchor_over, effective_shrinkage),
+          final_market_prob_over, effective_shrinkage),
         blended_prob_under = shrink_probability_toward_market(
           if_else(!is.na(1 - prob_over_cal), 1 - prob_over_cal, prob_under),
-          market_anchor_under, effective_shrinkage)
+          final_market_prob_under, effective_shrinkage)
       )
 
     ## Post-shrinkage gating calibration: calibrate the probabilities that are
@@ -1246,7 +1509,7 @@ simulate_game_nb <- function(player_rates,
       extra_weight <- min(max(extra_weight, 0), 1)
       prop_probs <- prop_probs %>%
         mutate(
-          prob_over_recal = shrink_probability_toward_market(prob_over_recal, market_anchor_over, extra_weight),
+          prob_over_recal = shrink_probability_toward_market(prob_over_recal, final_market_prob_over, extra_weight),
           prob_under_recal = 1 - prob_over_recal,
           research_pending_shrinkage_applied = TRUE,
           research_pending_shrinkage_target = pending_shrinkage_target
@@ -1329,7 +1592,7 @@ score_team_markets <- function(game_result,
       line = suppressWarnings(as.numeric(line)),
       side = tolower(as.character(side)),
       market_type = tolower(as.character(market_type)),
-      implied_prob = american_to_probability(odds),
+      implied_prob = odds_to_implied_probability(odds),
       event_id = as.character(event_id),
       game_id = as.character(game_id)
     )
@@ -1346,9 +1609,14 @@ score_team_markets <- function(game_result,
     ) %>%
     group_by(.group_key) %>%
     mutate(
-      market_prob = ifelse(sum(implied_prob, na.rm = TRUE) > 0,
-                           implied_prob / sum(implied_prob, na.rm = TRUE),
-                           NA_real_)
+      .valid_prob_n = sum(!is.na(implied_prob) & is.finite(implied_prob)),
+      .pair_available = .valid_prob_n >= 2L,
+      .implied_sum = ifelse(.pair_available, sum(implied_prob, na.rm = TRUE), NA_real_),
+      raw_implied_prob = implied_prob,
+      no_vig_prob = ifelse(.pair_available & .implied_sum > 0, implied_prob / .implied_sum, implied_prob),
+      vig_unknown = !.pair_available,
+      final_market_prob = no_vig_prob,
+      market_prob = final_market_prob
     ) %>%
     ungroup()
 
@@ -1382,8 +1650,25 @@ score_team_markets <- function(game_result,
 
   out <- tm %>%
     mutate(
-      model_prob = clamp_probability(model_prob),
-      blended_prob = shrink_probability_toward_market(model_prob, market_prob, SHRINKAGE),
+      raw_model_prob = clamp_probability(model_prob),
+      model_prob = raw_model_prob,
+      model_prob = ifelse(!is.na(market_prob), {
+        max_gap <- if (exists("TEAM_MODEL_MARKET_MAX_GAP")) {
+          suppressWarnings(as.numeric(TEAM_MODEL_MARKET_MAX_GAP))
+        } else {
+          0.35
+        }
+        if (!is.finite(max_gap) || max_gap <= 0 || max_gap >= 1) max_gap <- 0.15
+        pmin(
+          pmax(model_prob, pmax(PROB_EPSILON, market_prob - max_gap)),
+          pmin(1 - PROB_EPSILON, market_prob + max_gap)
+        )
+      }, model_prob),
+      model_prob = ifelse(is.na(odds) | is.na(market_prob), NA_real_, model_prob),
+      blended_prob = shrink_probability_toward_market(
+        model_prob, market_prob,
+        if (exists("SHRINKAGE_TEAM_MARKETS")) SHRINKAGE_TEAM_MARKETS else 0.92
+      ),
       ev = expected_value_units(blended_prob, odds),
       edge = blended_prob - market_prob,
       stake = conservative_kelly_stake(blended_prob, odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
@@ -1397,7 +1682,8 @@ score_team_markets <- function(game_result,
     dplyr::select(
       event_id, game_id, home_team, away_team,
       market_type, side, line, odds,
-      market_prob, model_prob, blended_prob,
+      raw_implied_prob, no_vig_prob, final_market_prob, vig_unknown,
+      market_prob, raw_model_prob, model_prob, blended_prob,
       ev, edge, stake, stake_units, stake_usd,
       bookmaker, last_update_utc, source, is_stale
     )
@@ -1708,11 +1994,19 @@ simulate_live_game_state <- function(player_rates,
         # Preserve exact 0/1 for deterministic live states (already over, game complete).
         prob_over = pmax(pmin(prob_over, 1), 0),
         prob_under = 1 - prob_over,
-        .raw_over = american_to_probability(over_odds),
-        .raw_under = american_to_probability(under_odds),
+        .raw_over = odds_to_implied_probability(over_odds),
+        .raw_under = odds_to_implied_probability(under_odds),
         .total_impl = .raw_over + .raw_under,
-        market_prob_over = ifelse(.total_impl > 0, .raw_over / .total_impl, NA_real_),
-        market_prob_under = ifelse(.total_impl > 0, .raw_under / .total_impl, NA_real_),
+        .has_pair = !is.na(.raw_over) & !is.na(.raw_under) & (.total_impl > 0),
+        raw_implied_prob_over = .raw_over,
+        raw_implied_prob_under = .raw_under,
+        no_vig_prob_over = ifelse(.has_pair, .raw_over / .total_impl, .raw_over),
+        no_vig_prob_under = ifelse(.has_pair, .raw_under / .total_impl, .raw_under),
+        vig_unknown = !.has_pair,
+        market_prob_over = no_vig_prob_over,
+        market_prob_under = no_vig_prob_under,
+        final_market_prob_over = market_prob_over,
+        final_market_prob_under = market_prob_under,
         blended_prob_over = shrink_probability_toward_market(prob_over, market_prob_over, SHRINKAGE),
         blended_prob_under = shrink_probability_toward_market(prob_under, market_prob_under, SHRINKAGE),
         ev_over = expected_value_units(blended_prob_over, over_odds),
@@ -1727,7 +2021,7 @@ simulate_live_game_state <- function(player_rates,
         stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
         live_type = "player_prop_live"
       ) %>%
-      dplyr::select(-.raw_over, -.raw_under, -.total_impl)
+      dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair)
   }
 
   live_team_market_probs <- tibble()

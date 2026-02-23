@@ -2,6 +2,15 @@ context("Institutional publish policy")
 
 library(testthat)
 
+test_run_date <- if (exists("TEST_RUN_DATE", inherits = TRUE)) {
+  as.Date(get("TEST_RUN_DATE", inherits = TRUE))
+} else {
+  as.Date(Sys.Date() - 1)
+}
+test_bt_date <- as.Date(test_run_date - 1)
+test_bt_date_chr <- format(test_bt_date, "%Y-%m-%d")
+test_run_date_chr <- format(test_run_date, "%Y-%m-%d")
+
 test_that("evaluate_publish_policy returns State A for execution-ready slate", {
   skip_if_not(exists("evaluate_publish_policy", mode = "function"))
 
@@ -21,7 +30,7 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
   assign("PUBLISH_REQUIRE_BACKTEST_CSV", TRUE, envir = .GlobalEnv)
 
   bt <- tibble::tibble(
-    game_date = as.Date(rep("2026-02-10", 120)),
+    game_date = as.Date(rep(test_bt_date_chr, 120)),
     game_id = paste0("g", seq_len(120)),
     player_id = paste0("p", seq_len(120)),
     stat = rep("points", 120),
@@ -33,7 +42,8 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
     blended_prob_over = rep(0.55, 120),
     actual_over = rep(c(1, 0), 60)
   )
-  utils::write.csv(bt, file.path(td, "walk_forward_2026-02-10_2026-02-10.csv"), row.names = FALSE)
+  bt_file_name <- sprintf("walk_forward_%s_%s.csv", test_bt_date_chr, test_bt_date_chr)
+  utils::write.csv(bt, file.path(td, bt_file_name), row.names = FALSE)
 
   prop_rows <- function(game_id) {
     tibble::tibble(
@@ -87,8 +97,8 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
 
   pol <- evaluate_publish_policy(
     results = results,
-    run_date = as.Date("2026-02-11"),
-    schedule_date_used = as.Date("2026-02-11"),
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
     user_supplied_date = TRUE,
     backtest_meta = list(rows = 120L, resolved_rows = 120L)
   )
@@ -131,8 +141,8 @@ test_that("evaluate_publish_policy returns State C on structural validation fail
 
   pol <- evaluate_publish_policy(
     results = results,
-    run_date = as.Date("2026-02-11"),
-    schedule_date_used = as.Date("2026-02-11"),
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
     user_supplied_date = TRUE,
     backtest_meta = list(rows = 0L, resolved_rows = 0L)
   )
@@ -172,7 +182,7 @@ test_that("evaluate_publish_policy hard-fails on stale successful retraining", {
   actual <- stats::rbinom(n_bt, size = 1, prob = base_p)
 
   bt <- tibble::tibble(
-    game_date = as.Date(rep("2026-02-10", n_bt)),
+    game_date = as.Date(rep(test_bt_date_chr, n_bt)),
     game_id = paste0("g", seq_len(n_bt)),
     player_id = paste0("p", seq_len(n_bt)),
     stat = rep("points", n_bt),
@@ -184,7 +194,8 @@ test_that("evaluate_publish_policy hard-fails on stale successful retraining", {
     blended_prob_over = blended,
     actual_over = actual
   )
-  utils::write.csv(bt, file.path(td, "walk_forward_2026-02-10_2026-02-10.csv"), row.names = FALSE)
+  bt_file_name <- sprintf("walk_forward_%s_%s.csv", test_bt_date_chr, test_bt_date_chr)
+  utils::write.csv(bt, file.path(td, bt_file_name), row.names = FALSE)
 
   stale_log <- file.path(td, "retraining_log.csv")
   utils::write.csv(
@@ -253,10 +264,10 @@ test_that("evaluate_publish_policy hard-fails on stale successful retraining", {
 
   pol <- evaluate_publish_policy(
     results = results,
-    run_date = as.Date("2026-02-11"),
-    schedule_date_used = as.Date("2026-02-11"),
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
     user_supplied_date = TRUE,
-    backtest_meta = list(rows = 200L, resolved_rows = 200L, file = file.path(td, "walk_forward_2026-02-10_2026-02-10.csv"))
+    backtest_meta = list(rows = 200L, resolved_rows = 200L, file = file.path(td, bt_file_name))
   )
 
   expect_equal(pol$state, "C")
@@ -295,7 +306,7 @@ test_that("evaluate_publish_policy hard-fails after repeated retraining skips wi
   blended <- 0.5 + 0.3 * (base_p - 0.5) # intentionally under-confident -> high slope
   actual <- rbinom(n, 1, base_p)
   bt <- tibble::tibble(
-    game_date = as.Date(rep("2026-02-10", n)),
+    game_date = as.Date(rep(test_bt_date_chr, n)),
     game_id = paste0("g", seq_len(n)),
     player_id = paste0("p", seq_len(n)),
     stat = rep("points", n),
@@ -307,7 +318,7 @@ test_that("evaluate_publish_policy hard-fails after repeated retraining skips wi
     blended_prob_over = blended,
     actual_over = actual
   )
-  bt_file <- file.path(td, "walk_forward_2026-02-10_2026-02-10.csv")
+  bt_file <- file.path(td, sprintf("walk_forward_%s_%s.csv", test_bt_date_chr, test_bt_date_chr))
   utils::write.csv(bt, bt_file, row.names = FALSE)
 
   skip_log <- file.path(td, "retraining_log.csv")
@@ -374,8 +385,8 @@ test_that("evaluate_publish_policy hard-fails after repeated retraining skips wi
 
   pol <- evaluate_publish_policy(
     results = results,
-    run_date = as.Date("2026-02-11"),
-    schedule_date_used = as.Date("2026-02-11"),
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
     user_supplied_date = TRUE,
     backtest_meta = list(rows = n, resolved_rows = n, file = bt_file)
   )
@@ -402,7 +413,10 @@ test_that("retraining pending due span stays in State B until skip hard-fail thr
   utils::write.csv(
     tibble::tibble(
       timestamp_utc = c("2026-02-17T00:00:00Z", "2026-02-18T00:00:00Z"),
-      backtest_file = c("backtest/results/walk_forward_2026-02-11_2026-02-12.csv", "backtest/results/walk_forward_2026-02-11_2026-02-12.csv"),
+      backtest_file = c(
+        sprintf("backtest/results/walk_forward_%s_%s.csv", test_bt_date_chr, test_run_date_chr),
+        sprintf("backtest/results/walk_forward_%s_%s.csv", test_bt_date_chr, test_run_date_chr)
+      ),
       success = c(FALSE, FALSE),
       models = c(0L, 0L),
       train_rows = c(0L, 0L),
@@ -497,7 +511,7 @@ test_that("State C only triggers at configured consecutive-skip threshold", {
   utils::write.csv(
     tibble::tibble(
       timestamp_utc = c("2026-02-17T00:00:00Z", "2026-02-18T00:00:00Z", "2026-02-19T00:00:00Z"),
-      backtest_file = rep("backtest/results/walk_forward_2026-02-11_2026-02-12.csv", 3),
+      backtest_file = rep(sprintf("backtest/results/walk_forward_%s_%s.csv", test_bt_date_chr, test_run_date_chr), 3),
       success = c(FALSE, FALSE, FALSE),
       models = c(0L, 0L, 0L),
       train_rows = c(0L, 0L, 0L),
@@ -588,7 +602,7 @@ test_that("span recovery event resets consecutive skip count", {
   utils::write.csv(
     tibble::tibble(
       timestamp_utc = c("2026-02-16T00:00:00Z", "2026-02-17T00:00:00Z", "2026-02-18T00:00:00Z"),
-      backtest_file = rep("backtest/results/walk_forward_2026-02-11_2026-02-12.csv", 3),
+      backtest_file = rep(sprintf("backtest/results/walk_forward_%s_%s.csv", test_bt_date_chr, test_run_date_chr), 3),
       success = c(FALSE, FALSE, FALSE),
       models = c(0L, 0L, 0L),
       train_rows = c(0L, 0L, 0L),
@@ -614,6 +628,52 @@ test_that("span recovery event resets consecutive skip count", {
   health <- get_retraining_health(log_file = log_file)
   expect_equal(as.integer(if (is.null(health$consecutive_skips)) NA_integer_ else health$consecutive_skips), 0L)
   expect_equal(as.character(if (is.null(health$latest_event_type)) NA_character_ else health$latest_event_type), "span_recovered")
+})
+
+test_that("duplicate same-day skip attempts do not inflate consecutive skip count", {
+  if (!exists("get_retraining_health", mode = "function")) {
+    tryCatch(source(file.path(project_root, "R", "gating_calibration.R")), error = function(e) NULL)
+  }
+  skip_if_not(exists("get_retraining_health", mode = "function"))
+
+  td <- tempfile("retrain_health_dedupe_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  log_file <- file.path(td, "retraining_log.csv")
+  on.exit(if (dir.exists(td)) unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  utils::write.csv(
+    tibble::tibble(
+      timestamp_utc = c(
+        "2026-02-18T00:01:00Z",
+        "2026-02-18T12:00:00Z",
+        "2026-02-19T00:01:00Z"
+      ),
+      backtest_file = rep(sprintf("backtest/results/walk_forward_%s_%s.csv", test_bt_date_chr, test_run_date_chr), 3),
+      success = c(FALSE, FALSE, FALSE),
+      models = c(0L, 0L, 0L),
+      train_rows = c(0L, 0L, 0L),
+      resolved_rows = c(29L, 29L, 29L),
+      push_rows = c(0L, 0L, 0L),
+      push_rate = c(0, 0, 0),
+      rolling_from = c(NA_character_, NA_character_, NA_character_),
+      span_days = c(NA_integer_, NA_integer_, NA_integer_),
+      is_skip = c(TRUE, TRUE, TRUE),
+      skip_reason = c("insufficient_resolved_rows", "insufficient_resolved_rows", "insufficient_resolved_rows"),
+      pending_due_span = c(FALSE, FALSE, FALSE),
+      event_type = c("retrain_attempt", "retrain_attempt", "retrain_attempt"),
+      message = c(
+        "Retraining skipped: insufficient resolved backtest rows (29; min rows=250, min resolved=150).",
+        "Retraining skipped: insufficient resolved backtest rows (29; min rows=250, min resolved=150).",
+        "Retraining skipped: insufficient resolved backtest rows (29; min rows=250, min resolved=150)."
+      )
+    ),
+    log_file,
+    row.names = FALSE
+  )
+
+  health <- get_retraining_health(log_file = log_file)
+  ## 2 distinct skip days, not 3 attempts.
+  expect_equal(as.integer(if (is.null(health$consecutive_skips)) NA_integer_ else health$consecutive_skips), 2L)
 })
 
 test_that("missing odds across player and team domains hard-fails to State C", {
@@ -659,7 +719,11 @@ test_that("team-market 401 degradation disables team domain without forcing Stat
   utils::write.csv(
     tibble::tibble(
       timestamp_utc = "2026-02-18T00:00:00Z",
-      backtest_file = "backtest/results/walk_forward_2026-01-04_2026-02-16.csv",
+      backtest_file = sprintf(
+        "backtest/results/walk_forward_%s_%s.csv",
+        format(as.Date(test_run_date) - 45, "%Y-%m-%d"),
+        format(as.Date(test_run_date) - 2, "%Y-%m-%d")
+      ),
       success = TRUE,
       models = 4L,
       train_rows = 2500L,

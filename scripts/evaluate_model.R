@@ -1,0 +1,601 @@
+#!/usr/bin/env Rscript
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tibble)
+  library(tidyr)
+})
+
+`%||%` <- function(x, y) if (!is.null(x)) x else y
+
+clamp_prob <- function(p, eps = 1e-6) {
+  p <- suppressWarnings(as.numeric(p))
+  p[!is.finite(p)] <- NA_real_
+  pmin(pmax(p, eps), 1 - eps)
+}
+
+odds_to_prob <- function(odds) {
+  o <- suppressWarnings(as.numeric(odds))
+  out <- rep(NA_real_, length(o))
+  neg <- !is.na(o) & o < 0
+  pos <- !is.na(o) & o > 0
+  out[neg] <- abs(o[neg]) / (abs(o[neg]) + 100)
+  out[pos] <- 100 / (o[pos] + 100)
+  out
+}
+
+logloss <- function(p, y) {
+  p <- clamp_prob(p)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p) & !is.na(y)
+  if (!any(ok)) return(NA_real_)
+  -mean(y[ok] * log(p[ok]) + (1 - y[ok]) * log(1 - p[ok]))
+}
+
+brier <- function(p, y) {
+  p <- clamp_prob(p)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p) & !is.na(y)
+  if (!any(ok)) return(NA_real_)
+  mean((p[ok] - y[ok])^2)
+}
+
+ece <- function(p, y, n_bins = 10L) {
+  p <- clamp_prob(p)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  if (length(p) == 0L) return(NA_real_)
+  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1L), include.lowest = TRUE, labels = FALSE)
+  sum(sapply(seq_len(n_bins), function(b) {
+    idx <- which(bins == b)
+    if (length(idx) == 0L) return(0)
+    (length(idx) / length(p)) * abs(mean(p[idx]) - mean(y[idx]))
+  }))
+}
+
+calibration_fit <- function(p, y) {
+  p <- clamp_prob(p)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
+  p <- p[ok]
+  y <- y[ok]
+  if (length(p) < 25L || length(unique(y)) < 2L) return(list(slope = NA_real_, intercept = NA_real_))
+  fit <- tryCatch(suppressWarnings(stats::glm(y ~ qlogis(p), family = stats::binomial())), error = function(e) NULL)
+  if (is.null(fit)) return(list(slope = NA_real_, intercept = NA_real_))
+  co <- suppressWarnings(stats::coef(fit))
+  list(intercept = suppressWarnings(as.numeric(co[[1]] %||% NA_real_)), slope = suppressWarnings(as.numeric(co[[2]] %||% NA_real_)))
+}
+
+binom_directional <- function(p, y) {
+  p <- clamp_prob(p)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
+  if (sum(ok) < 10L) return(list(estimate = NA_real_, p_value = NA_real_, n = 0L))
+  corr <- ifelse(p[ok] >= 0.5, y[ok] == 1, y[ok] == 0)
+  n <- length(corr)
+  k <- sum(corr, na.rm = TRUE)
+  bt <- tryCatch(stats::binom.test(k, n, p = 0.5), error = function(e) NULL)
+  list(estimate = k / n, p_value = suppressWarnings(as.numeric(bt$p.value %||% NA_real_)), n = n)
+}
+
+paired_logloss <- function(p_a, p_b, y) {
+  p_loss <- function(p, yy) -(yy * log(clamp_prob(p)) + (1 - yy) * log(1 - clamp_prob(p)))
+  la <- p_loss(p_a, y)
+  lb <- p_loss(p_b, y)
+  diff <- la - lb
+  test <- tryCatch(stats::t.test(la, lb, paired = TRUE), error = function(e) NULL)
+  tibble(
+    diff_a_minus_b = mean(diff, na.rm = TRUE),
+    p_value = suppressWarnings(as.numeric(test$p.value %||% NA_real_))
+  )
+}
+
+bootstrap_metric_diff <- function(p_a, p_b, y, metric = c("brier", "logloss"), n_boot = 1000L, seed = 42L) {
+  metric <- match.arg(metric)
+  p_a <- clamp_prob(p_a)
+  p_b <- clamp_prob(p_b)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p_a) & !is.na(p_b) & !is.na(y) & y %in% c(0, 1)
+  p_a <- p_a[ok]
+  p_b <- p_b[ok]
+  y <- y[ok]
+  n <- length(y)
+  if (n < 50L) {
+    return(tibble(metric = metric, mean_diff = NA_real_, ci_low = NA_real_, ci_high = NA_real_, n = n, n_boot = n_boot))
+  }
+  set.seed(as.integer(seed))
+  diffs <- numeric(n_boot)
+  for (i in seq_len(n_boot)) {
+    idx <- sample.int(n, size = n, replace = TRUE)
+    if (identical(metric, "brier")) {
+      m_a <- mean((p_a[idx] - y[idx])^2)
+      m_b <- mean((p_b[idx] - y[idx])^2)
+    } else {
+      m_a <- -mean(y[idx] * log(clamp_prob(p_a[idx])) + (1 - y[idx]) * log(1 - clamp_prob(p_a[idx])))
+      m_b <- -mean(y[idx] * log(clamp_prob(p_b[idx])) + (1 - y[idx]) * log(1 - clamp_prob(p_b[idx])))
+    }
+    diffs[[i]] <- m_a - m_b
+  }
+  qs <- stats::quantile(diffs, probs = c(0.025, 0.5, 0.975), na.rm = TRUE, names = FALSE)
+  tibble(metric = metric, mean_diff = qs[[2]], ci_low = qs[[1]], ci_high = qs[[3]], n = n, n_boot = n_boot)
+}
+
+edge_bucket_precision <- function(edge, y) {
+  edge <- suppressWarnings(as.numeric(edge))
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(edge) & !is.na(y) & y %in% c(0, 1)
+  edge <- edge[ok]
+  y <- y[ok]
+  if (length(y) == 0L) {
+    return(tibble(edge_bucket = character(), n = integer(), hit_rate = numeric(), precision = numeric(), recall = numeric(), avg_abs_edge = numeric()))
+  }
+  pred_over <- edge >= 0
+  correct <- ifelse(pred_over, y == 1, y == 0)
+  abs_edge <- abs(edge)
+  cut_edge <- cut(abs_edge, breaks = c(-Inf, 0.02, 0.05, 0.10, Inf), labels = c("0-2%", "2-5%", "5-10%", "10%+"), right = FALSE)
+  total_correct <- sum(correct, na.rm = TRUE)
+  tibble(edge_bucket = as.character(cut_edge), correct = as.numeric(correct), abs_edge = abs_edge) %>%
+    group_by(edge_bucket) %>%
+    summarise(
+      n = n(),
+      hit_rate = mean(correct, na.rm = TRUE),
+      precision = mean(correct, na.rm = TRUE),
+      recall = if (total_correct > 0) sum(correct, na.rm = TRUE) / total_correct else NA_real_,
+      avg_abs_edge = mean(abs_edge, na.rm = TRUE),
+      .groups = "drop"
+    )
+}
+
+precision_at_k <- function(edge, y, k_values = c(25L, 50L, 100L)) {
+  edge <- suppressWarnings(as.numeric(edge))
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(edge) & !is.na(y) & y %in% c(0, 1)
+  edge <- edge[ok]
+  y <- y[ok]
+  n <- length(y)
+  if (n == 0L) {
+    return(tibble(k = integer(), n = integer(), precision_at_k = numeric()))
+  }
+  pred_over <- edge >= 0
+  correct <- ifelse(pred_over, y == 1, y == 0)
+  ord <- order(abs(edge), decreasing = TRUE)
+  out <- lapply(as.integer(k_values), function(k) {
+    kk <- min(k, n)
+    idx <- ord[seq_len(kk)]
+    tibble(k = as.integer(k), n = kk, precision_at_k = mean(correct[idx], na.rm = TRUE))
+  })
+  bind_rows(out)
+}
+
+permutation_edge_uplift <- function(edge, y, hi_threshold = 0.05, lo_threshold = 0.02, n_perm = 2000L, seed = 42L) {
+  edge <- suppressWarnings(as.numeric(edge))
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(edge) & !is.na(y) & y %in% c(0, 1)
+  edge <- edge[ok]
+  y <- y[ok]
+  if (length(y) < 50L) {
+    return(tibble(observed_uplift = NA_real_, p_value = NA_real_, hi_n = 0L, lo_n = 0L, n_perm = n_perm, detail = "insufficient_rows"))
+  }
+  pred_over <- edge >= 0
+  correct <- ifelse(pred_over, y == 1, y == 0)
+  abs_edge <- abs(edge)
+  hi <- abs_edge >= hi_threshold
+  lo <- abs_edge < lo_threshold
+  hi_n <- sum(hi, na.rm = TRUE)
+  lo_n <- sum(lo, na.rm = TRUE)
+  if (hi_n < 25L || lo_n < 25L) {
+    return(tibble(observed_uplift = NA_real_, p_value = NA_real_, hi_n = hi_n, lo_n = lo_n, n_perm = n_perm, detail = "insufficient_bucket_rows"))
+  }
+  obs <- mean(correct[hi], na.rm = TRUE) - mean(correct[lo], na.rm = TRUE)
+  pool <- correct[hi | lo]
+  n_pool <- length(pool)
+  n_hi <- hi_n
+  set.seed(as.integer(seed))
+  diffs <- numeric(n_perm)
+  for (i in seq_len(n_perm)) {
+    idx <- sample.int(n_pool, size = n_pool, replace = FALSE)
+    hi_idx <- idx[seq_len(n_hi)]
+    lo_idx <- idx[(n_hi + 1L):n_pool]
+    diffs[[i]] <- mean(pool[hi_idx], na.rm = TRUE) - mean(pool[lo_idx], na.rm = TRUE)
+  }
+  p <- (1 + sum(abs(diffs) >= abs(obs), na.rm = TRUE)) / (n_perm + 1)
+  tibble(observed_uplift = obs, p_value = p, hi_n = hi_n, lo_n = lo_n, n_perm = n_perm, detail = sprintf("hi>=%.2f lo<%.2f", hi_threshold, lo_threshold))
+}
+
+run_structure_diagnostic <- function(bt) {
+  req <- c("actual_over", "line", "stat_type")
+  if (!all(req %in% names(bt))) {
+    return(tibble(metric = c("deviance_reduction", "p_value", "df_added"), value = NA_real_, detail = "required_columns_missing"))
+  }
+  team_col <- if ("team" %in% names(bt)) "team" else if ("player_team" %in% names(bt)) "player_team" else NA_character_
+  away_col <- if ("away_team" %in% names(bt)) "away_team" else NA_character_
+  home_col <- if ("home_team" %in% names(bt)) "home_team" else NA_character_
+  player_col <- if ("player_name" %in% names(bt)) "player_name" else if ("player" %in% names(bt)) "player" else NA_character_
+
+  if (is.na(team_col) || is.na(away_col) || is.na(home_col) || is.na(player_col)) {
+    return(tibble(metric = c("deviance_reduction", "p_value", "df_added"), value = NA_real_, detail = "optional_columns_missing"))
+  }
+
+  d <- bt %>%
+    transmute(
+      actual_over = suppressWarnings(as.numeric(actual_over)),
+      line = suppressWarnings(as.numeric(line)),
+      stat_type = as.character(stat_type),
+      team = as.character(.data[[team_col]]),
+      away_team = as.character(.data[[away_col]]),
+      home_team = as.character(.data[[home_col]]),
+      player_name = as.character(.data[[player_col]])
+    ) %>%
+    filter(!is.na(actual_over), actual_over %in% c(0, 1), !is.na(line), !is.na(stat_type), !is.na(team), !is.na(away_team), !is.na(home_team), !is.na(player_name))
+  if (nrow(d) < 200L || length(unique(d$actual_over)) < 2L) {
+    return(tibble(metric = c("deviance_reduction", "p_value", "df_added"), value = NA_real_, detail = "insufficient_rows"))
+  }
+
+  d <- d %>%
+    mutate(
+      opponent = ifelse(team == away_team, home_team, away_team),
+      team = ifelse(team == "", "UNK", team),
+      opponent = ifelse(opponent == "", "UNK", opponent)
+    )
+  top_players <- names(sort(table(d$player_name), decreasing = TRUE))
+  top_players <- top_players[seq_len(min(30L, length(top_players)))]
+  d <- d %>%
+    mutate(
+      player_group = ifelse(player_name %in% top_players, player_name, "OTHER"),
+      stat_type = as.factor(stat_type),
+      team = as.factor(team),
+      opponent = as.factor(opponent),
+      player_group = as.factor(player_group)
+    )
+
+  null_fit <- tryCatch(suppressWarnings(stats::glm(actual_over ~ line + stat_type, family = stats::binomial(), data = d)), error = function(e) NULL)
+  full_fit <- tryCatch(suppressWarnings(stats::glm(actual_over ~ line + stat_type + team + opponent + player_group, family = stats::binomial(), data = d)), error = function(e) NULL)
+  if (is.null(null_fit) || is.null(full_fit)) {
+    return(tibble(metric = c("deviance_reduction", "p_value", "df_added"), value = NA_real_, detail = "glm_fit_failed"))
+  }
+  an <- tryCatch(suppressWarnings(stats::anova(null_fit, full_fit, test = "Chisq")), error = function(e) NULL)
+  if (is.null(an) || nrow(an) < 2L) {
+    return(tibble(metric = c("deviance_reduction", "p_value", "df_added"), value = NA_real_, detail = "anova_failed"))
+  }
+  p <- suppressWarnings(as.numeric(an$`Pr(>Chi)`[[2]] %||% NA_real_))
+  dev <- suppressWarnings(as.numeric(an$Deviance[[2]] %||% NA_real_))
+  df_added <- suppressWarnings(as.numeric(an$Df[[2]] %||% NA_real_))
+  detail <- sprintf("n=%d;player_levels=%d;team_levels=%d;opp_levels=%d", nrow(d), nlevels(d$player_group), nlevels(d$team), nlevels(d$opponent))
+  tibble(metric = c("deviance_reduction", "p_value", "df_added"), value = c(dev, p, df_added), detail = detail)
+}
+
+parse_args <- function(args) {
+  out <- list(
+    start = NA_character_,
+    end = NA_character_,
+    domain = "player_props",
+    out = file.path("output", "eval_latest"),
+    cv = "walk_forward",
+    seed = 42L,
+    perm_n = 2000L,
+    boot_n = 1000L,
+    backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+    keep_history = tolower(Sys.getenv("KEEP_EVAL_HISTORY", unset = "false")) %in% c("1", "true", "yes"),
+    history_retention = suppressWarnings(as.integer(Sys.getenv("EVAL_HISTORY_RETENTION", unset = "200")))
+  )
+  for (a in args) {
+    if (!grepl("^--", a)) next
+    kv <- sub("^--", "", a)
+    sp <- strsplit(kv, "=", fixed = TRUE)[[1]]
+    key <- sp[[1]]
+    val <- if (length(sp) > 1L) paste(sp[-1], collapse = "=") else "true"
+    out[[key]] <- val
+  }
+  out$keep_history <- tolower(as.character(out$keep_history)) %in% c("1", "true", "yes")
+  out$history_retention <- suppressWarnings(as.integer(out$history_retention))
+  if (is.na(out$history_retention) || out$history_retention < 1L) out$history_retention <- 200L
+  out$seed <- suppressWarnings(as.integer(out$seed))
+  if (is.na(out$seed)) out$seed <- 42L
+  out$perm_n <- suppressWarnings(as.integer(out$perm_n))
+  if (is.na(out$perm_n) || out$perm_n < 100L) out$perm_n <- 2000L
+  out$boot_n <- suppressWarnings(as.integer(out$boot_n))
+  if (is.na(out$boot_n) || out$boot_n < 100L) out$boot_n <- 1000L
+  out
+}
+
+load_backtest <- function(backtest_dir, start_date, end_date) {
+  files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+  if (length(files) == 0L) return(tibble())
+  rows <- lapply(files, function(f) {
+    x <- tryCatch(utils::read.csv(f, stringsAsFactors = FALSE), error = function(e) NULL)
+    if (is.null(x) || nrow(x) == 0L) return(NULL)
+    x$source_backtest_file <- f
+    x
+  })
+  bt <- bind_rows(Filter(Negate(is.null), rows))
+  if (nrow(bt) == 0L) return(bt)
+  if (!"game_date" %in% names(bt) && "date" %in% names(bt)) bt$game_date <- bt$date
+  bt <- bt %>%
+    mutate(
+      game_date = as.Date(game_date),
+      actual_over = suppressWarnings(as.numeric(actual_over)),
+      actual_push = if ("actual_push" %in% names(.)) suppressWarnings(as.integer(actual_push)) else 0L
+    ) %>%
+    filter(!is.na(game_date), game_date >= start_date, game_date <= end_date, !is.na(actual_over), actual_over %in% c(0, 1), is.na(actual_push) | actual_push != 1L)
+  if (nrow(bt) == 0L) return(bt)
+
+  p_market <- if ("market_prob_over" %in% names(bt)) suppressWarnings(as.numeric(bt$market_prob_over)) else rep(NA_real_, nrow(bt))
+  if (all(is.na(p_market))) {
+    po <- if ("over_odds" %in% names(bt)) odds_to_prob(bt$over_odds) else rep(NA_real_, nrow(bt))
+    pu <- if ("under_odds" %in% names(bt)) odds_to_prob(bt$under_odds) else rep(NA_real_, nrow(bt))
+    no_vig <- ifelse(!is.na(po) & !is.na(pu) & (po + pu) > 0, po / (po + pu), NA_real_)
+    p_market <- dplyr::coalesce(no_vig, po)
+  }
+
+  p_raw <- if ("prob_over" %in% names(bt)) bt$prob_over else bt$blended_prob_over
+  p_cal <- dplyr::coalesce(bt$prob_over_recal, bt$prob_over_cal, bt$prob_over, bt$blended_prob_over)
+  p_blend <- dplyr::coalesce(bt$blended_prob_over, bt$prob_over_recal, bt$prob_over_cal, bt$prob_over)
+
+  stat_col <- if ("stat_type" %in% names(bt)) "stat_type" else if ("stat" %in% names(bt)) "stat" else NA_character_
+  key <- if ("market_key" %in% names(bt)) as.character(bt$market_key) else paste(
+    as.character(bt$game_date),
+    as.character(bt$game_id %||% bt$event_id %||% ""),
+    as.character(bt$player_id %||% bt$player_name %||% ""),
+    as.character(if (!is.na(stat_col)) bt[[stat_col]] else "unknown"),
+    sprintf("%.3f", suppressWarnings(as.numeric(bt$line %||% NA_real_))),
+    as.character(bt$bookmaker %||% ""),
+    sep = "|"
+  )
+
+  bt <- bt %>%
+    mutate(
+      stat_type = tolower(as.character(if (!is.na(stat_col)) .data[[stat_col]] else "unknown")),
+      p_market = clamp_prob(p_market),
+      p_model_raw = clamp_prob(p_raw),
+      p_model_cal = clamp_prob(p_cal),
+      p_blended = clamp_prob(p_blend),
+      eval_key = as.character(key)
+    ) %>%
+    filter(!is.na(p_market), !is.na(p_model_cal), !is.na(p_blended), !is.na(p_model_raw)) %>%
+    distinct(eval_key, .keep_all = TRUE)
+  bt
+}
+
+build_splits <- function(df, cv = "walk_forward", k = 5L) {
+  dates <- sort(unique(as.Date(df$game_date)))
+  if (length(dates) < 10L) return(list())
+  out <- list()
+  if (identical(cv, "blocked_kfold")) {
+    blocks <- split(dates, cut(seq_along(dates), breaks = k, labels = FALSE, include.lowest = TRUE))
+    for (i in seq_along(blocks)) {
+      te <- as.Date(blocks[[i]])
+      tr <- dates[dates < min(te)]
+      if (length(tr) < 5L) next
+      out[[length(out) + 1L]] <- list(train_idx = which(df$game_date %in% tr), test_idx = which(df$game_date %in% te))
+    }
+  } else {
+    initial <- max(14L, floor(length(dates) * 0.6))
+    assess <- max(7L, floor(length(dates) * 0.2))
+    step <- max(1L, floor(assess / 2))
+    st <- initial + 1L
+    while ((st + assess - 1L) <= length(dates)) {
+      tr <- dates[seq_len(st - 1L)]
+      te <- dates[st:(st + assess - 1L)]
+      out[[length(out) + 1L]] <- list(train_idx = which(df$game_date %in% tr), test_idx = which(df$game_date %in% te))
+      st <- st + step
+    }
+  }
+  out
+}
+
+check_no_leakage <- function(df, splits) {
+  for (sp in splits) {
+    trd <- as.Date(df$game_date[sp$train_idx])
+    ted <- as.Date(df$game_date[sp$test_idx])
+    if (length(trd) == 0L || length(ted) == 0L) next
+    if (max(trd, na.rm = TRUE) >= min(ted, na.rm = TRUE)) return(FALSE)
+  }
+  TRUE
+}
+
+fold_predict <- function(df, splits, model) {
+  preds <- list()
+  for (sp in splits) {
+    tr <- df[sp$train_idx, , drop = FALSE]
+    te <- df[sp$test_idx, , drop = FALSE]
+    if (nrow(tr) < 50L || nrow(te) < 20L) next
+    pr <- switch(
+      model,
+      market = te$p_market,
+      model = te$p_model_cal,
+      blended = te$p_blended,
+      glm = {
+        fit <- tryCatch(suppressWarnings(stats::glm(actual_over ~ p_market + p_model_raw + line + stat_type, data = tr, family = stats::binomial())), error = function(e) NULL)
+        if (is.null(fit)) rep(NA_real_, nrow(te)) else suppressWarnings(as.numeric(stats::predict(fit, newdata = te, type = "response")))
+      }
+    )
+    preds[[length(preds) + 1L]] <- tibble(idx = sp$test_idx, pred = clamp_prob(pr), actual_over = te$actual_over)
+  }
+  out <- bind_rows(preds)
+  if (nrow(out) == 0L) return(NULL)
+  out %>% group_by(idx) %>% summarise(pred = first(pred), actual_over = first(actual_over), .groups = "drop")
+}
+
+run_eval <- function(start_date, end_date, domain = "player_props", out_dir = file.path("output", "eval_latest"), cv = "walk_forward", backtest_dir = file.path("backtest", "results"), keep_history = FALSE, history_retention = 200L, seed = 42L, perm_n = 2000L, boot_n = 1000L) {
+  bt <- load_backtest(backtest_dir, as.Date(start_date), as.Date(end_date))
+  if (nrow(bt) == 0L) stop("No resolved backtest rows available for requested date range.")
+  splits <- build_splits(bt, cv = cv)
+  if (length(splits) == 0L) stop("Insufficient date coverage for CV splits.")
+  if (!check_no_leakage(bt, splits)) stop("Leakage guard failed: training dates overlap test dates.")
+
+  methods <- list(market = "p_market", model = "p_model_cal", blended = "p_blended")
+  core <- bind_rows(lapply(names(methods), function(m) {
+    p <- bt[[methods[[m]]]]
+    y <- bt$actual_over
+    cal <- calibration_fit(p, y)
+    b <- binom_directional(p, y)
+    tibble(
+      method = m,
+      n = sum(!is.na(p) & !is.na(y)),
+      brier = brier(p, y),
+      logloss = logloss(p, y),
+      ece = ece(p, y, n_bins = 10L),
+      calibration_slope = cal$slope,
+      calibration_intercept = cal$intercept,
+      directional_accuracy = b$estimate,
+      binomial_p_value = b$p_value
+    )
+  }))
+
+  method_edges <- lapply(names(methods), function(m) {
+    p <- clamp_prob(bt[[methods[[m]]]])
+    edge <- if (identical(m, "market")) p - 0.5 else p - bt$p_market
+    list(method = m, edge = edge, prob = p)
+  })
+  names(method_edges) <- names(methods)
+
+  bucket <- bind_rows(lapply(names(methods), function(m) {
+    eb <- edge_bucket_precision(method_edges[[m]]$edge, bt$actual_over)
+    eb %>% mutate(method = m, .before = 1L)
+  }))
+
+  calib <- bind_rows(lapply(names(methods), function(m) {
+    p <- clamp_prob(bt[[methods[[m]]]])
+    y <- bt$actual_over
+    bins <- cut(p, breaks = seq(0, 1, length.out = 11), include.lowest = TRUE, labels = FALSE)
+    bind_rows(lapply(1:10, function(i) {
+      idx <- which(bins == i)
+      tibble(method = m, bin = i, predicted_mean = if (length(idx) > 0) mean(p[idx]) else NA_real_, observed_rate = if (length(idx) > 0) mean(y[idx]) else NA_real_, count = length(idx))
+    }))
+  }))
+
+  cmp_methods <- c("market", "model", "blended", "glm")
+  cmp <- bind_rows(lapply(cmp_methods, function(m) {
+    pd <- fold_predict(bt, splits, m)
+    if (is.null(pd) || nrow(pd) == 0L) {
+      return(tibble(model = m, cv_mode = cv, available = FALSE, n = 0L, brier = NA_real_, logloss = NA_real_, ece = NA_real_))
+    }
+    tibble(model = m, cv_mode = cv, available = TRUE, n = nrow(pd), brier = brier(pd$pred, pd$actual_over), logloss = logloss(pd$pred, pd$actual_over), ece = ece(pd$pred, pd$actual_over))
+  }))
+
+  paired <- bind_rows(
+    paired_logloss(bt$p_model_cal, bt$p_market, bt$actual_over) %>% mutate(test = "paired_logloss_model_vs_market", .before = 1L),
+    paired_logloss(bt$p_blended, bt$p_market, bt$actual_over) %>% mutate(test = "paired_logloss_blended_vs_market", .before = 1L),
+    paired_logloss(bt$p_blended, bt$p_model_cal, bt$actual_over) %>% mutate(test = "paired_logloss_blended_vs_model", .before = 1L)
+  )
+
+  ranking <- bind_rows(lapply(names(methods), function(m) {
+    edge <- method_edges[[m]]$edge
+    pk <- precision_at_k(edge, bt$actual_over, k_values = c(25L, 50L, 100L))
+    pk %>% mutate(method = m, metric = paste0("precision_at_", k), value = precision_at_k, detail = sprintf("n=%d", n)) %>% dplyr::select(method, metric, value, detail)
+  }))
+
+  perm <- bind_rows(
+    permutation_edge_uplift(method_edges$model$edge, bt$actual_over, n_perm = as.integer(perm_n), seed = as.integer(seed) + 11L) %>% mutate(method = "model", .before = 1L),
+    permutation_edge_uplift(method_edges$blended$edge, bt$actual_over, n_perm = as.integer(perm_n), seed = as.integer(seed) + 23L) %>% mutate(method = "blended", .before = 1L)
+  )
+
+  boot <- bind_rows(
+    bootstrap_metric_diff(bt$p_model_cal, bt$p_market, bt$actual_over, metric = "brier", n_boot = as.integer(boot_n), seed = as.integer(seed) + 101L) %>% mutate(comparison = "model_vs_market", .before = 1L),
+    bootstrap_metric_diff(bt$p_model_cal, bt$p_market, bt$actual_over, metric = "logloss", n_boot = as.integer(boot_n), seed = as.integer(seed) + 103L) %>% mutate(comparison = "model_vs_market", .before = 1L),
+    bootstrap_metric_diff(bt$p_blended, bt$p_market, bt$actual_over, metric = "brier", n_boot = as.integer(boot_n), seed = as.integer(seed) + 107L) %>% mutate(comparison = "blended_vs_market", .before = 1L),
+    bootstrap_metric_diff(bt$p_blended, bt$p_market, bt$actual_over, metric = "logloss", n_boot = as.integer(boot_n), seed = as.integer(seed) + 109L) %>% mutate(comparison = "blended_vs_market", .before = 1L)
+  )
+
+  anova_diag <- run_structure_diagnostic(bt)
+
+  clv_cols <- intersect(names(bt), c("closing_market_prob_over", "close_market_prob_over"))
+  clv_val <- if (length(clv_cols) > 0) mean(clamp_prob(bt[[clv_cols[[1]]]]) - bt$p_market, na.rm = TRUE) else NA_real_
+  clv_detail <- if (length(clv_cols) > 0) sprintf("computed_from=%s", clv_cols[[1]]) else "unavailable_no_closing_fields"
+
+  summary <- core %>%
+    pivot_longer(cols = c(n, brier, logloss, ece, calibration_slope, calibration_intercept, directional_accuracy, binomial_p_value), names_to = "metric", values_to = "value") %>%
+    rename(entity = method) %>%
+    mutate(section = "core_metrics")
+  summary <- bind_rows(
+    summary,
+    paired %>% transmute(section = "paired_tests", entity = test, metric = "diff_a_minus_b", value = diff_a_minus_b, p_value = p_value),
+    ranking %>% transmute(section = "ranking", entity = method, metric = metric, value = value, detail = detail),
+    perm %>% transmute(section = "permutation_tests", entity = method, metric = "edge_uplift_hi_vs_lo", value = observed_uplift, p_value = p_value, detail = sprintf("hi_n=%d;lo_n=%d;%s", hi_n, lo_n, detail)),
+    anova_diag %>% transmute(section = "anova_diagnostics", entity = "structure", metric = metric, value = value, detail = detail),
+    tibble(section = "clv", entity = "overall", metric = "clv_delta", value = clv_val, detail = clv_detail)
+  )
+
+  stat_tests <- bind_rows(
+    paired %>% transmute(section = "paired_tests", test = test, metric = "logloss_diff", value = diff_a_minus_b, p_value = p_value, detail = NA_character_),
+    perm %>% transmute(section = "permutation_tests", test = paste0(method, "_edge_uplift_hi_vs_lo"), metric = "uplift", value = observed_uplift, p_value = p_value, detail = sprintf("hi_n=%d;lo_n=%d;%s", hi_n, lo_n, detail)),
+    boot %>% transmute(section = "bootstrap_ci", test = paste0(comparison, "_", metric), metric = metric, value = mean_diff, p_value = NA_real_, detail = sprintf("ci=[%.6f, %.6f];n=%d;boot=%d", ci_low, ci_high, n, n_boot)),
+    anova_diag %>% transmute(section = "anova_diagnostics", test = "structure_effect", metric = metric, value = value, p_value = ifelse(metric == "p_value", value, NA_real_), detail = detail)
+  )
+
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  utils::write.csv(summary, file.path(out_dir, "metrics_summary.csv"), row.names = FALSE)
+  utils::write.csv(bucket, file.path(out_dir, "metrics_by_bucket.csv"), row.names = FALSE)
+  utils::write.csv(calib, file.path(out_dir, "calibration_plot_data.csv"), row.names = FALSE)
+  utils::write.csv(cmp, file.path(out_dir, "model_comparison.csv"), row.names = FALSE)
+  utils::write.csv(stat_tests, file.path(out_dir, "stat_tests.csv"), row.names = FALSE)
+  writeLines(
+    c(
+      sprintf("generated_utc=%s", format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")),
+      sprintf("start=%s", as.character(start_date)),
+      sprintf("end=%s", as.character(end_date)),
+      sprintf("domain=%s", as.character(domain)),
+      sprintf("cv=%s", as.character(cv)),
+      sprintf("seed=%d", as.integer(seed)),
+      sprintf("perm_n=%d", as.integer(perm_n)),
+      sprintf("boot_n=%d", as.integer(boot_n)),
+      sprintf("rows=%d", as.integer(nrow(bt))),
+      sprintf("splits=%d", as.integer(length(splits))),
+      sprintf("leakage_ok=%s", as.character(check_no_leakage(bt, splits))),
+      sprintf("clv=%s", as.character(clv_detail))
+    ),
+    file.path(out_dir, "eval_context_latest.txt")
+  )
+
+  html <- paste0(
+    "<!doctype html><html><head><meta charset='utf-8'><title>Evaluation Report</title></head><body>",
+    "<h2>Evaluation Report (Latest)</h2>",
+    "<p>Rows: ", nrow(bt), " | Splits: ", length(splits), " | CV: ", cv, "</p>",
+    "<p>Artifacts: metrics_summary.csv, metrics_by_bucket.csv, calibration_plot_data.csv, model_comparison.csv, stat_tests.csv, eval_context_latest.txt</p>",
+    "</body></html>"
+  )
+  writeLines(html, file.path(out_dir, "eval_report_latest.html"))
+
+  if (isTRUE(keep_history)) {
+    hist_root <- file.path(dirname(out_dir), "eval_history")
+    dir.create(hist_root, recursive = TRUE, showWarnings = FALSE)
+    stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+    dst <- file.path(hist_root, paste0("eval_", stamp))
+    dir.create(dst, recursive = TRUE, showWarnings = FALSE)
+    files <- list.files(out_dir, full.names = TRUE)
+    file.copy(files, file.path(dst, basename(files)), overwrite = TRUE)
+    dirs <- list.dirs(hist_root, recursive = FALSE, full.names = TRUE)
+    if (length(dirs) > history_retention) {
+      info <- file.info(dirs)
+      ord <- order(info$mtime, decreasing = TRUE)
+      drop <- dirs[ord][seq(history_retention + 1L, length(dirs))]
+      unlink(drop, recursive = TRUE, force = TRUE)
+    }
+  }
+
+  invisible(list(summary = summary, bucket = bucket, calib = calib, model_comparison = cmp, stat_tests = stat_tests, rows = nrow(bt)))
+}
+
+if (!tolower(Sys.getenv("EVALUATE_MODEL_SOURCE_ONLY", unset = "false")) %in% c("1", "true", "yes")) {
+  if (file.exists("config.R")) source("config.R")
+  opts <- parse_args(commandArgs(trailingOnly = TRUE))
+  if (is.na(as.Date(opts$start)) || is.na(as.Date(opts$end))) {
+    stop("Usage: Rscript scripts/evaluate_model.R --start=YYYY-MM-DD --end=YYYY-MM-DD [--domain=player_props] [--out=output/eval_latest] [--cv=walk_forward|blocked_kfold] [--seed=42] [--perm_n=2000] [--boot_n=1000]")
+  }
+  res <- run_eval(
+    start_date = as.Date(opts$start),
+    end_date = as.Date(opts$end),
+    domain = as.character(opts$domain %||% "player_props"),
+    out_dir = as.character(opts$out %||% file.path("output", "eval_latest")),
+    cv = as.character(opts$cv %||% "walk_forward"),
+    backtest_dir = as.character(opts$backtest_dir %||% file.path("backtest", "results")),
+    keep_history = isTRUE(opts$keep_history),
+    history_retention = as.integer(opts$history_retention %||% 200L),
+    seed = as.integer(opts$seed %||% 42L),
+    perm_n = as.integer(opts$perm_n %||% 2000L),
+    boot_n = as.integer(opts$boot_n %||% 1000L)
+  )
+  cat(sprintf("Evaluation complete: rows=%d, output=%s\n", as.integer(res$rows), as.character(opts$out)))
+}

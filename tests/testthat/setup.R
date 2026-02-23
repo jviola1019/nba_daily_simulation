@@ -137,6 +137,9 @@ tryCatch(source(file.path(project_root, "NBAmarket.R")), error = function(e) {
 tryCatch(source(file.path(project_root, "R", "always_on_site.R")), error = function(e) {
   message("Could not source always_on_site.R: ", conditionMessage(e))
 })
+tryCatch(source(file.path(project_root, "R", "postgame_accuracy.R")), error = function(e) {
+  message("Could not source postgame_accuracy.R: ", conditionMessage(e))
+})
 
 ## Source statistics/report helpers
 tryCatch(source(file.path(project_root, "R", "statistics_report.R")), error = function(e) {

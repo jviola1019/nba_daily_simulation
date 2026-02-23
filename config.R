@@ -28,8 +28,9 @@ local({
         parts <- strsplit(line, "=", fixed = TRUE)[[1]]
         key <- trimws(parts[1])
         val <- trimws(paste(parts[-1], collapse = "="))
-        ## Only set if not already in environment (env var takes precedence)
-        if (Sys.getenv(key) == "") {
+        ## Only set when truly unset. Respect explicitly-empty env vars so users
+        ## can disable a provider without editing .env files.
+        if (is.na(Sys.getenv(key, unset = NA_character_))) {
           do.call(Sys.setenv, setNames(list(val), key))
         }
       }
@@ -100,6 +101,15 @@ GATING_CALIBRATION_ENABLED <- TRUE
 GATING_CALIBRATION_METHODS <- c("logistic", "beta")
 GATING_CALIBRATION_MODEL_DIR <- file.path("calibration", "calibration_models", "gating")
 GATING_CALIBRATION_MIN_ROWS <- 75L
+## Exclude low-fidelity backtest sources (synthetic lines) from gating retraining.
+GATING_CALIBRATION_EXCLUDE_SOURCES <- c("synthetic_historical", "synthetic")
+## Minimum out-of-sample logloss gain versus identity required to keep a calibrator.
+GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT <- 0.003
+## Runtime guardrails on calibrator-induced distribution shift.
+GATING_CALIBRATION_MAX_MEAN_SHIFT <- 0.08
+GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT <- 0.15
+GATING_CALIBRATION_MIN_SPREAD_RATIO <- 0.30
+GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW <- TRUE
 
 ## Backtest label policy for pushes (stat == line).
 ## "exclude" = remove from Bernoulli metrics/calibration (recommended).
@@ -191,7 +201,10 @@ ODDS_CACHE_TTL_MINUTES <- 5
 ODDS_CACHE_TTL_MINUTES_LIVE <- 1
 
 ## Bookmaker row staleness threshold (hard-stop if all books stale)
-ODDS_STALENESS_TTL_MINUTES <- 120
+## Website-mode default freshness threshold.
+ODDS_STALENESS_TTL_MINUTES <- 15
+## Missing provider timestamps are conservatively marked stale by default.
+PROP_MISSING_TIMESTAMP_FORCE_STALE <- TRUE
 ## Hide completed/final games from active report tables
 LIVE_HIDE_FINISHED_GAMES <- TRUE
 
@@ -202,8 +215,26 @@ ODDS_API_MARKETS <- c("player_points", "player_rebounds", "player_assists")
 ODDS_API_BOOKMAKERS <- c("draftkings", "fanduel", "betmgm", "caesars")
 ## Player-prop source priority. The first source is treated as operational
 ## primary and can be promoted/failover at runtime when unavailable.
-## Supported: "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive"
-PROP_LINE_SOURCES <- c("rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
+## Supported: "bettingpros_scrape", "rotowire_scrape", "odds_api",
+## "draftkings_scrape", "csv", "snapshot_archive", "odds_api_archive",
+## "prop_odds_api", "sportsdataio_api", "synthetic_historical"
+PROP_LINE_SOURCES <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
+HISTORICAL_PROP_SOURCES <- c("bettingpros_scrape", "prop_odds_api", "sportsdataio_api", "odds_api_archive", "rotowire_scrape", "snapshot_archive", "synthetic_historical")
+## BettingPros public API settings (no user key required).
+BETTINGPROS_API_BASE_URL <- "https://api.bettingpros.com/v3"
+BETTINGPROS_PUBLIC_API_KEY <- Sys.getenv("BETTINGPROS_PUBLIC_API_KEY", unset = "CHi8Hy5CEE4khd46XNYL23dCFX96oUdw6qOt1Dnh")
+BETTINGPROS_BOOK_ID <- Sys.getenv("BETTINGPROS_BOOK_ID", unset = "12")
+BETTINGPROS_OFFERS_PAGE_LIMIT <- 10L
+BETTINGPROS_MAX_PAGES_PER_MARKET <- 40L
+BETTINGPROS_TIMEOUT_SECONDS <- 45L
+BETTINGPROS_REQUEST_DELAY_SECONDS <- 0.05
+PROP_ODDS_API_KEY <- Sys.getenv("PROP_ODDS_API_KEY", unset = "")
+SPORTSDATAIO_API_KEY <- Sys.getenv("SPORTSDATAIO_API_KEY", unset = "")
+SPORTSDATAIO_PLAYER_PROPS_URL <- "https://api.sportsdata.io/v3/nba/odds/json/PlayerPropsByDate/{date}"
+HISTORICAL_PROP_ARCHIVE_DIR <- file.path("data", "cache", "odds_api")
+HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC <- FALSE
+HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC <- TRUE
+HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS <- 1.0
 ## Auto-refresh prop CSV artifacts on each run from the selected source/cache.
 PROP_CSV_AUTO_REFRESH <- TRUE
 ## Output directory for prop CSV artifacts.
@@ -256,6 +287,14 @@ TEAM_TOTAL_SD <- 12.0
 ## Flag threshold: if aggregate player sims differ from market total by this
 ## many points, the game is flagged for review
 TEAM_TOTAL_DISCREPANCY_THRESHOLD <- 8.0
+## Clamp raw team-model probabilities relative to market to prevent
+## overconfident 0/1 pegs from sparse/unstable team simulations.
+TEAM_MODEL_MARKET_MAX_GAP <- 0.15
+
+## Team-market specific shrinkage: simulation-derived team-level probs carry
+## far less signal than individual player props.  Use high shrinkage toward
+## market to produce realistic 1-3% edges instead of degenerate 15-25% edges.
+SHRINKAGE_TEAM_MARKETS <- 0.92
 
 ## =============================================================================
 ## CORRELATION PARAMETERS
@@ -332,12 +371,17 @@ INJURY_MODE <- "sleeper"
 ## Sleeper API endpoints
 SLEEPER_PLAYERS_URL <- "https://api.sleeper.app/v1/players/nba"
 SLEEPER_CACHE_EXPIRY_HOURS <- 4
+## ESPN injuries endpoint used as a same-day override source to catch late
+## status updates (e.g., players ruled out within hours of tip).
+INJURY_ESPN_URL <- "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+INJURY_ENABLE_ESPN_OVERRIDE <- TRUE
 
 ## Injury status to availability score mapping
 INJURY_AVAILABILITY_MAP <- list(
   Active       = 1.00,
   Healthy      = 1.00,
   Probable     = 0.90,
+  Day_To_Day   = 0.75,
   Questionable = 0.65,
   Doubtful     = 0.20,
   Out          = 0.00,
@@ -391,8 +435,8 @@ PUBLISH_CALIBRATION_SLOPE_MIN <- 0.75
 PUBLISH_CALIBRATION_SLOPE_MAX <- 1.25
 PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX <- 0.20
 ## Governance anchor period (fixed benchmark window).
-PUBLISH_BENCHMARK_PERIOD_START <- as.Date("2024-10-01")
-PUBLISH_BENCHMARK_PERIOD_END <- as.Date("2025-06-30")
+PUBLISH_BENCHMARK_PERIOD_START <- as.Date("2025-10-01")
+PUBLISH_BENCHMARK_PERIOD_END <- as.Date("2026-06-30")
 ## Benchmark-book usage policy.
 SHRINKAGE_USE_BENCHMARK_BOOK <- TRUE
 SHRINKAGE_BENCHMARK_BOOK <- "draftkings"
@@ -424,10 +468,17 @@ BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS <- 30L
 BACKTEST_AUTO_BACKFILL_MAX_DATES <- 14L
 BACKTEST_AUTO_BACKFILL_SIMS <- BACKTEST_TRIALS
 BACKTEST_BACKFILL_LOG_FILE <- file.path("run_logs", "backfill_log.csv")
-BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC <- TRUE
+BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC <- FALSE
+## If historical prop odds are missing, write a parallel context-only backtest
+## from observed player stats (no synthetic lines/odds).
+BACKTEST_ALLOW_STATS_ANCHOR_FALLBACK <- TRUE
+BACKTEST_STATS_ANCHOR_WINDOW_GAMES <- 12L
+BACKTEST_STATS_ANCHOR_MIN_GAMES <- 6L
+BACKTEST_BLOWOUT_MARGIN_POINTS <- 20L
+BACKTEST_MINUTE_RESTRICTION_THRESHOLD <- 24L
 
 ## Synthetic historical prop line generation (bootstraps retraining span)
-SYNTHETIC_HISTORICAL_ENABLED <- TRUE
+SYNTHETIC_HISTORICAL_ENABLED <- FALSE
 SYNTHETIC_HISTORICAL_ROLLING_GAMES <- 10L
 SYNTHETIC_HISTORICAL_MIN_GAMES <- 5L
 
@@ -517,6 +568,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(ODDS_STALENESS_TTL_MINUTES) || ODDS_STALENESS_TTL_MINUTES <= 0) {
     errors <- c(errors, sprintf("ODDS_STALENESS_TTL_MINUTES=%s is invalid. Must be > 0.", ODDS_STALENESS_TTL_MINUTES))
   }
+  if (!is.logical(PROP_MISSING_TIMESTAMP_FORCE_STALE) || length(PROP_MISSING_TIMESTAMP_FORCE_STALE) != 1) {
+    errors <- c(errors, sprintf("PROP_MISSING_TIMESTAMP_FORCE_STALE=%s is invalid. Must be TRUE/FALSE.", PROP_MISSING_TIMESTAMP_FORCE_STALE))
+  }
   if (!is.numeric(ODDS_CACHE_TTL_MINUTES_LIVE) || ODDS_CACHE_TTL_MINUTES_LIVE < 0) {
     errors <- c(errors, sprintf("ODDS_CACHE_TTL_MINUTES_LIVE=%s is invalid. Must be >= 0.", ODDS_CACHE_TTL_MINUTES_LIVE))
   }
@@ -526,11 +580,35 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(PROP_LINE_SOURCES) || length(PROP_LINE_SOURCES) < 1) {
     errors <- c(errors, "PROP_LINE_SOURCES must be a non-empty character vector.")
   } else {
-    allowed_prop_sources <- c("rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "synthetic_historical")
+    allowed_prop_sources <- c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "synthetic_historical", "odds_api_archive", "prop_odds_api", "sportsdataio_api")
     bad_prop_sources <- setdiff(tolower(PROP_LINE_SOURCES), allowed_prop_sources)
     if (length(bad_prop_sources) > 0) {
       errors <- c(errors, sprintf("PROP_LINE_SOURCES has unsupported source(s): %s", paste(bad_prop_sources, collapse = ", ")))
     }
+  }
+  if (!is.character(HISTORICAL_PROP_SOURCES) || length(HISTORICAL_PROP_SOURCES) < 1) {
+    errors <- c(errors, "HISTORICAL_PROP_SOURCES must be a non-empty character vector.")
+  } else {
+    allowed_hist_sources <- c("bettingpros_scrape", "odds_api_archive", "prop_odds_api", "sportsdataio_api", "rotowire_scrape", "snapshot_archive", "synthetic_historical", "csv", "odds_api", "draftkings_scrape")
+    bad_hist_sources <- setdiff(tolower(HISTORICAL_PROP_SOURCES), allowed_hist_sources)
+    if (length(bad_hist_sources) > 0) {
+      errors <- c(errors, sprintf("HISTORICAL_PROP_SOURCES has unsupported source(s): %s", paste(bad_hist_sources, collapse = ", ")))
+    }
+  }
+  if (!is.character(HISTORICAL_PROP_ARCHIVE_DIR) || length(HISTORICAL_PROP_ARCHIVE_DIR) != 1 || !nzchar(HISTORICAL_PROP_ARCHIVE_DIR)) {
+    errors <- c(errors, "HISTORICAL_PROP_ARCHIVE_DIR must be a single non-empty path string.")
+  }
+  if (!is.logical(HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC) || length(HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC) != 1) {
+    errors <- c(errors, sprintf("HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC=%s is invalid. Must be TRUE/FALSE.", HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC))
+  }
+  if (!is.logical(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) || length(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) != 1) {
+    errors <- c(errors, sprintf("HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC=%s is invalid. Must be TRUE/FALSE.", HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC))
+  }
+  if (!is.numeric(HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS) || HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS < 0) {
+    errors <- c(errors, sprintf("HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS=%s is invalid. Must be >= 0.", HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS))
+  }
+  if (!is.character(SPORTSDATAIO_PLAYER_PROPS_URL) || length(SPORTSDATAIO_PLAYER_PROPS_URL) != 1 || !nzchar(SPORTSDATAIO_PLAYER_PROPS_URL)) {
+    errors <- c(errors, "SPORTSDATAIO_PLAYER_PROPS_URL must be a single non-empty URL template.")
   }
   if (!is.logical(CSV_FALLBACK_ALLOW_UNDATED_GENERIC) || length(CSV_FALLBACK_ALLOW_UNDATED_GENERIC) != 1) {
     errors <- c(errors, sprintf("CSV_FALLBACK_ALLOW_UNDATED_GENERIC=%s is invalid. Must be TRUE/FALSE.", CSV_FALLBACK_ALLOW_UNDATED_GENERIC))
@@ -710,8 +788,32 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(GATING_CALIBRATION_MIN_ROWS) || GATING_CALIBRATION_MIN_ROWS < 30) {
     errors <- c(errors, sprintf("GATING_CALIBRATION_MIN_ROWS=%s is invalid. Must be >= 30.", GATING_CALIBRATION_MIN_ROWS))
   }
+  if (!is.character(GATING_CALIBRATION_EXCLUDE_SOURCES)) {
+    errors <- c(errors, "GATING_CALIBRATION_EXCLUDE_SOURCES must be a character vector.")
+  }
+  if (!is.numeric(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT) || GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT < 0) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT=%s is invalid. Must be >= 0.", GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT))
+  }
+  if (!is.numeric(GATING_CALIBRATION_MAX_MEAN_SHIFT) || GATING_CALIBRATION_MAX_MEAN_SHIFT <= 0 || GATING_CALIBRATION_MAX_MEAN_SHIFT >= 0.5) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_MAX_MEAN_SHIFT=%s is invalid. Must be in (0, 0.5).", GATING_CALIBRATION_MAX_MEAN_SHIFT))
+  }
+  if (!is.numeric(GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT) || GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT <= 0 || GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT >= 0.5) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT=%s is invalid. Must be in (0, 0.5).", GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT))
+  }
+  if (!is.numeric(GATING_CALIBRATION_MIN_SPREAD_RATIO) || GATING_CALIBRATION_MIN_SPREAD_RATIO < 0 || GATING_CALIBRATION_MIN_SPREAD_RATIO > 1) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_MIN_SPREAD_RATIO=%s is invalid. Must be in [0, 1].", GATING_CALIBRATION_MIN_SPREAD_RATIO))
+  }
+  if (!is.logical(GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW) || length(GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW) != 1) {
+    errors <- c(errors, sprintf("GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW=%s is invalid. Must be TRUE/FALSE.", GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW))
+  }
   if (!is.logical(GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK) || length(GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK) != 1) {
     errors <- c(errors, sprintf("GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK=%s is invalid. Must be TRUE/FALSE.", GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK))
+  }
+  if (!is.numeric(TEAM_MODEL_MARKET_MAX_GAP) || TEAM_MODEL_MARKET_MAX_GAP <= 0 || TEAM_MODEL_MARKET_MAX_GAP >= 1) {
+    errors <- c(errors, sprintf("TEAM_MODEL_MARKET_MAX_GAP=%s is invalid. Must be in (0, 1).", TEAM_MODEL_MARKET_MAX_GAP))
+  }
+  if (!is.numeric(SHRINKAGE_TEAM_MARKETS) || SHRINKAGE_TEAM_MARKETS < 0 || SHRINKAGE_TEAM_MARKETS > 1) {
+    errors <- c(errors, sprintf("SHRINKAGE_TEAM_MARKETS=%s is invalid. Must be in [0, 1].", SHRINKAGE_TEAM_MARKETS))
   }
   if (!is.logical(RESEARCH_PENDING_SHRINKAGE_ENABLE) || length(RESEARCH_PENDING_SHRINKAGE_ENABLE) != 1) {
     errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_ENABLE=%s is invalid. Must be TRUE/FALSE.", RESEARCH_PENDING_SHRINKAGE_ENABLE))

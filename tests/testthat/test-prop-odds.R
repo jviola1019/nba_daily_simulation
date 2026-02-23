@@ -312,6 +312,360 @@ test_that("load_prop_odds_from_snapshot loads archived snapshot props", {
   expect_equal(tolower(as.character(out$source[[1]])), "snapshot_archive")
 })
 
+test_that("load_prop_odds_from_odds_api_archive maps event rows via team markets metadata", {
+  skip_if_not(exists("load_prop_odds_from_odds_api_archive", mode = "function"))
+
+  td <- tempfile("odds_archive_map_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  prop_rows <- tibble::tibble(
+    player_name = "Archive Player",
+    stat = "points",
+    line = 22.5,
+    over_odds = -110,
+    under_odds = -110,
+    sportsbook = "draftkings",
+    event_id = "evt_archive_1",
+    source = "odds_api"
+  )
+  saveRDS(prop_rows, file.path(td, "evt_archive_1.rds"))
+
+  team_rows <- tibble::tibble(
+    event_id = "evt_archive_1",
+    game_id = "evt_archive_1",
+    commence_time_utc = "2026-01-15T23:00:00Z",
+    home_team = "Boston Celtics",
+    away_team = "Miami Heat",
+    market_type = "h2h",
+    side = "home",
+    line = NA_real_,
+    odds = -120,
+    bookmaker = "draftkings",
+    last_update_utc = "2026-01-15T12:00:00Z",
+    source = "odds_api"
+  )
+  saveRDS(team_rows, file.path(td, "team_markets_2026-01-15.rds"))
+
+  out <- load_prop_odds_from_odds_api_archive(
+    date = as.Date("2026-01-15"),
+    archive_dir = td,
+    schedule_tbl = tibble::tibble()
+  )
+
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 1)
+  expect_equal(as.character(out$player_name[[1]]), "Archive Player")
+  expect_equal(as.character(out$home_team[[1]]), "Boston Celtics")
+  expect_equal(as.character(out$away_team[[1]]), "Miami Heat")
+  expect_equal(tolower(as.character(out$source[[1]])), "odds_api_archive")
+})
+
+test_that("backfill_historical_prop_lines skips key-only providers when keys are missing", {
+  skip_if_not(exists("backfill_historical_prop_lines", mode = "function"))
+
+  td <- tempfile("hist_backfill_no_key_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  old_prop_key <- if (exists("PROP_ODDS_API_KEY", inherits = TRUE)) get("PROP_ODDS_API_KEY", envir = .GlobalEnv) else NULL
+  old_sdio_key <- if (exists("SPORTSDATAIO_API_KEY", inherits = TRUE)) get("SPORTSDATAIO_API_KEY", envir = .GlobalEnv) else NULL
+  old_odds_key <- if (exists("ODDS_API_KEY", inherits = TRUE)) get("ODDS_API_KEY", envir = .GlobalEnv) else NULL
+  old_prop_loader <- if (exists("load_prop_odds_from_prop_odds_api", mode = "function")) get("load_prop_odds_from_prop_odds_api", mode = "function") else NULL
+  old_sdio_loader <- if (exists("load_prop_odds_from_sportsdataio_api", mode = "function")) get("load_prop_odds_from_sportsdataio_api", mode = "function") else NULL
+  old_arch_loader <- if (exists("load_prop_odds_from_odds_api_archive", mode = "function")) get("load_prop_odds_from_odds_api_archive", mode = "function") else NULL
+
+  prop_api_calls <- 0L
+  sdio_api_calls <- 0L
+
+  assign("PROP_ODDS_API_KEY", "", envir = .GlobalEnv)
+  assign("SPORTSDATAIO_API_KEY", "", envir = .GlobalEnv)
+  assign("ODDS_API_KEY", "", envir = .GlobalEnv)
+  assign("load_prop_odds_from_prop_odds_api", function(date = Sys.Date(), ...) {
+    prop_api_calls <<- prop_api_calls + 1L
+    tibble::tibble()
+  }, envir = .GlobalEnv)
+  assign("load_prop_odds_from_sportsdataio_api", function(date = Sys.Date(), ...) {
+    sdio_api_calls <<- sdio_api_calls + 1L
+    tibble::tibble()
+  }, envir = .GlobalEnv)
+  assign("load_prop_odds_from_odds_api_archive", function(date = Sys.Date(), ...) {
+    tibble::tibble(
+      event_id = "evt_hist",
+      game_id = "evt_hist",
+      commence_time_utc = "2026-01-10T23:00:00Z",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      player_id = NA_character_,
+      player_name = "Archive Fallback",
+      team = "BOS",
+      stat_type = "points",
+      line = 24.5,
+      odds_over = -110,
+      odds_under = -110,
+      bookmaker = "archive",
+      last_update_utc = "2026-01-10T12:00:00Z",
+      source = "odds_api_archive"
+    )
+  }, envir = .GlobalEnv)
+
+  on.exit({
+    if (is.null(old_prop_key)) rm("PROP_ODDS_API_KEY", envir = .GlobalEnv) else assign("PROP_ODDS_API_KEY", old_prop_key, envir = .GlobalEnv)
+    if (is.null(old_sdio_key)) rm("SPORTSDATAIO_API_KEY", envir = .GlobalEnv) else assign("SPORTSDATAIO_API_KEY", old_sdio_key, envir = .GlobalEnv)
+    if (is.null(old_odds_key)) rm("ODDS_API_KEY", envir = .GlobalEnv) else assign("ODDS_API_KEY", old_odds_key, envir = .GlobalEnv)
+    if (!is.null(old_prop_loader)) assign("load_prop_odds_from_prop_odds_api", old_prop_loader, envir = .GlobalEnv)
+    if (!is.null(old_sdio_loader)) assign("load_prop_odds_from_sportsdataio_api", old_sdio_loader, envir = .GlobalEnv)
+    if (!is.null(old_arch_loader)) assign("load_prop_odds_from_odds_api_archive", old_arch_loader, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  res <- backfill_historical_prop_lines(
+    start_date = as.Date("2026-01-10"),
+    end_date = as.Date("2026-01-11"),
+    cache_dir = td,
+    source_order = c("prop_odds_api", "sportsdataio_api", "odds_api_archive"),
+    allow_synthetic = FALSE
+  )
+
+  expect_true(is.data.frame(res))
+  expect_equal(nrow(res), 2)
+  expect_true(all(res$source == "odds_api_archive"))
+  expect_equal(prop_api_calls, 0L)
+  expect_equal(sdio_api_calls, 0L)
+  expect_true(all(file.exists(res$cache_file)))
+})
+
+test_that(".bettingpros_extract_api_key_from_js parses embedded key", {
+  skip_if_not(exists(".bettingpros_extract_api_key_from_js", mode = "function"))
+  js <- 'const cfg={"headers":{"x-api-key":"PUBLIC_TEST_KEY_123"}};'
+  out <- .bettingpros_extract_api_key_from_js(js)
+  expect_equal(out, "PUBLIC_TEST_KEY_123")
+})
+
+test_that(".bettingpros_parse_offer_rows normalizes over/under lines by book", {
+  skip_if_not(exists(".bettingpros_parse_offer_rows", mode = "function"))
+
+  events_tbl <- tibble::tibble(
+    event_id = "evt_bp_1",
+    game_id = "evt_bp_1",
+    commence_time_utc = "2026-02-11T00:00:00Z",
+    home_team = "Cleveland Cavaliers",
+    away_team = "Washington Wizards"
+  )
+  market_lookup <- tibble::tibble(
+    market_id = "156",
+    stat_type = "points"
+  )
+  books_lookup <- list("12" = "DraftKings")
+  offers <- list(
+    list(
+      event_id = "evt_bp_1",
+      market_id = "156",
+      player_id = "5988",
+      participants = list(
+        list(
+          id = "5988",
+          name = "Bilal Coulibaly",
+          player = list(team = "WAS")
+        )
+      ),
+      selections = list(
+        list(
+          selection = "over",
+          books = list(
+            list(
+              id = 12,
+              lines = list(
+                list(line = 10.5, cost = -112, updated = "2026-02-11 20:00:00", active = TRUE, main = TRUE)
+              )
+            )
+          )
+        ),
+        list(
+          selection = "under",
+          books = list(
+            list(
+              id = 12,
+              lines = list(
+                list(line = 10.5, cost = -108, updated = "2026-02-11 20:00:05", active = TRUE, main = TRUE)
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+
+  out <- .bettingpros_parse_offer_rows(
+    offers = offers,
+    events_tbl = events_tbl,
+    market_lookup = market_lookup,
+    books_lookup = books_lookup
+  )
+
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 1)
+  expect_equal(as.character(out$player_name[[1]]), "Bilal Coulibaly")
+  expect_equal(as.character(out$stat_type[[1]]), "points")
+  expect_equal(as.numeric(out$line[[1]]), 10.5, tolerance = 1e-9)
+  expect_equal(as.numeric(out$odds_over[[1]]), -112)
+  expect_equal(as.numeric(out$odds_under[[1]]), -108)
+  expect_equal(as.character(out$bookmaker[[1]]), "DraftKings")
+})
+
+test_that("backfill_historical_prop_lines can source from bettingpros_scrape", {
+  skip_if_not(exists("backfill_historical_prop_lines", mode = "function"))
+  skip_if_not(exists("load_prop_odds_from_bettingpros", mode = "function"))
+
+  td <- tempfile("hist_backfill_bp_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  old_loader <- get("load_prop_odds_from_bettingpros", mode = "function")
+  on.exit(assign("load_prop_odds_from_bettingpros", old_loader, envir = .GlobalEnv), add = TRUE)
+
+  assign("load_prop_odds_from_bettingpros", function(date = Sys.Date(), ...) {
+    tibble::tibble(
+      event_id = "evt_bp_hist",
+      game_id = "evt_bp_hist",
+      commence_time_utc = "2026-01-10T23:00:00Z",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      player_id = "p_bp_hist",
+      player_name = "Backfill BettingPros",
+      team = "BOS",
+      stat_type = "points",
+      line = 24.5,
+      odds_over = -110,
+      odds_under = -110,
+      bookmaker = "DraftKings",
+      last_update_utc = "2026-01-10T12:00:00Z",
+      source = "bettingpros_scrape"
+    )
+  }, envir = .GlobalEnv)
+
+  res <- backfill_historical_prop_lines(
+    start_date = as.Date("2026-01-10"),
+    end_date = as.Date("2026-01-10"),
+    cache_dir = td,
+    source_order = c("bettingpros_scrape"),
+    allow_synthetic = FALSE
+  )
+
+  expect_true(is.data.frame(res))
+  expect_equal(nrow(res), 1)
+  expect_equal(as.character(res$source[[1]]), "bettingpros_scrape")
+  expect_true(file.exists(as.character(res$cache_file[[1]])))
+})
+
+test_that("scrape_prop_lines keeps rows when event IDs are not provider-aligned", {
+  skip_if_not(exists("scrape_prop_lines", mode = "function"))
+  skip_if_not(exists("load_prop_odds_from_bettingpros", mode = "function"))
+
+  old_sources <- if (exists("PROP_LINE_SOURCES", inherits = TRUE)) {
+    get("PROP_LINE_SOURCES", envir = .GlobalEnv)
+  } else {
+    NULL
+  }
+  old_loader <- get("load_prop_odds_from_bettingpros", mode = "function")
+  on.exit({
+    if (is.null(old_sources)) {
+      rm("PROP_LINE_SOURCES", envir = .GlobalEnv)
+    } else {
+      assign("PROP_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+    }
+    assign("load_prop_odds_from_bettingpros", old_loader, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PROP_LINE_SOURCES", c("bettingpros_scrape"), envir = .GlobalEnv)
+  assign("load_prop_odds_from_bettingpros", function(date = Sys.Date(), ...) {
+    out <- tibble::tibble(
+      event_id = "bp_evt_1",
+      game_id = "bp_evt_1",
+      commence_time_utc = "2026-02-19T23:00:00Z",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      player_id = "bp_player_1",
+      player_name = "Test Player",
+      team = "BOS",
+      stat_type = "points",
+      line = 21.5,
+      odds_over = -110,
+      odds_under = -110,
+      bookmaker = "DraftKings",
+      last_update_utc = "2026-02-19T12:00:00Z",
+      source = "bettingpros_scrape"
+    )
+    attr(out, "event_ids_aligned") <- FALSE
+    out
+  }, envir = .GlobalEnv)
+
+  out <- scrape_prop_lines(
+    book = "DraftKings",
+    date = as.Date("2026-02-19"),
+    event_ids = c("schedule_evt_123"),
+    allow_empty = FALSE,
+    force_refresh = TRUE
+  )
+
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 1)
+  expect_equal(as.character(out$event_id[[1]]), "bp_evt_1")
+  expect_equal(as.character(attr(out, "active_prop_source")), "bettingpros_scrape")
+})
+
+test_that("scrape_prop_lines drops rows when IDs are declared aligned but mismatched", {
+  skip_if_not(exists("scrape_prop_lines", mode = "function"))
+  skip_if_not(exists("load_prop_odds_from_bettingpros", mode = "function"))
+
+  old_sources <- if (exists("PROP_LINE_SOURCES", inherits = TRUE)) {
+    get("PROP_LINE_SOURCES", envir = .GlobalEnv)
+  } else {
+    NULL
+  }
+  old_loader <- get("load_prop_odds_from_bettingpros", mode = "function")
+  on.exit({
+    if (is.null(old_sources)) {
+      rm("PROP_LINE_SOURCES", envir = .GlobalEnv)
+    } else {
+      assign("PROP_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+    }
+    assign("load_prop_odds_from_bettingpros", old_loader, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PROP_LINE_SOURCES", c("bettingpros_scrape"), envir = .GlobalEnv)
+  assign("load_prop_odds_from_bettingpros", function(date = Sys.Date(), ...) {
+    out <- tibble::tibble(
+      event_id = "aligned_evt_1",
+      game_id = "aligned_evt_1",
+      commence_time_utc = "2026-02-19T23:00:00Z",
+      home_team = "Boston Celtics",
+      away_team = "Miami Heat",
+      player_id = "bp_player_1",
+      player_name = "Test Player",
+      team = "BOS",
+      stat_type = "points",
+      line = 21.5,
+      odds_over = -110,
+      odds_under = -110,
+      bookmaker = "DraftKings",
+      last_update_utc = "2026-02-19T12:00:00Z",
+      source = "bettingpros_scrape"
+    )
+    attr(out, "event_ids_aligned") <- TRUE
+    out
+  }, envir = .GlobalEnv)
+
+  out <- scrape_prop_lines(
+    book = "DraftKings",
+    date = as.Date("2026-02-19"),
+    event_ids = c("different_schedule_event"),
+    allow_empty = TRUE,
+    force_refresh = TRUE
+  )
+
+  expect_true(is.null(out) || (is.data.frame(out) && nrow(out) == 0))
+})
+
 ## =============================================================================
 ## .nba_market_map tests
 ## =============================================================================

@@ -32,16 +32,24 @@ local({
 })
 
 .parse_utc_timestamp <- function(x) {
-  suppressWarnings(as.POSIXct(
-    as.character(x),
-    tz = "UTC",
-    tryFormats = c(
-      "%Y-%m-%dT%H:%M:%OSZ",
-      "%Y-%m-%dT%H:%M:%S%z",
-      "%Y-%m-%d %H:%M:%OS",
-      "%Y-%m-%d %H:%M:%S"
+  vals <- as.character(x %||% NA_character_)
+  out <- rep(as.POSIXct(NA_real_, origin = "1970-01-01", tz = "UTC"), length(vals))
+  for (i in seq_along(vals)) {
+    out[[i]] <- tryCatch(
+      suppressWarnings(as.POSIXct(
+        vals[[i]],
+        tz = "UTC",
+        tryFormats = c(
+          "%Y-%m-%dT%H:%M:%OSZ",
+          "%Y-%m-%dT%H:%M:%S%z",
+          "%Y-%m-%d %H:%M:%OS",
+          "%Y-%m-%d %H:%M:%S"
+        )
+      )),
+      error = function(e) as.POSIXct(NA_real_, origin = "1970-01-01", tz = "UTC")
     )
-  ))
+  }
+  out
 }
 
 .is_parseable_utc <- function(x) {
@@ -69,6 +77,13 @@ local({
     last_update_utc = lu,
     is_stale = as.logical(st_final)
   )
+}
+
+.prop_missing_timestamp_force_stale <- function() {
+  if (exists("PROP_MISSING_TIMESTAMP_FORCE_STALE")) {
+    return(isTRUE(PROP_MISSING_TIMESTAMP_FORCE_STALE))
+  }
+  FALSE
 }
 
 .is_american_odds_col <- function(col_name) {
@@ -102,6 +117,7 @@ local({
 
 .display_name_for_col <- function(col_name) {
   nm <- as.character(col_name %||% "")
+  if (!nzchar(trimws(nm)) || toupper(trimws(nm)) %in% c("NA", "NULL")) return("column")
   hit <- .col_display_names[nm]
   if (length(hit) == 0 || is.na(hit[[1]]) || !nzchar(hit[[1]])) {
     return(nm)
@@ -109,7 +125,7 @@ local({
   as.character(hit[[1]])
 }
 
-normalize_player_display <- function(prop_probs) {
+normalize_player_display <- function(prop_probs, ref_time = Sys.time()) {
   if (is.null(prop_probs) || nrow(prop_probs) == 0) return(tibble())
   df <- prop_probs
 
@@ -124,17 +140,66 @@ normalize_player_display <- function(prop_probs) {
   if (!"last_update_utc" %in% names(df) && "last_update" %in% names(df)) df$last_update_utc <- df$last_update
   if (!"last_update_utc" %in% names(df)) df$last_update_utc <- NA_character_
   if (!"is_stale" %in% names(df)) df$is_stale <- NA
+  ts_missing_existing <- if ("timestamp_missing" %in% names(df)) as.logical(df$timestamp_missing) else rep(FALSE, nrow(df))
   stale <- .cohere_stale_fields(df$last_update_utc, df$is_stale)
   df$last_update_utc <- stale$last_update_utc
   df$is_stale <- stale$is_stale
+  ts <- .parse_utc_timestamp(df$last_update_utc)
+  ts_missing_existing[is.na(ts_missing_existing)] <- FALSE
+  df$timestamp_missing <- as.logical(ts_missing_existing | is.na(ts))
+  ## ISSUE 4/5: Use a single reference time for all age calculations
+  df$age_minutes <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
+  if (.prop_missing_timestamp_force_stale()) {
+    df$is_stale <- as.logical(df$is_stale | df$timestamp_missing)
+  } else {
+    df$is_stale <- as.logical(df$is_stale)
+  }
+  df$last_update_utc[is.na(ts)] <- "missing"
+
+  ## ISSUE 3: Collapse probability chain to final model prob
+  if (!"model_prob_over_final" %in% names(df)) {
+    df$model_prob_over_final <- suppressWarnings(as.numeric(dplyr::coalesce(
+      if ("prob_over_recal" %in% names(df)) as.numeric(df$prob_over_recal) else NA_real_,
+      if ("blended_prob_over" %in% names(df)) as.numeric(df$blended_prob_over) else NA_real_,
+      if ("prob_over_cal" %in% names(df)) as.numeric(df$prob_over_cal) else NA_real_,
+      if ("prob_over" %in% names(df)) as.numeric(df$prob_over) else NA_real_
+    )))
+  }
+  if (!"model_prob_under_final" %in% names(df)) {
+    df$model_prob_under_final <- suppressWarnings(as.numeric(dplyr::coalesce(
+      if ("prob_under_recal" %in% names(df)) as.numeric(df$prob_under_recal) else NA_real_,
+      if ("blended_prob_under" %in% names(df)) as.numeric(df$blended_prob_under) else NA_real_,
+      if ("prob_under" %in% names(df)) as.numeric(df$prob_under) else NA_real_
+    )))
+  }
+
+  ## ISSUE 1: Add row_id hash for unique identification
+  df$row_id <- vapply(seq_len(nrow(df)), function(i) {
+    key <- paste(
+      as.character(df$player_name[i] %||% ""),
+      as.character(df$stat_type[i] %||% ""),
+      as.character(df$line[i] %||% ""),
+      as.character(df$bookmaker[i] %||% ""),
+      as.character(df$last_update_utc[i] %||% ""),
+      sep = "|"
+    )
+    if (requireNamespace("digest", quietly = TRUE)) {
+      substr(digest::digest(key, algo = "md5"), 1, 12)
+    } else {
+      sprintf("r%d", i)
+    }
+  }, character(1))
 
   keep <- c(
     "game_id", "matchup", "player_id", "player_name", "team", "opponent",
     "stat_type", "line",
     "odds_over", "odds_under",
-    "prob_over", "prob_over_cal", "market_prob_over", "blended_prob_over", "prob_over_recal", "ev_over", "stake_units_over", "stake_usd_over",
-    "prob_under", "market_prob_under", "blended_prob_under", "prob_under_recal", "ev_under", "stake_units_under", "stake_usd_under",
-    "bookmaker", "last_update_utc", "is_stale"
+    "model_prob_over_final", "market_prob_over", "ev_over", "stake_units_over", "stake_usd_over",
+    "model_prob_under_final", "market_prob_under", "ev_under", "stake_units_under", "stake_usd_under",
+    "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal",
+    "prob_under", "blended_prob_under", "prob_under_recal",
+    "bookmaker", "last_update_utc", "is_stale", "timestamp_missing", "age_minutes",
+    "row_id"
   )
 
   df %>%
@@ -142,12 +207,22 @@ normalize_player_display <- function(prop_probs) {
     dplyr::select(dplyr::any_of(keep))
 }
 
-build_player_prop_table <- function(prop_probs) {
-  normalize_player_display(prop_probs)
+build_player_prop_table <- function(prop_probs, ref_time = Sys.time()) {
+  normalize_player_display(prop_probs, ref_time = ref_time)
 }
 
 build_player_recommendations <- function(player_table) {
-  if (is.null(player_table) || nrow(player_table) == 0) return(tibble())
+  .empty_player_recs <- function() {
+    tibble(
+      game_id = character(), market_key = character(), market_type = character(),
+      stat_type = character(), recommendation_type = character(), selection = character(),
+      side = character(), line = numeric(), odds = numeric(), market_prob = numeric(),
+      model_prob = numeric(), ev = numeric(), edge = numeric(), stake_units = numeric(),
+      stake_usd = numeric(), bookmaker = character(), last_update_utc = character(),
+      is_stale = logical()
+    )
+  }
+  if (is.null(player_table) || nrow(player_table) == 0) return(.empty_player_recs())
   n <- nrow(player_table)
   num_col <- function(nm) {
     if (nm %in% names(player_table)) suppressWarnings(as.numeric(player_table[[nm]])) else rep(NA_real_, n)
@@ -215,7 +290,7 @@ build_player_recommendations <- function(player_table) {
     arrange(desc(ev))
 }
 
-build_team_market_table <- function(team_market_table) {
+build_team_market_table <- function(team_market_table, ref_time = Sys.time()) {
   if (is.null(team_market_table) || nrow(team_market_table) == 0) return(tibble())
 
   out <- team_market_table %>%
@@ -227,18 +302,39 @@ build_team_market_table <- function(team_market_table) {
     ) %>%
     dplyr::select(dplyr::any_of(c(
       "event_id", "game_id", "home_team", "away_team", "market_type", "side", "line", "odds",
-      "market_prob", "model_prob", "blended_prob", "ev", "edge", "stake_units", "stake_usd",
+      "raw_implied_prob", "no_vig_prob", "final_market_prob", "vig_unknown",
+      "market_prob", "raw_model_prob", "model_prob", "blended_prob", "ev", "edge", "stake_units", "stake_usd",
       "bookmaker", "last_update_utc", "is_stale"
     ))) %>%
     arrange(desc(ev))
   stale <- .cohere_stale_fields(out$last_update_utc, out$is_stale)
   out$last_update_utc <- stale$last_update_utc
   out$is_stale <- stale$is_stale
+  ts_missing_existing <- if ("timestamp_missing" %in% names(out)) as.logical(out$timestamp_missing) else rep(FALSE, nrow(out))
+  ts <- .parse_utc_timestamp(out$last_update_utc)
+  ts_missing_existing[is.na(ts_missing_existing)] <- FALSE
+  out$timestamp_missing <- as.logical(ts_missing_existing | is.na(ts))
+  out$age_minutes <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
+  if (.prop_missing_timestamp_force_stale()) {
+    out$is_stale <- as.logical(out$is_stale | out$timestamp_missing)
+  } else {
+    out$is_stale <- as.logical(out$is_stale)
+  }
+  out$last_update_utc[is.na(ts)] <- "missing"
   out
 }
 
 build_team_recommendations <- function(team_table) {
-  if (is.null(team_table) || nrow(team_table) == 0) return(tibble())
+  .empty_team_recs <- function() {
+    tibble(
+      game_id = character(), market_key = character(), market_type = character(),
+      recommendation_type = character(), selection = character(), side = character(),
+      line = numeric(), odds = numeric(), market_prob = numeric(), model_prob = numeric(),
+      ev = numeric(), edge = numeric(), stake_units = numeric(), stake_usd = numeric(),
+      bookmaker = character(), last_update_utc = character(), is_stale = logical()
+    )
+  }
+  if (is.null(team_table) || nrow(team_table) == 0) return(.empty_team_recs())
 
   team_table %>%
     filter(!is.na(ev), ev > 0) %>%
@@ -335,6 +431,8 @@ build_data_quality_panel <- function(all_props, team_table, excluded_rows, fresh
 
   stale_props <- if ("is_stale" %in% names(props)) sum(props$is_stale, na.rm = TRUE) else 0
   stale_teams <- if ("is_stale" %in% names(teams)) sum(teams$is_stale, na.rm = TRUE) else 0
+  ts_missing_props <- if ("timestamp_missing" %in% names(props)) sum(as.logical(props$timestamp_missing), na.rm = TRUE) else NA_integer_
+  ts_missing_teams <- if ("timestamp_missing" %in% names(teams)) sum(as.logical(teams$timestamp_missing), na.rm = TRUE) else NA_integer_
 
   excl_counts <- if (nrow(excluded) > 0 && "exclusion_reason" %in% names(excluded)) {
     excluded %>% count(exclusion_reason, sort = TRUE)
@@ -353,7 +451,13 @@ build_data_quality_panel <- function(all_props, team_table, excluded_rows, fresh
     coverage_html = if (nrow(book_cov) > 0) as_raw_html(render_table_gt(book_cov, title = "Bookmaker Coverage")) else "<p>No bookmaker coverage data.</p>",
     excluded_html = if (nrow(excl_counts) > 0) as_raw_html(render_table_gt(excl_counts, title = "Excluded Rows by Reason")) else "<p>No exclusions.</p>",
     freshness_line = freshness_line,
-    stale_line = sprintf("stale rows flagged: player props %d | team markets %d", stale_props, stale_teams)
+    stale_line = sprintf(
+      "stale rows flagged: player props %d | team markets %d | timestamp_missing: player props %s | team markets %s",
+      stale_props,
+      stale_teams,
+      ifelse(is.na(ts_missing_props), "n/a", as.character(ts_missing_props)),
+      ifelse(is.na(ts_missing_teams), "n/a", as.character(ts_missing_teams))
+    )
   )
 }
 
@@ -524,7 +628,7 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   df
 }
 
-.collect_player_table <- function(results) {
+.collect_player_table <- function(results, ref_time = Sys.time()) {
   props <- map_dfr(results$results %||% list(), function(game) {
     if (!is.null(game$prop_probs) && nrow(game$prop_probs) > 0) {
       game$prop_probs %>%
@@ -537,7 +641,7 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
         )
     }
   })
-  build_player_prop_table(.flatten_list_columns(props))
+  build_player_prop_table(.flatten_list_columns(props), ref_time = ref_time)
 }
 
 .collect_live_table <- function(results) {
@@ -701,6 +805,17 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
       stale <- .cohere_stale_fields(.$last_update_utc, .$is_stale)
       .$last_update_utc <- stale$last_update_utc
       .$is_stale <- stale$is_stale
+      ts_missing_existing <- if ("timestamp_missing" %in% names(.)) as.logical(.$timestamp_missing) else rep(FALSE, nrow(.))
+      ts <- .parse_utc_timestamp(.$last_update_utc)
+      ts_missing_existing[is.na(ts_missing_existing)] <- FALSE
+      .$timestamp_missing <- as.logical(ts_missing_existing | is.na(ts))
+      .$age_minutes <- suppressWarnings(as.numeric(difftime(Sys.time(), ts, units = "mins")))
+      if (.prop_missing_timestamp_force_stale()) {
+        .$is_stale <- as.logical(.$is_stale | .$timestamp_missing)
+      } else {
+        .$is_stale <- as.logical(.$is_stale)
+      }
+      .$last_update_utc[is.na(ts)] <- "missing"
       .
     } %>%
     arrange(desc(ev))
@@ -725,7 +840,7 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
 
 .freshness_summary <- function(df, col = "last_update_utc") {
   if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) return(list(min = NA_real_, median = NA_real_, max = NA_real_, n = 0L))
-  ts <- suppressWarnings(as.POSIXct(df[[col]], tz = "UTC"))
+  ts <- .parse_utc_timestamp(df[[col]])
   ages <- suppressWarnings(as.numeric(difftime(Sys.time(), ts, units = "mins")))
   ages <- ages[is.finite(ages)]
   if (length(ages) == 0) return(list(min = NA_real_, median = NA_real_, max = NA_real_, n = 0L))
@@ -893,9 +1008,15 @@ validate_outputs <- function(props_df,
   market_prob_over = "Market P(Over)",
   blended_prob_over = "Blended P(Over)", ev_over = "EV Over",
   stake_units_over = "Stake (U)", stake_usd_over = "Stake ($)",
+  raw_implied_prob_over = "Raw Implied P(Over)",
+  no_vig_prob_over = "No-Vig P(Over)",
+  final_market_prob_over = "Final Market P(Over)",
   prob_under = "Model P(Under)",
   market_prob_under = "Market P(Under)",
   blended_prob_under = "Blended P(Under)", ev_under = "EV Under",
+  raw_implied_prob_under = "Raw Implied P(Under)",
+  no_vig_prob_under = "No-Vig P(Under)",
+  final_market_prob_under = "Final Market P(Under)",
   stake_units_under = "Stake U (Under)",
   stake_usd_under = "Stake $ (Under)",
   bookmaker = "Book", is_stale = "Stale?", matchup = "Matchup",
@@ -904,6 +1025,11 @@ validate_outputs <- function(props_df,
   market_key = "Market Key",
   market_prob = "Mkt Prob", model_prob = "Model Prob",
   blended_prob = "Blended", ev = "EV", edge = "Edge",
+  raw_model_prob = "Raw Model Prob",
+  vig_unknown = "Vig Unknown?",
+  raw_implied_prob = "Raw Implied P",
+  no_vig_prob = "No-Vig P",
+  final_market_prob = "Final Market P",
   stake_units = "Stake (U)", stake_usd = "Stake ($)",
   recommendation_type = "Type", selection = "Selection",
   rationale = "Rationale", scope = "Scope",
@@ -914,9 +1040,27 @@ validate_outputs <- function(props_df,
   warning_stale_price = "Stale Warning",
   warning_low_liquidity = "Liquidity Warning",
   warning_injury_uncertainty = "Injury Warning",
+  timestamp_missing = "Timestamp Missing",
+  age_minutes = "Age (Min)",
   n_games = "Games", projected_minutes = "Proj Min",
   game_status = "Status", status_source = "Status Src",
-  status_updated_utc = "Status Updated"
+  status_updated_utc = "Status Updated",
+  model_prob_over_final = "Model P(Over)",
+  model_prob_under_final = "Model P(Under)",
+  row_id = "Row ID",
+  injury_status = "Injury",
+  ece = "ECE", mce = "MCE",
+  directional_accuracy = "Dir Acc",
+  cal_slope = "Cal Slope", cal_intercept = "Cal Intercept",
+  sharp_reliability = "Sharp Reliability", sharp_resolution = "Sharp Resolution",
+  model = "Model", logloss = "LogLoss", brier = "Brier",
+  cal_r2 = "Cal R\u00B2",
+  model_a = "Model A", model_b = "Model B",
+  logloss_diff = "LogLoss Diff", brier_diff = "Brier Diff",
+  logloss_p = "LogLoss p-val", brier_p = "Brier p-val",
+  a_better_logloss = "A Better (LL)", a_better_brier = "A Better (Brier)",
+  precision = "Precision", n_selected = "N Selected",
+  edge_mean = "Avg Edge", roi = "ROI", decile = "Decile"
 )
 
 .render_df_table_html <- function(df, table_id, title = NULL) {
@@ -926,11 +1070,13 @@ validate_outputs <- function(props_df,
   df <- .flatten_list_columns(df)
   cols <- names(df)
   if (is.null(cols)) cols <- rep("", ncol(df))
-  bad_cols <- is.na(cols) | !nzchar(trimws(cols))
+  cols <- as.character(cols)
+  bad_cols <- is.na(cols) | !nzchar(trimws(cols)) | toupper(trimws(cols)) %in% c("NA", "NULL")
   if (any(bad_cols)) {
     cols[bad_cols] <- paste0("column_", seq_len(sum(bad_cols)))
-    names(df) <- cols
   }
+  cols <- make.unique(cols, sep = "_")
+  names(df) <- cols
 
   types <- ifelse(vapply(df, is.numeric, logical(1)), "num", "str")
 
@@ -985,10 +1131,14 @@ validate_outputs <- function(props_df,
                                         execution_enabled = TRUE,
                                         staking_enabled = TRUE,
                                         disabled_markets = tibble(game_id = character(), market_key = character())) {
-  player_recs <- build_player_recommendations(player_table) %>%
-    mutate(scope = "pregame_player")
-  team_recs <- build_team_recommendations(team_table) %>%
-    mutate(scope = "pregame_team")
+  player_recs <- tryCatch(
+    build_player_recommendations(player_table) %>% mutate(scope = "pregame_player"),
+    error = function(e) tibble(selection = character(), scope = character())
+  )
+  team_recs <- tryCatch(
+    build_team_recommendations(team_table) %>% mutate(scope = "pregame_team"),
+    error = function(e) tibble(selection = character(), scope = character())
+  )
 
   live_recs <- tibble()
   if (!is.null(live_table) && nrow(live_table) > 0) {
@@ -1035,7 +1185,19 @@ validate_outputs <- function(props_df,
     }
   }
 
-  out <- bind_rows(player_recs, team_recs, live_recs)
+  ## Coerce common columns to compatible types before bind to prevent
+## dplyr "Can't combine" errors when one frame is 0-row with NA columns.
+  .coerce_rec_types <- function(df) {
+    if (is.null(df)) return(tibble())
+    chr_cols <- c("game_id", "market_key", "market_type", "recommendation_type",
+                  "selection", "side", "bookmaker", "last_update_utc", "scope", "stat_type")
+    num_cols <- c("line", "odds", "market_prob", "model_prob", "ev", "edge",
+                  "stake_units", "stake_usd")
+    for (nm in intersect(chr_cols, names(df))) df[[nm]] <- as.character(df[[nm]])
+    for (nm in intersect(num_cols, names(df))) df[[nm]] <- suppressWarnings(as.numeric(df[[nm]]))
+    df
+  }
+  out <- bind_rows(.coerce_rec_types(player_recs), .coerce_rec_types(team_recs), .coerce_rec_types(live_recs))
 
   required_cols <- c(
     "game_id", "market_key", "market_type",
@@ -1149,6 +1311,17 @@ render_nba_latest_html <- function(results,
   run_date <- as.Date(run_date)
   dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
 
+  ## ISSUE 10: Pre-render data validation guard
+  if (is.null(results) || !is.list(results)) {
+    writeLines(paste0(
+      "<!DOCTYPE html><html><head><title>NBA Error</title></head><body>",
+      "<h1>Render Error</h1><p>results payload is NULL or not a list. Cannot render.</p>",
+      "</body></html>"
+    ), output_path, useBytes = TRUE)
+    message("render_nba_latest_html: results payload is NULL or not a list.")
+    return(invisible(list(full = output_path)))
+  }
+
   publish_policy <- results$publish_policy %||% list(
     state = "A",
     execution_enabled = TRUE,
@@ -1170,10 +1343,14 @@ render_nba_latest_html <- function(results,
     TRUE ~ paste("State", publish_state)
   )
 
-  player_table <- .sanitize_unknown_strings(.collect_player_table(results))
-  team_table <- .sanitize_unknown_strings(build_team_market_table(results$team_market_table %||% tibble()))
+  ## ISSUE 4/5: Capture a single reference time for all age calculations
+  render_ref_time <- Sys.time()
+
+  player_table <- .sanitize_unknown_strings(.collect_player_table(results, ref_time = render_ref_time))
+  team_table <- .sanitize_unknown_strings(build_team_market_table(results$team_market_table %||% tibble(), ref_time = render_ref_time))
   live_table <- .sanitize_unknown_strings(.collect_live_table(results))
 
+  ## ISSUE 2: When staking disabled, populate with sentinel instead of blank
   if (!isTRUE(staking_enabled)) {
     for (nm in intersect(c("stake_units_over", "stake_usd_over", "stake_units_under", "stake_usd_under"), names(player_table))) {
       player_table[[nm]] <- NA_real_
@@ -1186,8 +1363,41 @@ render_nba_latest_html <- function(results,
     }
   }
 
-  ## Strip internal IDs from display tables (keep originals for validation)
-  player_table_display <- .strip_id_cols(player_table)
+  ## ISSUE 6: Build State B explanation data
+  state_b_reasons <- character()
+  if (identical(publish_state, "B")) {
+    if (!is.null(publish_policy$dq_rows) && is.data.frame(publish_policy$dq_rows) && nrow(publish_policy$dq_rows) > 0) {
+      state_b_reasons <- sprintf("[%s] %s: %s",
+        as.character(publish_policy$dq_rows$severity %||% ""),
+        as.character(publish_policy$dq_rows$category %||% ""),
+        as.character(publish_policy$dq_rows$message %||% ""))
+    }
+    if (length(state_b_reasons) == 0) {
+      state_b_reasons <- "Governance check triggered research-only mode. See Data Quality tab for details."
+    }
+  }
+
+  ## Dedup player_table — keep one row per (player, stat).
+  ## Different bookmakers may offer different lines for the same player/stat
+  ## (e.g., Amen Thompson assists 5.5 vs 6.5). Keep the row with the best
+  ## over-side decimal odds so users see the most favorable available price.
+  player_table_deduped <- player_table
+  if (nrow(player_table_deduped) > 0) {
+    dedup_keys <- intersect(c("player_name", "stat_type"), names(player_table_deduped))
+    if (length(dedup_keys) >= 2 && exists("american_to_decimal", mode = "function")) {
+      player_table_deduped <- player_table_deduped %>%
+        mutate(
+          .best_over_dec = suppressWarnings(as.numeric(american_to_decimal(odds_over))),
+          .best_over_dec = ifelse(is.na(.best_over_dec) | !is.finite(.best_over_dec), -Inf, .best_over_dec)
+        ) %>%
+        group_by(across(all_of(dedup_keys))) %>%
+        arrange(desc(.best_over_dec), .by_group = TRUE) %>%
+        slice(1L) %>%
+        ungroup() %>%
+        dplyr::select(-.best_over_dec)
+    }
+  }
+  player_table_display <- .strip_id_cols(player_table_deduped)
   team_table_display <- .strip_id_cols(team_table)
   live_table_display <- .strip_id_cols(live_table)
 
@@ -1262,11 +1472,16 @@ render_nba_latest_html <- function(results,
     rows_with_timestamp = c(props_fresh$n, teams_fresh$n)
   )
 
+  prop_fresh_input <- results$prop_freshness %||% list()
+  if (is.null(prop_fresh_input$min) || is.na(suppressWarnings(as.numeric(prop_fresh_input$min)))) {
+    prop_fresh_input <- props_fresh
+  }
+
   dq <- build_data_quality_panel(
     all_props = player_table,
     team_table = team_table,
     excluded_rows = results$prop_excluded_rows %||% tibble(),
-    freshness = results$prop_freshness %||% list()
+    freshness = prop_fresh_input
   )
 
   policy_dq_tbl <- publish_policy$dq_rows %||% tibble()
@@ -1334,6 +1549,72 @@ render_nba_latest_html <- function(results,
   stats_anova_tbl <- stats_bundle$anova %||% tibble()
   stats_ttest_tbl <- stats_bundle$ttest %||% tibble()
 
+  postgame_payload <- results$postgame_accuracy %||% list()
+  if ((is.null(postgame_payload$status) || !nzchar(as.character(postgame_payload$status %||% ""))) &&
+      exists("postgame_load_latest_accuracy_bundle", mode = "function")) {
+    postgame_payload <- tryCatch(
+      postgame_load_latest_accuracy_bundle(output_dir = dirname(output_path)),
+      error = function(e) list(status = "unavailable", message = conditionMessage(e))
+    )
+  }
+  postgame_status <- as.character(postgame_payload$status %||% "unavailable")
+  postgame_message <- as.character(postgame_payload$message %||% "")
+  postgame_run_date <- as.character(postgame_payload$run_date %||% NA_character_)
+  postgame_low_accuracy <- isTRUE(postgame_payload$low_accuracy)
+  postgame_summary_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$summary %||% tibble())))
+  postgame_diag_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$diagnostics %||% tibble())))
+  postgame_worst_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$worst_misses %||% tibble())))
+
+  ## ISSUE 7: Wire full postgame accuracy with model comparison, Precision@K, ROI tables
+  postgame_model_comp_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_comparison %||% tibble())))
+  postgame_model_paired_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_paired %||% tibble())))
+  postgame_roi_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$roi_by_decile %||% tibble())))
+  postgame_pk_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$precision_at_k %||% tibble())))
+
+  postgame_html <- paste0(
+    "<div class=\"panel-head\"><div class=\"panel-title\">Postgame Accuracy Status</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search postgame summary\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
+    sprintf(
+      "<div class=\"empty-state\">Status: %s | Run date: %s | Low accuracy: %s%s</div>",
+      .escape_html(postgame_status),
+      .escape_html(postgame_run_date %||% ""),
+      ifelse(postgame_low_accuracy, "true", "false"),
+      ifelse(nzchar(postgame_message), paste0(" | ", .escape_html(postgame_message)), "")
+    ),
+    .render_df_table_html(postgame_summary_tbl, "postgame-summary-table", "Postgame Accuracy Summary (ECE, MCE, Calibration, Sharpness)"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Multi-Model Comparison</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search models\" oninput=\"filterScopedRows('postgame-model-comp-table', this.value)\"></div>",
+    if (nrow(postgame_model_comp_tbl) > 0) {
+      .render_df_table_html(postgame_model_comp_tbl, "postgame-model-comp-table", "Raw vs Calibrated vs Blended vs Market")
+    } else {
+      "<div class=\"empty-state\">Model comparison available after resolved postgame accuracy with multi-model data.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Paired Statistical Tests</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search tests\" oninput=\"filterScopedRows('postgame-paired-table', this.value)\"></div>",
+    if (nrow(postgame_model_paired_tbl) > 0) {
+      .render_df_table_html(postgame_model_paired_tbl, "postgame-paired-table", "Bootstrap Paired LogLoss/Brier Comparisons")
+    } else {
+      "<div class=\"empty-state\">Paired tests available after resolved postgame accuracy with >= 20 rows.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">ROI by Edge Decile</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search deciles\" oninput=\"filterScopedRows('postgame-roi-table', this.value)\"></div>",
+    if (nrow(postgame_roi_tbl) > 0) {
+      .render_df_table_html(postgame_roi_tbl, "postgame-roi-table", "ROI by Model Edge Decile")
+    } else {
+      "<div class=\"empty-state\">ROI deciles available after resolved accuracy with odds data.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Precision@K</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search precision\" oninput=\"filterScopedRows('postgame-pk-table', this.value)\"></div>",
+    if (nrow(postgame_pk_tbl) > 0) {
+      .render_df_table_html(postgame_pk_tbl, "postgame-pk-table", "Precision at Top-K Most Confident Predictions")
+    } else {
+      "<div class=\"empty-state\">Precision@K available after resolved accuracy.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">What Went Wrong?</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search diagnostics\" oninput=\"filterScopedRows('postgame-diagnostics-table', this.value)\"></div>",
+    if (postgame_low_accuracy || nrow(postgame_diag_tbl) > 0) {
+      .render_df_table_html(postgame_diag_tbl, "postgame-diagnostics-table", "Root-Cause Diagnostics")
+    } else {
+      "<div class=\"empty-state\">Diagnostics are available after resolved postgame accuracy.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Largest Misses</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search misses\" oninput=\"filterScopedRows('postgame-worst-table', this.value)\"></div>",
+    .render_df_table_html(postgame_worst_tbl, "postgame-worst-table", "Top Absolute Errors")
+  )
+
   statistics_html <- paste0(
     "<div class=\"panel-head\"><div class=\"panel-title\">Statistics Metadata</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stats metadata\" oninput=\"filterScopedRows('stats-meta-table', this.value)\"></div>",
     .render_df_table_html(stats_details_tbl, "stats-meta-table", "Statistics Context"),
@@ -1399,14 +1680,21 @@ render_nba_latest_html <- function(results,
     "<button class=\"tab active\" data-panel=\"player-props\" onclick=\"switchTab(event)\">Player Props</button>",
     "<button class=\"tab\" data-panel=\"team-markets\" onclick=\"switchTab(event)\">Team Markets</button>",
     "<button class=\"tab\" data-panel=\"live-ingame\" onclick=\"switchTab(event)\">Live In-Game</button>",
+    "<button class=\"tab\" data-panel=\"postgame-accuracy\" onclick=\"switchTab(event)\">Postgame Accuracy</button>",
     "<button class=\"tab\" data-panel=\"data-quality\" onclick=\"switchTab(event)\">Data Quality</button>",
     "<button class=\"tab\" data-panel=\"statistics\" onclick=\"switchTab(event)\">Statistics</button>",
     "<button class=\"tab\" data-panel=\"methodology\" onclick=\"switchTab(event)\">Methodology</button>",
     "</nav>",
 
     "<section id=\"player-props\" class=\"panel active\">",
+    ## ISSUE 2/6: Explain disabled stakes and State B reasons
     if (!isTRUE(recommendations_enabled)) {
-      "<div class=\"empty-state\">Execution Disabled: recommendations/staking are disabled for this publish state.</div>"
+      paste0(
+        "<div class=\"empty-state\" style=\"color:var(--warn);\">",
+        sprintf("Publish State %s: Execution and staking are disabled.", .escape_html(publish_state)),
+        if (length(state_b_reasons) > 0) paste0("<br>Reasons: ", .escape_html(paste(state_b_reasons, collapse = "; "))) else "",
+        " Stake columns show N/A. See Data Quality tab for governance details.</div>"
+      )
     } else "",
     "<div class=\"panel-head\"><div class=\"panel-title\">Best Recommendations</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search recommendations\" oninput=\"filterScopedRows('best-recs-table', this.value)\"></div>",
     .render_df_table_html(.strip_id_cols(best_recs), "best-recs-table", "Governed +EV Recommendations"),
@@ -1426,6 +1714,10 @@ render_nba_latest_html <- function(results,
     } else {
       sprintf("<div class=\"empty-state\">%s</div>", .escape_html(.live_empty_state_message(results)))
     },
+    "</section>",
+
+    "<section id=\"postgame-accuracy\" class=\"panel\">",
+    postgame_html,
     "</section>",
 
     "<section id=\"data-quality\" class=\"panel\">",
@@ -1450,7 +1742,28 @@ render_nba_latest_html <- function(results,
     "<script>",
     "function switchTab(evt){document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active');});document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});evt.currentTarget.classList.add('active');var id=evt.currentTarget.getAttribute('data-panel');document.getElementById(id).classList.add('active');}",
     "function filterScopedRows(tableId, query){var q=(query||'').toLowerCase();var table=document.getElementById(tableId);if(!table) return;var rows=table.querySelectorAll('tbody tr');rows.forEach(function(r){var txt=r.textContent.toLowerCase();r.style.display=(txt.indexOf(q)>=0)?'':'none';});}",
-    "function sortTableByColumn(tableId, colIdx){var table=document.getElementById(tableId);if(!table) return;var tbody=table.querySelector('tbody');if(!tbody) return;var rows=Array.prototype.slice.call(tbody.querySelectorAll('tr'));var th=table.querySelectorAll('thead th')[colIdx];var type=(th && th.getAttribute('data-type'))||'str';var current=th.getAttribute('data-sort-dir')||'desc';var next=(current==='asc')?'desc':'asc';if(th){table.querySelectorAll('thead th').forEach(function(h){h.removeAttribute('data-sort-dir');});th.setAttribute('data-sort-dir', next);}rows.sort(function(a,b){var ca=a.children[colIdx];var cb=b.children[colIdx];var va=(ca && ca.getAttribute('data-sort'))||'';var vb=(cb && cb.getAttribute('data-sort'))||'';if(type==='num'){var na=parseFloat(va);var nb=parseFloat(vb);if(isNaN(na)) na=-Infinity;if(isNaN(nb)) nb=-Infinity;return next==='asc'?(na-nb):(nb-na);}var sa=va.toString().toLowerCase();var sb=vb.toString().toLowerCase();if(sa<sb) return next==='asc'?-1:1;if(sa>sb) return next==='asc'?1:-1;return 0;});rows.forEach(function(r){tbody.appendChild(r);});}",
+    ## ISSUE 9: Persist sort direction per column (data-sort-dir stays on that th)
+    "var sortState={};",
+    "function sortTableByColumn(tableId, colIdx){",
+    "var key=tableId+'_'+colIdx;",
+    "var table=document.getElementById(tableId);if(!table) return;",
+    "var tbody=table.querySelector('tbody');if(!tbody) return;",
+    "var rows=Array.prototype.slice.call(tbody.querySelectorAll('tr'));",
+    "var th=table.querySelectorAll('thead th')[colIdx];",
+    "var type=(th && th.getAttribute('data-type'))||'str';",
+    "var current=sortState[key]||'none';",
+    "var next=(current==='asc')?'desc':'asc';",
+    "sortState[key]=next;",
+    "table.querySelectorAll('thead th').forEach(function(h){h.style.fontStyle='normal';});",
+    "if(th){th.style.fontStyle=(next==='asc')?'italic':'normal';th.setAttribute('data-sort-dir', next);}",
+    "rows.sort(function(a,b){",
+    "var ca=a.children[colIdx];var cb=b.children[colIdx];",
+    "var va=(ca && ca.getAttribute('data-sort'))||'';",
+    "var vb=(cb && cb.getAttribute('data-sort'))||'';",
+    "if(type==='num'){var na=parseFloat(va);var nb=parseFloat(vb);if(isNaN(na)) na=-Infinity;if(isNaN(nb)) nb=-Infinity;return next==='asc'?(na-nb):(nb-na);}",
+    "var sa=va.toString().toLowerCase();var sb=vb.toString().toLowerCase();",
+    "if(sa<sb) return next==='asc'?-1:1;if(sa>sb) return next==='asc'?1:-1;return 0;",
+    "});rows.forEach(function(r){tbody.appendChild(r);});}",
     "</script></body></html>"
   )
 

@@ -183,6 +183,83 @@ test_that("staleness coherence enforces timestamp when is_stale is FALSE", {
   out <- nba_apply_staleness_coherence(df)
   expect_true(isTRUE(out$is_stale[[1]]))
   expect_false(isTRUE(out$is_stale[[2]]))
+  expect_true(isTRUE(out$timestamp_missing[[1]]))
+  expect_false(isTRUE(out$timestamp_missing[[2]]))
+})
+
+test_that("staleness coherence preserves timestamp_missing without forcing stale by default", {
+  skip_if_not(exists("nba_apply_staleness_coherence", mode = "function"))
+
+  had_cfg <- exists("PROP_MISSING_TIMESTAMP_FORCE_STALE", inherits = TRUE)
+  old_cfg <- if (had_cfg) get("PROP_MISSING_TIMESTAMP_FORCE_STALE", inherits = TRUE) else NULL
+  assign("PROP_MISSING_TIMESTAMP_FORCE_STALE", FALSE, envir = .GlobalEnv)
+  on.exit({
+    if (had_cfg) {
+      assign("PROP_MISSING_TIMESTAMP_FORCE_STALE", old_cfg, envir = .GlobalEnv)
+    } else if (exists("PROP_MISSING_TIMESTAMP_FORCE_STALE", envir = .GlobalEnv)) {
+      rm("PROP_MISSING_TIMESTAMP_FORCE_STALE", envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  df <- tibble::tibble(
+    last_update_utc = "2026-02-18T18:00:00Z",
+    is_stale = FALSE,
+    timestamp_missing = TRUE
+  )
+  out <- nba_apply_staleness_coherence(df)
+  expect_true(isTRUE(out$timestamp_missing[[1]]))
+  expect_false(isTRUE(out$is_stale[[1]]))
+})
+
+test_that("staleness coherence can force missing timestamps stale when configured", {
+  skip_if_not(exists("nba_apply_staleness_coherence", mode = "function"))
+
+  had_cfg <- exists("PROP_MISSING_TIMESTAMP_FORCE_STALE", inherits = TRUE)
+  old_cfg <- if (had_cfg) get("PROP_MISSING_TIMESTAMP_FORCE_STALE", inherits = TRUE) else NULL
+  assign("PROP_MISSING_TIMESTAMP_FORCE_STALE", TRUE, envir = .GlobalEnv)
+  on.exit({
+    if (had_cfg) {
+      assign("PROP_MISSING_TIMESTAMP_FORCE_STALE", old_cfg, envir = .GlobalEnv)
+    } else if (exists("PROP_MISSING_TIMESTAMP_FORCE_STALE", envir = .GlobalEnv)) {
+      rm("PROP_MISSING_TIMESTAMP_FORCE_STALE", envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  df <- tibble::tibble(
+    last_update_utc = "2026-02-18T18:00:00Z",
+    is_stale = FALSE,
+    timestamp_missing = TRUE
+  )
+  out <- nba_apply_staleness_coherence(df)
+  expect_true(isTRUE(out$timestamp_missing[[1]]))
+  expect_true(isTRUE(out$is_stale[[1]]))
+})
+
+test_that("player rows label missing timestamps explicitly", {
+  skip_if_not(exists("nba_player_rows_long", mode = "function"))
+
+  player_tbl <- tibble::tibble(
+    matchup = "MIA @ BOS",
+    player_name = "Player A",
+    team = "BOS",
+    stat_type = "points",
+    line = 20.5,
+    odds_over = -110,
+    odds_under = -110,
+    market_prob_over = 0.5,
+    market_prob_under = 0.5,
+    prob_over = 0.55,
+    prob_under = 0.45,
+    ev_over = 0.01,
+    ev_under = -0.01,
+    bookmaker = "draftkings",
+    last_update_utc = NA_character_,
+    is_stale = TRUE
+  )
+
+  rows <- nba_player_rows_long(player_tbl)
+  expect_true(all(rows$last_update_utc == "missing"))
+  expect_true(all(rows$is_stale))
 })
 
 test_that("live payload message is explicit when no live games are detected", {

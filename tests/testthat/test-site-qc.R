@@ -11,6 +11,7 @@ test_that("always-on shell includes Simple/Analytical toggles and QA banner", {
   expect_true(grepl("data-view=\"analytical\"", html, fixed = TRUE))
   expect_true(grepl("id=\"qaBanner\"", html, fixed = TRUE))
   expect_true(grepl("localStorage.getItem(\"nba_view_mode\")", html, fixed = TRUE))
+  expect_true(grepl("data-panel=\"pAccuracy\"", html, fixed = TRUE))
 })
 
 test_that("always-on shell is offline-friendly (no external CDN assets)", {
@@ -39,4 +40,16 @@ test_that("display sanitization drops id columns from site-facing tables", {
   expect_true("matchup" %in% names(out))
   expect_true("player_name" %in% names(out))
   expect_false(grepl("evt_111111111111111111111111", out$note[[1]], fixed = TRUE))
+})
+
+test_that("HTML table renderer does not emit NA column headers", {
+  skip_if_not(exists(".render_df_table_html", mode = "function"))
+
+  df <- tibble::tibble(
+    matchup = "BKN @ CLE",
+    value = 1
+  )
+  names(df)[[2]] <- "NA"
+  html <- .render_df_table_html(df, "na-header-test", "NA Header Check")
+  expect_false(grepl(">NA<", html, fixed = TRUE))
 })

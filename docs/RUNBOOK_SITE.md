@@ -17,6 +17,7 @@ Date: 2026-02-18
 
 ```bash
 Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"
+Rscript scripts/audit_math.R --html=output/nba_latest.html
 ```
 
 Optional exact historical reference date for test reproducibility:
@@ -35,12 +36,24 @@ Use an explicit historical date for deterministic backtest context:
 Rscript run_day.R <YYYY-MM-DD>
 ```
 
+Date behavior:
+- no hardcoded "today" date in runtime logic.
+- if requested slate has no games, pipeline rolls forward to next playable slate date.
+- active league date remains current slate until completion rule passes.
+
 Expected key outputs:
 - `output/nba_latest.html`
 - `output/full_results_latest.rds`
 - `output/latest_snapshot.json`
 - `output/latest_qa.json`
+- `output/accuracy/accuracy_summary_latest.csv` (resolved when finals complete)
 - `run_logs/audit_context_latest.txt`
+
+Run postgame resolver directly (optional/manual trigger):
+
+```bash
+Rscript scripts/postgame_accuracy.R --date=<YYYY-MM-DD>
+```
 
 ## 4) Start the Always-On Site
 
@@ -69,6 +82,7 @@ Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080 --no-scheduler
 - Props: `http://127.0.0.1:8080/props`
 - Teams: `http://127.0.0.1:8080/teams`
 - Live: `http://127.0.0.1:8080/live`
+- Accuracy: `http://127.0.0.1:8080/accuracy`
 - QA: `http://127.0.0.1:8080/qa`
 - Health: `http://127.0.0.1:8080/health`
 
@@ -83,6 +97,7 @@ $env:UPDATE_INTERVAL_LIVE = "20"
 $env:UPDATE_JITTER_PCT = "0.10"
 $env:UPDATE_BACKOFF_MAX = "900"
 $env:ALWAYS_ON_INJURY_REFRESH_MINUTES = "30"
+$env:PROP_MISSING_TIMESTAMP_FORCE_STALE = "FALSE"
 $env:KEEP_HISTORY = "FALSE"
 $env:HISTORY_RETENTION = "200"
 Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080
@@ -129,6 +144,18 @@ History mode (`KEEP_HISTORY=TRUE`):
 2. Team market `401`:
 - Team domain should degrade only; props publish path should remain isolated if healthy.
 
+4. Provider timestamps missing (e.g., scrape sources):
+- rows are flagged with `timestamp_missing=TRUE`.
+- with `PROP_MISSING_TIMESTAMP_FORCE_STALE=FALSE` (default), staleness is age-based from fetch time.
+- set `PROP_MISSING_TIMESTAMP_FORCE_STALE=TRUE` for stricter hard-stale behavior.
+
 3. No games found:
 - Verify active slate date and rollover status in `/meta`.
 - League calendar may legitimately have no playable slate.
+
+4. Postgame accuracy stays pending:
+- Check `/accuracy` status and message (`pending` expected until all games are final).
+- Re-run resolver after finals:
+  `Rscript scripts/postgame_accuracy.R --date=<slate_date>`
+
+

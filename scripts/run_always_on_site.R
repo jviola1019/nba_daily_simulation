@@ -26,6 +26,9 @@ source(file.path("R", "nba_utils.R"))
 source("NBAsimulation.R")
 source("NBAmarket.R")
 source(file.path("R", "always_on_site.R"))
+tryCatch(source(file.path("R", "postgame_accuracy.R")), error = function(e) {
+  message("Note: Could not source postgame_accuracy.R: ", conditionMessage(e))
+})
 
 if (!requireNamespace("httpuv", quietly = TRUE)) {
   stop("Package 'httpuv' is required to run the always-on site.")

@@ -134,6 +134,11 @@ test_that("apply_calibration_vector loads and applies saved calibrator", {
 
 test_that("score_team_markets generates rows for team markets", {
   skip_if_not(exists("score_team_markets", mode = "function"))
+  ts_utc <- if (exists("TEST_RUN_LAST_UPDATE_UTC", inherits = TRUE)) {
+    as.character(get("TEST_RUN_LAST_UPDATE_UTC", inherits = TRUE))
+  } else {
+    sprintf("%sT18:00:00Z", format(as.Date(Sys.Date() - 1), "%Y-%m-%d"))
+  }
 
   n_sim <- 200L
   game_result <- list(
@@ -157,7 +162,7 @@ test_that("score_team_markets generates rows for team markets", {
     line = c(NA, NA, 214.5, 214.5),
     odds = c(-120, 105, -110, -110),
     bookmaker = "draftkings",
-    last_update_utc = "2026-02-11T18:00:00Z",
+    last_update_utc = ts_utc,
     source = "odds_api",
     stringsAsFactors = FALSE
   )

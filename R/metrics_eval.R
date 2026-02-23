@@ -78,6 +78,239 @@ reliability_bins <- function(pred, actual, n_bins = 10L) {
   out
 }
 
+metric_mce <- function(pred, actual, n_bins = 10L) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  n <- length(p)
+  if (n == 0) return(NA_real_)
+
+  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1), include.lowest = TRUE, labels = FALSE)
+  max_cal_error <- 0
+  for (b in seq_len(n_bins)) {
+    idx <- which(bins == b)
+    if (length(idx) == 0) next
+    max_cal_error <- max(max_cal_error, abs(mean(p[idx]) - mean(y[idx])))
+  }
+  max_cal_error
+}
+
+metric_calibration_slope_intercept <- function(pred, actual) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  if (length(p) < 10) return(list(slope = NA_real_, intercept = NA_real_, r_squared = NA_real_))
+
+  logit_p <- log(p / (1 - p))
+  fit <- tryCatch(suppressWarnings(glm(y ~ logit_p, family = binomial(link = "logit"))),
+                  error = function(e) NULL)
+  if (is.null(fit)) return(list(slope = NA_real_, intercept = NA_real_, r_squared = NA_real_))
+
+  coefs <- coef(fit)
+  dev_null <- fit$null.deviance
+  dev_resid <- fit$deviance
+  pseudo_r2 <- if (is.finite(dev_null) && dev_null > 0) 1 - dev_resid / dev_null else NA_real_
+
+  list(
+    intercept = as.numeric(coefs[[1]]),
+    slope = as.numeric(coefs[[2]]),
+    r_squared = pseudo_r2
+  )
+}
+
+metric_directional_accuracy <- function(pred, actual) {
+  p <- suppressWarnings(as.numeric(pred))
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  if (length(p) == 0) return(NA_real_)
+
+  predicted_over <- as.numeric(p > 0.5)
+  mean(predicted_over == y, na.rm = TRUE)
+}
+
+metric_precision_at_k <- function(pred, actual, k = NULL) {
+  p <- suppressWarnings(as.numeric(pred))
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  n <- length(p)
+  if (n == 0) return(tibble(k = integer(), precision = numeric(), n_selected = integer()))
+
+  if (is.null(k)) k <- unique(pmin(c(10L, 25L, 50L, 100L), n))
+
+  ord <- order(abs(p - 0.5), decreasing = TRUE)
+  bind_rows(lapply(as.integer(k), function(ki) {
+    ki <- min(ki, n)
+    top_idx <- ord[seq_len(ki)]
+    predicted_side <- ifelse(p[top_idx] > 0.5, 1, 0)
+    tibble(
+      k = ki,
+      precision = mean(predicted_side == y[top_idx], na.rm = TRUE),
+      n_selected = ki
+    )
+  }))
+}
+
+metric_roi_by_decile <- function(pred, actual, odds, stake = 1) {
+  p <- suppressWarnings(as.numeric(pred))
+  y <- as.numeric(actual)
+  o <- suppressWarnings(as.numeric(odds))
+  ok <- !is.na(p) & !is.na(y) & !is.na(o) & is.finite(o) & o != 0
+  p <- p[ok]
+  y <- y[ok]
+  o <- o[ok]
+  n <- length(p)
+  if (n < 10) return(tibble(decile = integer(), edge_mean = numeric(), roi = numeric(), n = integer()))
+
+  edge <- p - ifelse(o < 0, abs(o) / (abs(o) + 100), 100 / (o + 100))
+  dec <- ntile(edge, 10)
+
+  payout <- ifelse(o > 0, o / 100, 100 / abs(o))
+  profit <- ifelse(y == 1, stake * payout, -stake)
+
+  tibble(edge = edge, decile = dec, profit = profit) %>%
+    group_by(decile) %>%
+    summarise(
+      edge_mean = mean(edge, na.rm = TRUE),
+      roi = sum(profit, na.rm = TRUE) / (n() * stake),
+      n = n(),
+      .groups = "drop"
+    ) %>%
+    arrange(decile)
+}
+
+metric_sharpness_decomposition <- function(pred, actual) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  n <- length(p)
+  if (n == 0) return(list(brier = NA_real_, reliability = NA_real_, resolution = NA_real_, uncertainty = NA_real_))
+
+  brier <- mean((p - y)^2)
+  bar_y <- mean(y)
+  uncertainty <- bar_y * (1 - bar_y)
+
+  n_bins <- min(10L, max(2L, as.integer(sqrt(n))))
+  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1), include.lowest = TRUE, labels = FALSE)
+
+  reliability <- 0
+  resolution <- 0
+  for (b in seq_len(n_bins)) {
+    idx <- which(bins == b)
+    if (length(idx) == 0) next
+    w <- length(idx) / n
+    p_bar_k <- mean(p[idx])
+    y_bar_k <- mean(y[idx])
+    reliability <- reliability + w * (p_bar_k - y_bar_k)^2
+    resolution <- resolution + w * (y_bar_k - bar_y)^2
+  }
+
+  list(
+    brier = brier,
+    reliability = reliability,
+    resolution = resolution,
+    uncertainty = uncertainty
+  )
+}
+
+metric_paired_comparison <- function(pred_a, pred_b, actual, n_boot = 1000L, seed = 42L) {
+  pa <- clamp_prob_eval(pred_a)
+  pb <- clamp_prob_eval(pred_b)
+  y <- as.numeric(actual)
+  ok <- !is.na(pa) & !is.na(pb) & !is.na(y)
+  pa <- pa[ok]
+  pb <- pb[ok]
+  y <- y[ok]
+  n <- length(pa)
+  if (n < 20) {
+    return(list(
+      n = n, logloss_diff = NA_real_, brier_diff = NA_real_,
+      logloss_p = NA_real_, brier_p = NA_real_,
+      logloss_ci_lo = NA_real_, logloss_ci_hi = NA_real_,
+      brier_ci_lo = NA_real_, brier_ci_hi = NA_real_,
+      a_better_logloss = NA, a_better_brier = NA
+    ))
+  }
+
+  ll_a <- -(y * log(pa) + (1 - y) * log(1 - pa))
+  ll_b <- -(y * log(pb) + (1 - y) * log(1 - pb))
+  br_a <- (pa - y)^2
+  br_b <- (pb - y)^2
+  ll_diff <- ll_a - ll_b
+  br_diff <- br_a - br_b
+  obs_ll <- mean(ll_diff)
+  obs_br <- mean(br_diff)
+
+  set.seed(seed)
+  boot_ll <- numeric(n_boot)
+  boot_br <- numeric(n_boot)
+  for (i in seq_len(n_boot)) {
+    idx <- sample.int(n, n, replace = TRUE)
+    boot_ll[i] <- mean(ll_diff[idx])
+    boot_br[i] <- mean(br_diff[idx])
+  }
+
+  ll_p <- mean(boot_ll > 0)
+  if (obs_ll < 0) ll_p <- 1 - ll_p
+  ll_p <- 2 * min(ll_p, 1 - ll_p)
+
+  br_p <- mean(boot_br > 0)
+  if (obs_br < 0) br_p <- 1 - br_p
+  br_p <- 2 * min(br_p, 1 - br_p)
+
+  list(
+    n = n,
+    logloss_diff = obs_ll,
+    brier_diff = obs_br,
+    logloss_p = ll_p,
+    brier_p = br_p,
+    logloss_ci_lo = quantile(boot_ll, 0.025, names = FALSE),
+    logloss_ci_hi = quantile(boot_ll, 0.975, names = FALSE),
+    brier_ci_lo = quantile(boot_br, 0.025, names = FALSE),
+    brier_ci_hi = quantile(boot_br, 0.975, names = FALSE),
+    a_better_logloss = obs_ll < 0,
+    a_better_brier = obs_br < 0
+  )
+}
+
+metric_permutation_uplift <- function(pred_a, pred_b, actual, n_perm = 1000L, seed = 42L) {
+  pa <- clamp_prob_eval(pred_a)
+  pb <- clamp_prob_eval(pred_b)
+  y <- as.numeric(actual)
+  ok <- !is.na(pa) & !is.na(pb) & !is.na(y)
+  pa <- pa[ok]
+  pb <- pb[ok]
+  y <- y[ok]
+  n <- length(pa)
+  if (n < 20) return(list(n = n, obs_diff = NA_real_, p_value = NA_real_))
+
+  ll_a <- mean(-(y * log(pa) + (1 - y) * log(1 - pa)))
+  ll_b <- mean(-(y * log(pb) + (1 - y) * log(1 - pb)))
+  obs_diff <- ll_a - ll_b
+
+  set.seed(seed)
+  perm_diffs <- numeric(n_perm)
+  for (i in seq_len(n_perm)) {
+    swap <- runif(n) > 0.5
+    pa_s <- ifelse(swap, pb, pa)
+    pb_s <- ifelse(swap, pa, pb)
+    perm_diffs[i] <- mean(-(y * log(pa_s) + (1 - y) * log(1 - pa_s))) -
+                     mean(-(y * log(pb_s) + (1 - y) * log(1 - pb_s)))
+  }
+
+  p_val <- mean(abs(perm_diffs) >= abs(obs_diff))
+  list(n = n, obs_diff = obs_diff, p_value = p_val)
+}
+
 evaluate_prediction_frame <- function(df,
                                       pred_col = "pred",
                                       actual_col = "actual",
@@ -87,12 +320,100 @@ evaluate_prediction_frame <- function(df,
   }
   pred <- df[[pred_col]]
   actual <- df[[actual_col]]
+  cal <- metric_calibration_slope_intercept(pred, actual)
+  sharp <- metric_sharpness_decomposition(pred, actual)
   list(
     logloss = metric_logloss(pred, actual),
     brier = metric_brier(pred, actual),
     ece = metric_ece(pred, actual, n_bins = n_bins),
+    mce = metric_mce(pred, actual, n_bins = n_bins),
+    directional_accuracy = metric_directional_accuracy(pred, actual),
+    calibration_slope = cal$slope,
+    calibration_intercept = cal$intercept,
+    calibration_r2 = cal$r_squared,
+    sharpness_reliability = sharp$reliability,
+    sharpness_resolution = sharp$resolution,
+    sharpness_uncertainty = sharp$uncertainty,
     reliability = reliability_bins(pred, actual, n_bins = n_bins)
   )
+}
+
+evaluate_multi_model <- function(df,
+                                 actual_col = "actual",
+                                 model_cols = c("model_raw", "model_cal", "model_blended", "market"),
+                                 odds_col = NULL,
+                                 n_bins = 10L,
+                                 n_boot = 1000L) {
+  actual <- as.numeric(df[[actual_col]])
+  available <- intersect(model_cols, names(df))
+  if (length(available) == 0) return(list(per_model = tibble(), comparisons = tibble()))
+
+  per_model <- bind_rows(lapply(available, function(mc) {
+    pred <- suppressWarnings(as.numeric(df[[mc]]))
+    ok <- !is.na(pred) & !is.na(actual)
+    if (sum(ok) < 10) {
+      return(tibble(model = mc, n = sum(ok), logloss = NA_real_, brier = NA_real_,
+                    ece = NA_real_, mce = NA_real_, directional_accuracy = NA_real_,
+                    cal_slope = NA_real_, cal_intercept = NA_real_, cal_r2 = NA_real_,
+                    sharp_reliability = NA_real_, sharp_resolution = NA_real_))
+    }
+    pred_ok <- pred[ok]
+    actual_ok <- actual[ok]
+    cal <- metric_calibration_slope_intercept(pred_ok, actual_ok)
+    sharp <- metric_sharpness_decomposition(pred_ok, actual_ok)
+    tibble(
+      model = mc,
+      n = sum(ok),
+      logloss = metric_logloss(pred_ok, actual_ok),
+      brier = metric_brier(pred_ok, actual_ok),
+      ece = metric_ece(pred_ok, actual_ok, n_bins = n_bins),
+      mce = metric_mce(pred_ok, actual_ok, n_bins = n_bins),
+      directional_accuracy = metric_directional_accuracy(pred_ok, actual_ok),
+      cal_slope = cal$slope,
+      cal_intercept = cal$intercept,
+      cal_r2 = cal$r_squared,
+      sharp_reliability = sharp$reliability,
+      sharp_resolution = sharp$resolution
+    )
+  }))
+
+  comparisons <- tibble()
+  if (length(available) >= 2) {
+    pairs <- combn(available, 2, simplify = FALSE)
+    comparisons <- bind_rows(lapply(pairs, function(pair) {
+      pa <- suppressWarnings(as.numeric(df[[pair[1]]]))
+      pb <- suppressWarnings(as.numeric(df[[pair[2]]]))
+      ok <- !is.na(pa) & !is.na(pb) & !is.na(actual)
+      if (sum(ok) < 20) {
+        return(tibble(model_a = pair[1], model_b = pair[2], n = sum(ok),
+                      logloss_diff = NA_real_, brier_diff = NA_real_,
+                      logloss_p = NA_real_, brier_p = NA_real_,
+                      a_better_logloss = NA, a_better_brier = NA))
+      }
+      comp <- metric_paired_comparison(pa[ok], pb[ok], actual[ok], n_boot = n_boot)
+      tibble(
+        model_a = pair[1], model_b = pair[2], n = comp$n,
+        logloss_diff = comp$logloss_diff, brier_diff = comp$brier_diff,
+        logloss_p = comp$logloss_p, brier_p = comp$brier_p,
+        a_better_logloss = comp$a_better_logloss, a_better_brier = comp$a_better_brier
+      )
+    }))
+  }
+
+  roi_tbl <- tibble()
+  pk_tbl <- tibble()
+  if (!is.null(odds_col) && odds_col %in% names(df)) {
+    odds <- suppressWarnings(as.numeric(df[[odds_col]]))
+    best_model <- if (nrow(per_model) > 0) per_model$model[which.min(per_model$logloss)] else available[1]
+    pred_best <- suppressWarnings(as.numeric(df[[best_model]]))
+    ok <- !is.na(pred_best) & !is.na(actual) & !is.na(odds) & is.finite(odds) & odds != 0
+    if (sum(ok) >= 10) {
+      roi_tbl <- metric_roi_by_decile(pred_best[ok], actual[ok], odds[ok])
+      pk_tbl <- metric_precision_at_k(pred_best[ok], actual[ok])
+    }
+  }
+
+  list(per_model = per_model, comparisons = comparisons, roi = roi_tbl, precision_at_k = pk_tbl)
 }
 
 print_metrics_eval <- function(metrics, title = "Evaluation Metrics") {
@@ -101,6 +422,9 @@ print_metrics_eval <- function(metrics, title = "Evaluation Metrics") {
   cat(sprintf("Logloss: %.6f\n", metrics$logloss))
   cat(sprintf("Brier:   %.6f\n", metrics$brier))
   cat(sprintf("ECE:     %.6f\n", metrics$ece))
+  if (!is.null(metrics$mce)) cat(sprintf("MCE:     %.6f\n", metrics$mce))
+  if (!is.null(metrics$directional_accuracy)) cat(sprintf("Dir Acc: %.4f\n", metrics$directional_accuracy))
+  if (!is.null(metrics$calibration_slope)) cat(sprintf("Cal Slope: %.4f  Intercept: %.4f\n", metrics$calibration_slope, metrics$calibration_intercept))
   cat("Reliability bins:\n")
   print(metrics$reliability)
 }

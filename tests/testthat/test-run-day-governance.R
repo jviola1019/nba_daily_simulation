@@ -99,3 +99,149 @@ test_that("default artifact/log behavior overwrites latest files without growth"
   expect_equal(length(list.files("run_logs", pattern = "^audit_context_\\d{8}_\\d{6}\\.txt$")), 0)
   expect_equal(length(list.files("output", pattern = "^nba_latest\\.html$")), 1)
 })
+
+test_that("attempt_backfill_snapshots runs historical prop backfill when available", {
+  skip_if_not(file.exists(file.path(project_root, "run_day.R")))
+
+  old_cmd <- if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) get("commandArgs", envir = .GlobalEnv) else NULL
+  old_source_only <- Sys.getenv("RUN_DAY_SOURCE_ONLY", unset = NA_character_)
+  old_enabled <- if (exists("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", inherits = TRUE)) get("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", envir = .GlobalEnv) else NULL
+  old_allow_synth <- if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", inherits = TRUE)) get("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", envir = .GlobalEnv) else NULL
+  old_hist_backfill <- if (exists("backfill_historical_prop_lines", mode = "function")) get("backfill_historical_prop_lines", mode = "function") else NULL
+
+  td <- tempfile("run_day_hist_backfill_")
+  snap_dir <- file.path(td, "snap")
+  cache_dir <- file.path(td, "cache")
+  dir.create(snap_dir, recursive = TRUE, showWarnings = FALSE)
+  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+
+  called <- FALSE
+  mock_hist_backfill <- function(start_date, end_date, cache_dir, ...) {
+    called <<- TRUE
+    d <- seq.Date(as.Date(start_date), as.Date(end_date), by = "day")
+    if (length(d) == 0) return(tibble::tibble())
+    data.frame(
+      date = d,
+      status = rep("created", length(d)),
+      source = rep("odds_api_archive", length(d)),
+      rows = rep(1L, length(d)),
+      cache_file = file.path(cache_dir, sprintf("prop_lines_%s.rds", format(d, "%Y-%m-%d"))),
+      stringsAsFactors = FALSE
+    )
+  }
+  assign("backfill_historical_prop_lines", mock_hist_backfill, envir = .GlobalEnv)
+
+  on.exit({
+    if (is.null(old_cmd)) {
+      if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) rm("commandArgs", envir = .GlobalEnv)
+    } else {
+      assign("commandArgs", old_cmd, envir = .GlobalEnv)
+    }
+    if (is.na(old_source_only)) {
+      Sys.unsetenv("RUN_DAY_SOURCE_ONLY")
+    } else {
+      Sys.setenv(RUN_DAY_SOURCE_ONLY = old_source_only)
+    }
+    if (is.null(old_enabled)) {
+      if (exists("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", envir = .GlobalEnv)) rm("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", envir = .GlobalEnv)
+    } else {
+      assign("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", old_enabled, envir = .GlobalEnv)
+    }
+    if (is.null(old_allow_synth)) {
+      if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", envir = .GlobalEnv)) rm("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", envir = .GlobalEnv)
+    } else {
+      assign("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", old_allow_synth, envir = .GlobalEnv)
+    }
+    if (!is.null(old_hist_backfill)) {
+      assign("backfill_historical_prop_lines", old_hist_backfill, envir = .GlobalEnv)
+    }
+    unlink(td, recursive = TRUE, force = TRUE)
+  }, add = TRUE)
+
+  assign("commandArgs", function(trailingOnly = TRUE) character(), envir = .GlobalEnv)
+  Sys.setenv(RUN_DAY_SOURCE_ONLY = "true")
+  source(file.path(project_root, "run_day.R"), local = .GlobalEnv, chdir = TRUE)
+  assign("backfill_historical_prop_lines", mock_hist_backfill, envir = .GlobalEnv)
+
+  assign("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", TRUE, envir = .GlobalEnv)
+  assign("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", FALSE, envir = .GlobalEnv)
+
+  res <- attempt_backfill_snapshots(
+    end_date = as.Date("2026-02-16"),
+    snapshot_dir = snap_dir,
+    cache_dir = cache_dir
+  )
+
+  expect_true(isTRUE(called))
+  expect_true(is.list(res))
+})
+
+test_that("span_recovered reset clears consecutive skips after non-span skip reasons", {
+  skip_if_not(file.exists(file.path(project_root, "run_day.R")))
+  skip_if_not(exists("get_retraining_health", mode = "function"))
+
+  old_cmd <- if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) get("commandArgs", envir = .GlobalEnv) else NULL
+  old_source_only <- Sys.getenv("RUN_DAY_SOURCE_ONLY", unset = NA_character_)
+  on.exit({
+    if (is.null(old_cmd)) {
+      if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) rm("commandArgs", envir = .GlobalEnv)
+    } else {
+      assign("commandArgs", old_cmd, envir = .GlobalEnv)
+    }
+    if (is.na(old_source_only)) {
+      Sys.unsetenv("RUN_DAY_SOURCE_ONLY")
+    } else {
+      Sys.setenv(RUN_DAY_SOURCE_ONLY = old_source_only)
+    }
+  }, add = TRUE)
+
+  assign("commandArgs", function(trailingOnly = TRUE) character(), envir = .GlobalEnv)
+  Sys.setenv(RUN_DAY_SOURCE_ONLY = "true")
+  source(file.path(project_root, "run_day.R"), local = .GlobalEnv, chdir = TRUE)
+
+  td <- tempfile("run_day_span_reset_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  log_file <- file.path(td, "retraining_log.csv")
+
+  utils::write.csv(
+    tibble::tibble(
+      timestamp_utc = c("2026-02-18T00:01:00Z", "2026-02-19T00:01:00Z"),
+      backtest_file = c("backtest/results/walk_forward_2026-01-04_2026-02-16.csv", "backtest/results/walk_forward_2026-01-04_2026-02-16.csv"),
+      success = c(FALSE, FALSE),
+      models = c(0L, 0L),
+      train_rows = c(0L, 0L),
+      resolved_rows = c(29L, 29L),
+      push_rows = c(0L, 0L),
+      push_rate = c(0, 0),
+      rolling_from = c(NA_character_, NA_character_),
+      span_days = c(NA_integer_, NA_integer_),
+      is_skip = c(TRUE, TRUE),
+      skip_reason = c("insufficient_resolved_rows", "insufficient_resolved_rows"),
+      pending_due_span = c(FALSE, FALSE),
+      event_type = c("retrain_attempt", "retrain_attempt"),
+      message = c(
+        "Retraining skipped: insufficient resolved backtest rows (29; min rows=250, min resolved=150).",
+        "Retraining skipped: insufficient resolved backtest rows (29; min rows=250, min resolved=150)."
+      )
+    ),
+    log_file,
+    row.names = FALSE
+  )
+
+  append_retraining_span_reset(
+    backtest_meta = list(
+      file = "backtest/results/walk_forward_2026-01-04_2026-02-16.csv",
+      resolved_non_push = 3729L,
+      push_rows = 473L,
+      push_rate = 0.0966,
+      resolved_span_days = 39L
+    ),
+    note = "Retraining prerequisites recovered.",
+    log_file = log_file
+  )
+
+  health <- get_retraining_health(log_file = log_file)
+  expect_equal(as.integer(health$consecutive_skips %||% NA_integer_), 0L)
+  expect_equal(as.character(health$latest_event_type %||% NA_character_), "span_recovered")
+})

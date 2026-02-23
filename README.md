@@ -91,7 +91,7 @@ Watch mode flags:
 ## Outputs
 
 Each run overwrites latest artifacts in `output/`:
-- `nba_latest.html` (single unified shell with tabs: Player Props / Team Markets / Live In-Game / Data Quality / Statistics / Methodology)
+- `nba_latest.html` (single unified shell with tabs: Player Props / Team Markets / Live In-Game / Postgame Accuracy / Data Quality / Statistics / Methodology)
 - `full_results_latest.rds`
 - `config_snapshot_latest.rds`
 - `session_info_latest.txt`
@@ -119,6 +119,7 @@ After the run finishes, verify latest artifacts:
 - `output/nba_latest.html`
 - `output/latest_snapshot.json`
 - `output/latest_qa.json`
+- `output/accuracy/accuracy_summary_latest.csv` (postgame, when finals are resolved)
 - `run_logs/audit_context_latest.txt`
 
 ### 3) Run full tests before going always-on
@@ -141,6 +142,7 @@ Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080
 Open in browser:
 - `http://127.0.0.1:8080/` (site shell)
 - `http://127.0.0.1:8080/meta`
+- `http://127.0.0.1:8080/accuracy`
 - `http://127.0.0.1:8080/qa`
 
 ### 5) Configure live cadence for 24/7 operation
@@ -161,6 +163,7 @@ Recommended production pattern:
 PowerShell health check:
 ```powershell
 Invoke-WebRequest http://127.0.0.1:8080/health | Select-Object -ExpandProperty Content
+Invoke-WebRequest http://127.0.0.1:8080/accuracy | Select-Object -ExpandProperty Content
 Invoke-WebRequest http://127.0.0.1:8080/qa | Select-Object -ExpandProperty Content
 ```
 
@@ -234,6 +237,7 @@ Run stops with actionable errors when:
 - no events are found for the date and none are found within `NEXT_GAME_LOOKAHEAD_DAYS`
 - all books are stale beyond TTL
 - historical logs are unavailable after provider retries when `REQUIRE_HISTORICAL_LOGS=TRUE`
+- rows are timestamp-missing and `PROP_MISSING_TIMESTAMP_FORCE_STALE=TRUE`
 
 No-games behavior:
 - if all prior slates are complete and no future playable slate with lines is found in the lookahead window, output states `No games available`
@@ -250,6 +254,7 @@ Live behavior:
 - in-progress games remain in output and refresh in watch mode
 - watch mode uses short live cache TTLs to reduce API churn while still updating underway games
 - explicit live-state overrides are supported via `--live_game_state` and `--live_player_state`
+- when provider timestamps are missing, rows retain `timestamp_missing=TRUE` and staleness defaults to age-based unless `PROP_MISSING_TIMESTAMP_FORCE_STALE=TRUE`
 
 ## IDs and Registries
 
@@ -289,6 +294,11 @@ New modules:
 - `R/calibration_apply.R`
 - `R/metrics_eval.R`
 
+Gating calibration safeguards:
+- retraining excludes low-fidelity sources via `GATING_CALIBRATION_EXCLUDE_SOURCES` (default includes `synthetic_historical`)
+- non-identity calibrators must beat identity by `GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT`
+- runtime shift guard falls back to raw pre-calibration probabilities when transforms over-shift or over-compress (`GATING_CALIBRATION_MAX_MEAN_SHIFT`, `GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT`, `GATING_CALIBRATION_MIN_SPREAD_RATIO`)
+
 Supports per-stat calibrator selection among:
 - isotonic
 - spline/GAM
@@ -326,6 +336,30 @@ source("R/metrics_eval.R")
 m <- evaluate_prediction_frame(data.frame(pred = c(0.55, 0.47), actual = c(1, 0)))
 print_metrics_eval(m, title = "Quick Eval")
 ```
+
+### Full Evaluation & Backtesting CLI
+
+Run research-grade model-vs-market evaluation over a date window:
+
+```bash
+Rscript scripts/evaluate_model.R --start=2026-01-04 --end=2026-02-19 --domain=player_props --out=output/eval_latest --cv=walk_forward --seed=42 --perm_n=2000 --boot_n=1000
+```
+
+Outputs (overwrite-by-default):
+- `output/eval_latest/metrics_summary.csv`
+- `output/eval_latest/metrics_by_bucket.csv`
+- `output/eval_latest/calibration_plot_data.csv`
+- `output/eval_latest/model_comparison.csv`
+- `output/eval_latest/stat_tests.csv`
+- `output/eval_latest/eval_context_latest.txt`
+- `output/eval_latest/eval_report_latest.html`
+
+Optional history retention:
+- `KEEP_EVAL_HISTORY=true`
+- `EVAL_HISTORY_RETENTION=200`
+
+Methodology reference:
+- `docs/EVALUATION_METHODS.md`
 
 ## Teams Tab
 
@@ -367,6 +401,40 @@ Run all tests:
 ```bash
 Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"
 ```
+
+Run strict math/freshness audit against latest HTML + snapshot:
+
+```bash
+Rscript scripts/audit_math.R --html=output/nba_latest.html
+```
+
+Notes on test dates:
+- test runs default to `TEST_RUN_DATE = Sys.Date() - 1` (historical, never future-dated)
+- some fixture files intentionally use fixed historical sample dates to keep parser tests deterministic
+- you can force a specific historical anchor with `NBA_TEST_REF_DATE=YYYY-MM-DD`
+
+## Postgame Accuracy
+
+Generate/update postgame accuracy for a slate date:
+
+```bash
+Rscript scripts/postgame_accuracy.R --date=2026-02-19
+```
+
+Artifacts (overwrite-only by default):
+- `output/projections/projections_latest.csv`
+- `output/projections/team_projections_latest.csv`
+- `output/accuracy/accuracy_latest.csv`
+- `output/accuracy/accuracy_summary_latest.csv`
+- `output/accuracy/accuracy_context_latest.txt`
+
+Behavior:
+- if games are not final, status is `pending` and accuracy remains deferred
+- once all games are final, metrics/diagnostics are recomputed automatically and shown in:
+  - `output/nba_latest.html` (`Postgame Accuracy` panel)
+  - always-on `/accuracy` endpoint
+
+Detailed spec: `docs/POSTGAME_ACCURACY.md`
 
 Fixtures for API parsing are under:
 - `tests/fixtures/odds_api_events.json`

@@ -179,6 +179,23 @@ nba_american_to_decimal_safe <- function(odds) {
   out
 }
 
+nba_implied_prob_safe <- function(odds) {
+  v <- suppressWarnings(as.numeric(odds))
+  if (exists("odds_to_implied_probability", mode = "function")) {
+    return(suppressWarnings(as.numeric(odds_to_implied_probability(v))))
+  }
+  if (exists("american_to_probability", mode = "function")) {
+    return(suppressWarnings(as.numeric(american_to_probability(v))))
+  }
+  out <- rep(NA_real_, length(v))
+  ok <- !is.na(v) & is.finite(v) & v != 0
+  neg <- ok & v < 0
+  pos <- ok & v > 0
+  out[neg] <- abs(v[neg]) / (abs(v[neg]) + 100)
+  out[pos] <- 100 / (v[pos] + 100)
+  out
+}
+
 nba_expected_value_units <- function(prob, odds) {
   p <- suppressWarnings(as.numeric(prob))
   dec <- nba_american_to_decimal_safe(odds)
@@ -199,6 +216,12 @@ nba_format_american_odds <- function(odds) {
   txt <- as.character(as.integer(rounded))
   txt[rounded > 0] <- paste0("+", txt[rounded > 0])
   out[ok] <- txt
+  out
+}
+
+nba_display_timestamp <- function(x) {
+  out <- as.character(x %||% "")
+  out[is.na(out) | !nzchar(trimws(out))] <- "missing"
   out
 }
 
@@ -229,18 +252,44 @@ nba_apply_staleness_coherence <- function(df, last_col = "last_update_utc", stal
   out <- as_tibble(df)
   if (!last_col %in% names(out)) out[[last_col]] <- NA_character_
   if (!stale_col %in% names(out)) out[[stale_col]] <- NA
+  if (!"timestamp_missing" %in% names(out)) out$timestamp_missing <- NA
+  if (!"age_minutes" %in% names(out)) out$age_minutes <- NA_real_
   if (exists(".cohere_stale_fields", mode = "function")) {
     coh <- .cohere_stale_fields(out[[last_col]], out[[stale_col]])
     out[[last_col]] <- coh$last_update_utc
     out[[stale_col]] <- coh$is_stale
-    return(out)
+  } else {
+    lu <- trimws(as.character(out[[last_col]] %||% NA_character_))
+    lu[lu %in% c("", "NA", "NULL", "null")] <- NA_character_
+    st <- as.logical(out[[stale_col]])
+    st_final <- ifelse(is.na(st), !nba_is_parseable_utc(lu), st | !nba_is_parseable_utc(lu))
+    out[[last_col]] <- lu
+    out[[stale_col]] <- as.logical(st_final)
   }
+
   lu <- trimws(as.character(out[[last_col]] %||% NA_character_))
   lu[lu %in% c("", "NA", "NULL", "null")] <- NA_character_
+  ts <- nba_parse_utc(lu)
+  age <- suppressWarnings(as.numeric(difftime(Sys.time(), ts, units = "mins")))
+  ts_missing <- !nba_is_parseable_utc(lu)
+  ts_missing_existing <- as.logical(out$timestamp_missing)
+  ts_missing_final <- ifelse(is.na(ts_missing_existing), ts_missing, ts_missing_existing | ts_missing)
   st <- as.logical(out[[stale_col]])
-  st_final <- ifelse(is.na(st), !nba_is_parseable_utc(lu), st | !nba_is_parseable_utc(lu))
+  force_missing_stale <- if (exists("PROP_MISSING_TIMESTAMP_FORCE_STALE")) {
+    isTRUE(PROP_MISSING_TIMESTAMP_FORCE_STALE)
+  } else {
+    FALSE
+  }
+  st_final <- if (isTRUE(force_missing_stale)) {
+    ifelse(is.na(st), ts_missing_final, st | ts_missing_final)
+  } else {
+    ifelse(is.na(st), ts_missing, st)
+  }
+
   out[[last_col]] <- lu
   out[[stale_col]] <- as.logical(st_final)
+  out$timestamp_missing <- as.logical(ts_missing_final)
+  out$age_minutes <- suppressWarnings(as.numeric(age))
   out
 }
 
@@ -281,8 +330,21 @@ nba_player_rows_long <- function(player_tbl) {
   if (!"bookmaker" %in% names(pt)) pt$bookmaker <- NA_character_
   if (!"last_update_utc" %in% names(pt)) pt$last_update_utc <- NA_character_
   if (!"is_stale" %in% names(pt)) pt$is_stale <- NA
+  if (!"timestamp_missing" %in% names(pt)) pt$timestamp_missing <- NA
+  if (!"age_minutes" %in% names(pt)) pt$age_minutes <- NA_real_
   if (!"stat_type" %in% names(pt)) pt$stat_type <- NA_character_
   if (!"line" %in% names(pt)) pt$line <- NA_real_
+  if (!"odds_over" %in% names(pt)) pt$odds_over <- NA_real_
+  if (!"odds_under" %in% names(pt)) pt$odds_under <- NA_real_
+  if (!"market_prob_over" %in% names(pt)) pt$market_prob_over <- NA_real_
+  if (!"market_prob_under" %in% names(pt)) pt$market_prob_under <- NA_real_
+  if (!"ev_over" %in% names(pt)) pt$ev_over <- NA_real_
+  if (!"ev_under" %in% names(pt)) pt$ev_under <- NA_real_
+  if (!"prob_over" %in% names(pt)) pt$prob_over <- NA_real_
+  if (!"prob_under" %in% names(pt)) pt$prob_under <- NA_real_
+  if (!"prob_over_cal" %in% names(pt)) pt$prob_over_cal <- NA_real_
+  if (!"blended_prob_over" %in% names(pt)) pt$blended_prob_over <- NA_real_
+  if (!"blended_prob_under" %in% names(pt)) pt$blended_prob_under <- NA_real_
   if (!"prob_over_recal" %in% names(pt)) pt$prob_over_recal <- NA_real_
   if (!"prob_under_recal" %in% names(pt)) pt$prob_under_recal <- NA_real_
   if (!"injury_status" %in% names(pt)) pt$injury_status <- "Active"
@@ -303,6 +365,8 @@ nba_player_rows_long <- function(player_tbl) {
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
       is_stale = as.logical(is_stale),
+      timestamp_missing = as.logical(timestamp_missing),
+      age_minutes = suppressWarnings(as.numeric(age_minutes)),
       game_status = as.character(game_status),
       injury_status = as.character(injury_status)
     )
@@ -322,6 +386,8 @@ nba_player_rows_long <- function(player_tbl) {
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
       is_stale = as.logical(is_stale),
+      timestamp_missing = as.logical(timestamp_missing),
+      age_minutes = suppressWarnings(as.numeric(age_minutes)),
       game_status = as.character(game_status),
       injury_status = as.character(injury_status)
     )
@@ -330,6 +396,7 @@ nba_player_rows_long <- function(player_tbl) {
     filter(!is.na(line), !is.na(odds)) %>%
     mutate(
       odds_display = nba_format_american_odds(odds),
+      last_update_utc = nba_display_timestamp(last_update_utc),
       is_stale = as.logical(is_stale)
     ) %>%
     nba_sanitize_display_df() %>%
@@ -348,11 +415,20 @@ nba_team_rows <- function(team_tbl) {
   if (!"market_prob" %in% names(tt)) tt$market_prob <- NA_real_
   if (!"blended_prob" %in% names(tt) && "model_prob" %in% names(tt)) tt$blended_prob <- tt$model_prob
   if (!"blended_prob" %in% names(tt)) tt$blended_prob <- NA_real_
+  if (!"model_prob" %in% names(tt) && "blended_prob" %in% names(tt)) tt$model_prob <- tt$blended_prob
+  if (!"model_prob" %in% names(tt)) tt$model_prob <- NA_real_
+  if (!"raw_model_prob" %in% names(tt)) tt$raw_model_prob <- NA_real_
   if (!"ev" %in% names(tt)) tt$ev <- NA_real_
   if (!"edge" %in% names(tt)) tt$edge <- NA_real_
   if (!"bookmaker" %in% names(tt)) tt$bookmaker <- NA_character_
   if (!"last_update_utc" %in% names(tt)) tt$last_update_utc <- NA_character_
   if (!"is_stale" %in% names(tt)) tt$is_stale <- NA
+  if (!"timestamp_missing" %in% names(tt)) tt$timestamp_missing <- NA
+  if (!"age_minutes" %in% names(tt)) tt$age_minutes <- NA_real_
+  if (!"raw_implied_prob" %in% names(tt)) tt$raw_implied_prob <- NA_real_
+  if (!"no_vig_prob" %in% names(tt)) tt$no_vig_prob <- NA_real_
+  if (!"final_market_prob" %in% names(tt)) tt$final_market_prob <- NA_real_
+  if (!"vig_unknown" %in% names(tt)) tt$vig_unknown <- NA
 
   tt %>%
     transmute(
@@ -361,15 +437,26 @@ nba_team_rows <- function(team_tbl) {
       side = tolower(as.character(side)),
       line = suppressWarnings(as.numeric(line)),
       odds = suppressWarnings(as.numeric(odds)),
+      raw_implied_prob = suppressWarnings(as.numeric(raw_implied_prob)),
+      no_vig_prob = suppressWarnings(as.numeric(no_vig_prob)),
+      final_market_prob = suppressWarnings(as.numeric(final_market_prob)),
       market_prob = suppressWarnings(as.numeric(market_prob)),
-      model_prob = suppressWarnings(as.numeric(blended_prob)),
+      raw_model_prob = suppressWarnings(as.numeric(raw_model_prob)),
+      model_prob = suppressWarnings(as.numeric(model_prob)),
+      blended_prob = suppressWarnings(as.numeric(blended_prob)),
       ev = suppressWarnings(as.numeric(ev)),
       edge = suppressWarnings(as.numeric(edge)),
+      vig_unknown = as.logical(vig_unknown),
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
-      is_stale = as.logical(is_stale)
+      is_stale = as.logical(is_stale),
+      timestamp_missing = as.logical(timestamp_missing),
+      age_minutes = suppressWarnings(as.numeric(age_minutes))
     ) %>%
-    mutate(odds_display = nba_format_american_odds(odds)) %>%
+    mutate(
+      odds_display = nba_format_american_odds(odds),
+      last_update_utc = nba_display_timestamp(last_update_utc)
+    ) %>%
     nba_sanitize_display_df() %>%
     arrange(desc(ev))
 }
@@ -380,6 +467,8 @@ nba_live_rows <- function(live_tbl) {
   if (!"bookmaker" %in% names(lt)) lt$bookmaker <- NA_character_
   if (!"last_update_utc" %in% names(lt)) lt$last_update_utc <- NA_character_
   if (!"is_stale" %in% names(lt)) lt$is_stale <- NA
+  if (!"timestamp_missing" %in% names(lt)) lt$timestamp_missing <- NA
+  if (!"age_minutes" %in% names(lt)) lt$age_minutes <- NA_real_
   if (!"player_name" %in% names(lt)) lt$player_name <- NA_character_
   if (!"stat_type" %in% names(lt)) lt$stat_type <- NA_character_
   if (!"model_prob" %in% names(lt) && "blended_prob" %in% names(lt)) lt$model_prob <- lt$blended_prob
@@ -403,9 +492,14 @@ nba_live_rows <- function(live_tbl) {
       seconds_remaining = suppressWarnings(as.numeric(seconds_remaining %||% NA_real_)),
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
-      is_stale = as.logical(is_stale)
+      is_stale = as.logical(is_stale),
+      timestamp_missing = as.logical(timestamp_missing),
+      age_minutes = suppressWarnings(as.numeric(age_minutes))
     ) %>%
-    mutate(odds_display = nba_format_american_odds(odds)) %>%
+    mutate(
+      odds_display = nba_format_american_odds(odds),
+      last_update_utc = nba_display_timestamp(last_update_utc)
+    ) %>%
     nba_sanitize_display_df() %>%
     arrange(desc(ev))
 }
@@ -422,7 +516,10 @@ nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_pol
   )
   if (is.null(recs) || nrow(recs) == 0) return(tibble())
   recs %>%
-    mutate(odds_display = nba_format_american_odds(odds)) %>%
+    mutate(
+      odds_display = nba_format_american_odds(odds),
+      last_update_utc = nba_display_timestamp(last_update_utc)
+    ) %>%
     nba_sanitize_display_df() %>%
     slice_head(n = 50)
 }
@@ -558,7 +655,7 @@ nba_recommended_poll_seconds <- function(is_live) {
   if (isTRUE(is_live)) live else pregame
 }
 
-nba_build_snapshot <- function(results_payload, run_date = Sys.Date()) {
+nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_dir = "output") {
   rp <- nba_extract_results_payload(results_payload)
   run_date <- as.Date(run_date)
   tables <- nba_collect_tables(rp)
@@ -600,6 +697,28 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date()) {
   providers <- nba_provider_health(rp, props_rows, team_rows)
   publish_reasons <- unique(c(as.character(policy$structural_reasons %||% character()), as.character(policy$execution_gate_reasons %||% character())))
 
+  postgame_payload <- rp$postgame_accuracy %||% list()
+  if ((is.null(postgame_payload$status) || !nzchar(as.character(postgame_payload$status %||% ""))) &&
+      exists("postgame_load_latest_accuracy_bundle", mode = "function")) {
+    postgame_payload <- tryCatch(
+      postgame_load_latest_accuracy_bundle(output_dir = output_dir),
+      error = function(e) list(status = "unavailable", message = conditionMessage(e))
+    )
+  }
+  postgame_summary <- as_tibble(postgame_payload$summary %||% tibble())
+  postgame_team <- as_tibble(postgame_payload$team_summary %||% tibble())
+  postgame_player <- as_tibble(postgame_payload$player_summary %||% tibble())
+  postgame_worst <- as_tibble(postgame_payload$worst_misses %||% tibble())
+  postgame_diag <- as_tibble(postgame_payload$diagnostics %||% tibble())
+  postgame_model_comp <- as_tibble(postgame_payload$model_comparison %||% tibble())
+  postgame_model_paired <- as_tibble(postgame_payload$model_paired %||% tibble())
+  postgame_roi <- as_tibble(postgame_payload$roi_by_decile %||% tibble())
+  postgame_pk <- as_tibble(postgame_payload$precision_at_k %||% tibble())
+  postgame_status <- as.character(postgame_payload$status %||% "unavailable")
+  postgame_message <- as.character(postgame_payload$message %||% "")
+  postgame_run_date <- as.character(postgame_payload$run_date %||% NA_character_)
+  postgame_low_accuracy <- isTRUE(postgame_payload$low_accuracy)
+
   snapshot <- list(
     meta = list(
       generated_utc = nba_now_utc(),
@@ -622,7 +741,11 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date()) {
       availability_reason = as.character(rp$availability_reason %||% NA_character_),
       next_games = next_games,
       providers = providers,
-      backtest = backtest
+      backtest = backtest,
+      postgame_status = postgame_status,
+      postgame_message = postgame_message,
+      postgame_run_date = postgame_run_date,
+      postgame_low_accuracy = isTRUE(postgame_low_accuracy)
     ),
     recommendations = list(rows = recs),
     props = list(rows = props_rows),
@@ -634,6 +757,21 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date()) {
     live = list(
       rows = live_rows,
       message = nba_live_message(rp, live_rows)
+    ),
+    accuracy = list(
+      status = postgame_status,
+      message = postgame_message,
+      run_date = postgame_run_date,
+      low_accuracy = isTRUE(postgame_low_accuracy),
+      summary = postgame_summary,
+      team_summary = postgame_team,
+      player_summary = postgame_player,
+      worst_misses = postgame_worst,
+      diagnostics = postgame_diag,
+      model_comparison = postgame_model_comp,
+      model_paired = postgame_model_paired,
+      roi_by_decile = postgame_roi,
+      precision_at_k = postgame_pk
     ),
     qa = list(ok = TRUE, checks = tibble(), failures = character())
   )
@@ -671,9 +809,89 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     nba_add_check(checks, paste0(label, "_prob_bounds"), bad == 0L, sprintf("bad_cells=%d", bad), "critical")
   }
 
+  check_prob_open_interval <- function(df, label) {
+    if (is.null(df) || nrow(df) == 0) return(nba_add_check(checks, paste0(label, "_prob_open_interval"), TRUE, "no rows", "warning"))
+    cols <- intersect(c("market_prob", "model_prob"), names(df))
+    if (length(cols) == 0) return(nba_add_check(checks, paste0(label, "_prob_open_interval"), TRUE, "no prob columns", "warning"))
+    hard <- 0L
+    for (nm in cols) {
+      v <- suppressWarnings(as.numeric(df[[nm]]))
+      hard <- hard + sum(!is.na(v) & (v <= 0 | v >= 1), na.rm = TRUE)
+    }
+    nba_add_check(checks, paste0(label, "_prob_open_interval"), hard == 0L, sprintf("boundary_cells=%d", hard), "warning")
+  }
+
+  check_market_prob_vs_odds <- function(df, label, group_cols = character()) {
+    if (is.null(df) || nrow(df) == 0) {
+      return(nba_add_check(checks, paste0(label, "_market_prob_vs_odds"), TRUE, "no rows", "critical"))
+    }
+    if (!all(c("odds", "market_prob") %in% names(df))) {
+      return(nba_add_check(checks, paste0(label, "_market_prob_vs_odds"), TRUE, "missing odds/market_prob", "critical"))
+    }
+
+    work <- as_tibble(df) %>%
+      mutate(
+        odds = suppressWarnings(as.numeric(odds)),
+        market_prob = suppressWarnings(as.numeric(market_prob)),
+        .imp = nba_implied_prob_safe(odds)
+      )
+
+    # Basic sanity: positive American odds should not map to >50% market probability.
+    bad_sign <- sum(!is.na(work$odds) & work$odds >= 100 & !is.na(work$market_prob) & work$market_prob > 0.5, na.rm = TRUE)
+
+    # Pairwise no-vig consistency for two-way markets.
+    pair_bad <- 0L
+    common_group <- intersect(group_cols, names(work))
+    if ("side" %in% names(work) && length(common_group) > 0) {
+      pair <- work %>%
+        mutate(side = tolower(as.character(side))) %>%
+        group_by(across(all_of(common_group))) %>%
+        mutate(
+          .n_side = dplyr::n_distinct(side[!is.na(side)]),
+          .sum_imp = sum(.imp, na.rm = TRUE),
+          .exp_mkt = ifelse(.sum_imp > 0, .imp / .sum_imp, NA_real_)
+        ) %>%
+        ungroup()
+      pair_bad <- sum(
+        pair$.n_side >= 2 &
+          !is.na(pair$.exp_mkt) &
+          !is.na(pair$market_prob) &
+          abs(pair$market_prob - pair$.exp_mkt) > 0.03,
+        na.rm = TRUE
+      )
+    }
+
+    total_bad <- as.integer(bad_sign + pair_bad)
+    nba_add_check(
+      checks,
+      paste0(label, "_market_prob_vs_odds"),
+      total_bad == 0L,
+      sprintf("bad_sign=%d pair_bad=%d", as.integer(bad_sign), as.integer(pair_bad)),
+      "critical"
+    )
+  }
+
   checks <- check_prob_bounds(props, "props")
   checks <- check_prob_bounds(teams, "teams")
   checks <- check_prob_bounds(live, "live")
+  checks <- check_prob_open_interval(props, "props")
+  checks <- check_prob_open_interval(teams, "teams")
+  checks <- check_prob_open_interval(live, "live")
+  checks <- check_market_prob_vs_odds(
+    props,
+    "props",
+    group_cols = c("matchup", "player_name", "stat_type", "line", "bookmaker")
+  )
+  checks <- check_market_prob_vs_odds(
+    teams,
+    "teams",
+    group_cols = c("matchup", "market_type", "line", "bookmaker")
+  )
+  checks <- check_market_prob_vs_odds(
+    live,
+    "live",
+    group_cols = c("matchup", "market_type", "player_name", "stat_type", "line", "bookmaker")
+  )
 
   odds_bad <- 0L
   for (df in list(props, teams, live)) {
@@ -686,8 +904,15 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
 
   ev_bad <- 0L
   for (df in list(props, teams, live)) {
-    if (!all(c("model_prob", "odds", "ev") %in% names(df)) || nrow(df) == 0) next
-    calc <- nba_expected_value_units(df$model_prob, df$odds)
+    if (!all(c("odds", "ev") %in% names(df)) || nrow(df) == 0) next
+    prob_vec <- if ("blended_prob" %in% names(df)) {
+      suppressWarnings(as.numeric(df$blended_prob))
+    } else if ("model_prob" %in% names(df)) {
+      suppressWarnings(as.numeric(df$model_prob))
+    } else {
+      rep(NA_real_, nrow(df))
+    }
+    calc <- nba_expected_value_units(prob_vec, df$odds)
     ev <- suppressWarnings(as.numeric(df$ev))
     ev_bad <- ev_bad + sum(!is.na(calc) & !is.na(ev) & abs(calc - ev) > ev_tol, na.rm = TRUE)
   }
@@ -803,7 +1028,7 @@ nba_publish_snapshot_from_results <- function(results_payload,
                                               output_dir = "output",
                                               keep_history = NULL,
                                               history_retention = NULL) {
-  snap <- nba_build_snapshot(results_payload, run_date = run_date)
+  snap <- nba_build_snapshot(results_payload, run_date = run_date, output_dir = output_dir)
   qa <- nba_snapshot_qa(snap)
   snap$qa <- qa
   write_meta <- nba_write_snapshot_files(
@@ -839,6 +1064,17 @@ nba_load_snapshot_bundle <- function(output_dir = "output") {
       props = list(rows = tibble()),
       teams = list(rows = tibble(), domain_disabled = TRUE, message = "No team snapshot available."),
       live = list(rows = tibble(), message = "No live snapshot available."),
+      accuracy = list(
+        status = "unavailable",
+        message = "No postgame accuracy snapshot available.",
+        run_date = NA_character_,
+        low_accuracy = FALSE,
+        summary = tibble(),
+        team_summary = tibble(),
+        player_summary = tibble(),
+        worst_misses = tibble(),
+        diagnostics = tibble()
+      ),
       qa = list(ok = FALSE, checks = tibble(), failures = c("snapshot_missing"))
     )
   }
@@ -1035,7 +1271,7 @@ nba_build_http_app <- function(output_dir = "output",
         return(nba_http_response(200L, html, "text/html; charset=utf-8"))
       }
 
-      if (path %in% c("/meta", "/recs", "/props", "/teams", "/live", "/qa", "/health", "/refresh")) {
+      if (path %in% c("/meta", "/recs", "/props", "/teams", "/live", "/accuracy", "/qa", "/health", "/refresh")) {
         bundle <- nba_load_snapshot_bundle(output_dir = output_dir)
         snap <- bundle$snapshot
         if (path == "/meta") {
@@ -1053,6 +1289,19 @@ nba_build_http_app <- function(output_dir = "output",
         if (path == "/props") return(nba_json_response(snap$props %||% list(rows = tibble())))
         if (path == "/teams") return(nba_json_response(snap$teams %||% list(rows = tibble())))
         if (path == "/live") return(nba_json_response(snap$live %||% list(rows = tibble(), message = "No live games detected.")))
+        if (path == "/accuracy") {
+          return(nba_json_response(snap$accuracy %||% list(
+            status = "unavailable",
+            message = "No postgame accuracy available.",
+            run_date = NA_character_,
+            low_accuracy = FALSE,
+            summary = tibble(),
+            team_summary = tibble(),
+            player_summary = tibble(),
+            worst_misses = tibble(),
+            diagnostics = tibble()
+          )))
+        }
         if (path == "/qa") return(nba_json_response(snap$qa %||% list(ok = FALSE, checks = tibble(), failures = "qa_missing")))
         if (path == "/health") {
           return(nba_json_response(list(ok = TRUE, snapshot_source = bundle$source, generated_utc = snap$meta$generated_utc %||% NA_character_)))

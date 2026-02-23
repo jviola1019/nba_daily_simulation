@@ -29,6 +29,13 @@ suppressPackageStartupMessages({
   logs <- lapply(seasons, function(s) {
     raw <- hoopR::load_nba_player_box(seasons = s)
     if (is.null(raw) || nrow(raw) == 0) return(NULL)
+    opp_col <- if ("opponent_abbreviation" %in% names(raw)) {
+      raw$opponent_abbreviation
+    } else if ("opponent" %in% names(raw)) {
+      raw$opponent
+    } else {
+      rep(NA_character_, nrow(raw))
+    }
     tibble(
       game_id = as.character(raw$game_id),
       game_date = as.Date(raw$game_date),
@@ -36,7 +43,7 @@ suppressPackageStartupMessages({
       player_id = as.character(raw$athlete_id),
       player_name = as.character(raw$athlete_display_name),
       team = as.character(raw$team_abbreviation),
-      opponent = as.character(raw$opponent_abbreviation %||% NA_character_),
+      opponent = as.character(opp_col),
       is_home = as.logical(raw$home_away == "home"),
       starter = as.logical(raw$starter),
       minutes = suppressWarnings(as.numeric(raw$minutes)),

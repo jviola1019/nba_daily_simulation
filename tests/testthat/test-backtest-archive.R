@@ -16,6 +16,12 @@ if (!exists("build_backtest_csv_from_snapshots", mode = "function")) {
 
 test_that("build_backtest_csv_from_snapshots writes resolved walk_forward CSV", {
   skip_if_not(exists("build_backtest_csv_from_snapshots", mode = "function"))
+  anchor_date <- as.Date(if (exists("TEST_PREV_DATE", inherits = TRUE)) {
+    get("TEST_PREV_DATE", inherits = TRUE)
+  } else {
+    Sys.Date() - 2
+  })
+  anchor_year <- as.integer(format(anchor_date, "%Y"))
 
   old_safe_logs <- if (exists("safe_load_player_logs", inherits = TRUE)) {
     get("safe_load_player_logs", envir = .GlobalEnv)
@@ -66,13 +72,13 @@ test_that("build_backtest_csv_from_snapshots writes resolved walk_forward CSV", 
       away_team = "LAL"
     )
   )
-  saveRDS(snap, file.path(td_snap, "simulation_results_2026-02-11.rds"))
+  saveRDS(snap, file.path(td_snap, sprintf("simulation_results_%s.rds", format(anchor_date, "%Y-%m-%d"))))
 
   assign("safe_load_player_logs", function(start_date, end_date, force_refresh = FALSE) {
     tibble::tibble(
       game_id = "gid_1",
-      game_date = as.Date("2026-02-11"),
-      season = 2026L,
+      game_date = anchor_date,
+      season = anchor_year,
       player_id = "p_1",
       player_name = "Test Player",
       team = "BOS",
@@ -96,8 +102,8 @@ test_that("build_backtest_csv_from_snapshots writes resolved walk_forward CSV", 
   meta <- build_backtest_csv_from_snapshots(
     snapshot_dir = td_snap,
     out_dir = td_out,
-    start_date = as.Date("2026-02-11"),
-    end_date = as.Date("2026-02-11"),
+    start_date = anchor_date,
+    end_date = anchor_date,
     min_rows = 1L
   )
 

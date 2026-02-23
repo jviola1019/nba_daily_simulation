@@ -111,6 +111,43 @@ american_to_probability <- function(odds) {
   )
 }
 
+## Convert mixed-format odds into implied probability.
+## Supported inputs:
+## - American odds: <= -100 or >= +100
+## - Decimal odds: >= 1.01 and <= 20 (returns 1 / decimal)
+## - Probability decimals: (0, 1)
+## - Percentage-like values: (20, 100) interpreted as p/100
+##
+## Ambiguous values in (1, 20] are treated as decimal odds by default.
+## Values in (0, 1) are treated as already-probabilities.
+##
+## @param odds Numeric vector of mixed-format odds/probability values.
+## @return Numeric implied probabilities in [0,1], NA when unparseable.
+odds_to_implied_probability <- function(odds) {
+  x <- suppressWarnings(as.numeric(odds))
+  out <- rep(NA_real_, length(x))
+  ok <- !is.na(x) & is.finite(x)
+
+  # Already a probability.
+  mask_prob <- ok & x > 0 & x < 1
+  out[mask_prob] <- x[mask_prob]
+
+  # Decimal odds (common range).
+  mask_decimal <- ok & is.na(out) & x >= 1.01 & x <= 20
+  out[mask_decimal] <- 1 / x[mask_decimal]
+
+  # Percentage-like values (defensive path for provider quirks).
+  mask_percent <- ok & is.na(out) & x > 20 & x < 100
+  out[mask_percent] <- x[mask_percent] / 100
+
+  # American odds.
+  mask_american <- ok & is.na(out) & (x <= -100 | x >= 100)
+  out[mask_american] <- american_to_probability(x[mask_american])
+
+  out[!is.na(out) & (out < 0 | out > 1)] <- NA_real_
+  out
+}
+
 ## Convert American odds to decimal odds (1 + return on wager).
 ## @param odds Numeric vector of American odds.
 ## @return Numeric vector of decimal odds.

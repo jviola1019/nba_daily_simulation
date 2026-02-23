@@ -78,6 +78,10 @@ tryCatch(source("R/gating_calibration.R"), error = function(e) {
 tryCatch(source("R/backtest_integrity.R"), error = function(e) {
   message("Note: Could not source backtest_integrity.R: ", conditionMessage(e))
 })
+## Source postgame accuracy pipeline
+tryCatch(source("R/postgame_accuracy.R"), error = function(e) {
+  message("Note: Could not source postgame_accuracy.R: ", conditionMessage(e))
+})
 
 ## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
 default_date_note <- NULL
@@ -296,6 +300,9 @@ classify_publish_gate_causes <- function(policy, results = NULL) {
   if (any(grepl("calibration slope|calibration intercept|validation failed", reasons))) {
     categories <- c(categories, "calibration_drift")
   }
+  if (any(grepl("retraining pending", reasons))) {
+    categories <- c(categories, "calibration_drift")
+  }
   if (any(grepl("coverage|benchmark book|missing market|odds provider", reasons))) {
     categories <- c(categories, "data_mapping_or_feed")
   }
@@ -378,7 +385,24 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     )
     if (file.exists(log_file)) {
       old <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
-      if (!is.null(old) && is.data.frame(old)) row <- dplyr::bind_rows(tibble::as_tibble(old), row)
+      if (!is.null(old) && is.data.frame(old) && nrow(old) > 0) {
+        old_tbl <- tibble::as_tibble(old)
+        ## Prevent repeated identical skip-attempt rows for the same UTC day/same backtest context.
+        if (isTRUE(row$is_skip[[1]])) {
+          last <- old_tbl %>% tail(1)
+          last_is_skip <- tolower(as.character(last$is_skip[[1]] %||% "")) %in% c("true", "t", "1", "yes")
+          same_file <- identical(as.character(last$backtest_file[[1]] %||% ""), as.character(row$backtest_file[[1]] %||% ""))
+          same_reason <- identical(as.character(last$skip_reason[[1]] %||% ""), as.character(row$skip_reason[[1]] %||% ""))
+          last_ts <- suppressWarnings(as.POSIXct(as.character(last$timestamp_utc[[1]] %||% NA_character_), tz = "UTC"))
+          curr_ts <- suppressWarnings(as.POSIXct(as.character(row$timestamp_utc[[1]] %||% NA_character_), tz = "UTC"))
+          same_utc_day <- !is.na(last_ts) && !is.na(curr_ts) &&
+            identical(as.character(as.Date(last_ts, tz = "UTC")), as.character(as.Date(curr_ts, tz = "UTC")))
+          if (isTRUE(last_is_skip) && isTRUE(same_file) && isTRUE(same_reason) && isTRUE(same_utc_day)) {
+            return(invisible(NULL))
+          }
+        }
+        row <- dplyr::bind_rows(old_tbl, row)
+      }
     }
     tryCatch(utils::write.csv(row, log_file, row.names = FALSE), error = function(e) NULL)
     invisible(NULL)
@@ -449,6 +473,10 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     pred = suppressWarnings(as.numeric(bt[[pred_col]])),
     actual = suppressWarnings(as.numeric(bt$actual_over))
   )
+  source_col <- .pick_first_existing_col(bt, c("source", "prop_source", "line_source"))
+  if (!is.na(source_col)) {
+    pred_df$source <- tolower(trimws(as.character(bt[[source_col]])))
+  }
   if ("actual_push" %in% names(bt)) {
     push <- suppressWarnings(as.integer(bt$actual_push))
     out$push_rows <- as.integer(sum(!is.na(push) & push == 1L, na.rm = TRUE))
@@ -456,6 +484,13 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     out$push_rate <- if (nrow(bt) > 0) out$push_rows / nrow(bt) else NA_real_
   }
   pred_df <- pred_df[!is.na(pred_df$game_date) & !is.na(pred_df$pred) & !is.na(pred_df$actual) & pred_df$actual %in% c(0, 1) & !is.na(pred_df$stat_type) & nzchar(pred_df$stat_type), , drop = FALSE]
+  ## NOTE: Synthetic source exclusion is applied only during EVALUATION
+
+  ## (publish_policy.R .pp_metric_summary), NOT during training.  Training
+## benefits from all resolved rows; the publish-policy evaluation gate
+  ## independently excludes synthetic sources when measuring calibration
+  ## slope/intercept.  This avoids the chicken-and-egg problem where
+  ## insufficient non-synthetic data blocks retraining indefinitely.
   pred_df$pred <- pmin(pmax(pred_df$pred, 1e-6), 1 - 1e-6)
   out$resolved_rows <- as.integer(nrow(pred_df))
 
@@ -705,6 +740,46 @@ attempt_backfill_snapshots <- function(end_date,
   if (is.na(sims) || sims < 100L) sims <- if (exists("BACKTEST_TRIALS")) BACKTEST_TRIALS else SIMULATION_COUNT
 
   start_date <- as.Date(end_date) - (lookback_days - 1L)
+  allow_synthetic <- if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC")) {
+    isTRUE(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC)
+  } else {
+    TRUE
+  }
+  ## First, backfill/refresh historical prop caches from configured sources.
+  if (exists("backfill_historical_prop_lines", mode = "function")) {
+    hist_end <- min(as.Date(end_date), as.Date(Sys.Date() - 1L))
+    if (!is.na(hist_end) && hist_end >= start_date) {
+      hist_sources <- if (exists("HISTORICAL_PROP_SOURCES")) {
+        as.character(HISTORICAL_PROP_SOURCES)
+      } else {
+        c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape", "snapshot_archive", "synthetic_historical")
+      }
+      hist_res <- tryCatch(
+        backfill_historical_prop_lines(
+          start_date = start_date,
+          end_date = hist_end,
+          cache_dir = cache_dir,
+          source_order = hist_sources,
+          replace_synthetic = if (exists("HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC")) isTRUE(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) else TRUE,
+          allow_synthetic = allow_synthetic,
+          rate_limit_seconds = if (exists("HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS")) suppressWarnings(as.numeric(HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS)) else 0
+        ),
+        error = function(e) {
+          log_warn("Historical prop backfill failed: %s", conditionMessage(e))
+          tibble::tibble()
+        }
+      )
+      if (is.data.frame(hist_res) && nrow(hist_res) > 0) {
+        created_n <- sum(hist_res$status %in% c("created", "replaced"), na.rm = TRUE)
+        out$message <- sprintf(
+          "Historical prop cache refresh: %d/%d date(s) updated.",
+          as.integer(created_n), as.integer(nrow(hist_res))
+        )
+        out$historical_prop_backfill <- hist_res
+      }
+    }
+  }
+
   snap_dates <- .parse_dated_files(
     snapshot_dir,
     pattern = "^simulation_results_\\d{4}-\\d{2}-\\d{2}\\.rds$",
@@ -715,12 +790,7 @@ attempt_backfill_snapshots <- function(end_date,
     pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
     date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
   )
-  ## Generate synthetic prop lines for dates lacking real cache
-  allow_synthetic <- if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC")) {
-    isTRUE(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC)
-  } else {
-    TRUE
-  }
+  ## Generate synthetic prop lines for dates lacking any cache entries.
   synth_enabled <- if (exists("SYNTHETIC_HISTORICAL_ENABLED")) {
     isTRUE(SYNTHETIC_HISTORICAL_ENABLED)
   } else {
@@ -941,11 +1011,38 @@ apply_live_overrides <- function(results, live_games, live_players) {
   out
 }
 
+.is_truthy_env <- function(x) {
+  tolower(trimws(as.character(x %||% ""))) %in% c("1", "true", "yes", "y")
+}
+
+is_test_runtime <- function() {
+  .is_truthy_env(Sys.getenv("TESTTHAT", unset = "false")) ||
+    exists("TEST_RUN_DATE", inherits = TRUE) ||
+    .is_truthy_env(Sys.getenv("RUN_DAY_SOURCE_ONLY", unset = "false"))
+}
+
+resolve_cycle_force_refresh <- function(cycle_idx = 1L, watch_mode = FALSE) {
+  override <- Sys.getenv("RUN_DAY_FORCE_REFRESH", unset = "")
+  if (nzchar(trimws(override))) return(.is_truthy_env(override))
+  if (isTRUE(is_test_runtime())) return(FALSE)
+  if (isTRUE(watch_mode) && as.integer(cycle_idx) > 1L) return(FALSE)
+  TRUE
+}
+
 run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
+  force_refresh_cycle <- resolve_cycle_force_refresh(cycle_idx = cycle_idx, watch_mode = watch_mode)
+  if (exists("log_info", mode = "function")) {
+    log_info(
+      "Cycle %d refresh mode: %s",
+      as.integer(cycle_idx),
+      ifelse(isTRUE(force_refresh_cycle), "force_refresh", "cache_allowed")
+    )
+  }
+
   results <- score_games_today(
     date = run_date,
     n_sim = SIMULATION_COUNT,
-    force_refresh = FALSE,
+    force_refresh = isTRUE(force_refresh_cycle),
     live_mode = live_mode,
     hide_finished = LIVE_HIDE_FINISHED_GAMES
   )
@@ -997,19 +1094,44 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       }, error = function(e) 0L)
     }
 
-    .latest_pending_due_span <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
-      if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(FALSE)
+    .latest_retrain_state <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+      out <- list(
+        exists = FALSE,
+        success = FALSE,
+        is_skip = FALSE,
+        skip_reason = NA_character_,
+        pending_due_span = FALSE,
+        event_type = NA_character_,
+        message = NA_character_
+      )
+      if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(out)
       df <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
-      if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(FALSE)
+      if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(out)
       row <- df[nrow(df), , drop = FALSE]
-      if ("pending_due_span" %in% names(row)) {
-        val <- row$pending_due_span[[1]]
-        if (is.logical(val)) return(isTRUE(val))
-        return(tolower(as.character(val)) %in% c("true", "t", "1", "yes"))
+      out$exists <- TRUE
+      out$success <- if ("success" %in% names(row)) {
+        tolower(as.character(row$success[[1]] %||% "")) %in% c("true", "t", "1", "yes")
+      } else {
+        FALSE
       }
-      success <- if ("success" %in% names(row)) tolower(as.character(row$success[[1]] %||% "")) %in% c("true", "t", "1", "yes") else FALSE
-      msg <- tolower(as.character(row$message[[1]] %||% ""))
-      !isTRUE(success) && grepl("span", msg)
+      out$is_skip <- if ("is_skip" %in% names(row)) {
+        tolower(as.character(row$is_skip[[1]] %||% "")) %in% c("true", "t", "1", "yes")
+      } else {
+        grepl("^retraining skipped", tolower(as.character(row$message[[1]] %||% "")))
+      }
+      out$skip_reason <- if ("skip_reason" %in% names(row)) {
+        as.character(row$skip_reason[[1]] %||% NA_character_)
+      } else {
+        NA_character_
+      }
+      out$pending_due_span <- if ("pending_due_span" %in% names(row)) {
+        tolower(as.character(row$pending_due_span[[1]] %||% "")) %in% c("true", "t", "1", "yes")
+      } else {
+        !isTRUE(out$success) && grepl("span", tolower(as.character(row$message[[1]] %||% "")))
+      }
+      out$event_type <- if ("event_type" %in% names(row)) as.character(row$event_type[[1]] %||% NA_character_) else NA_character_
+      out$message <- as.character(row$message[[1]] %||% NA_character_)
+      out
     }
 
     bt_end <- min(Sys.Date() - 1, as.Date(sched_date))
@@ -1069,10 +1191,20 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     span_ok <- min_span <= 0L || (!is.na(span_days) && span_days >= min_span)
     rows_ok <- target_rows <= 0L || rows_now >= target_rows
     resolved_ok <- target_res <= 0L || resolved_now >= target_res
-    if (span_ok && rows_ok && resolved_ok && .latest_pending_due_span()) {
+    latest_retrain <- .latest_retrain_state()
+    latest_is_recoverable_skip <- isTRUE(latest_retrain$is_skip) && !isTRUE(latest_retrain$success) &&
+      !identical(tolower(as.character(latest_retrain$event_type %||% "")), "span_recovered") &&
+      (isTRUE(latest_retrain$pending_due_span) ||
+         tolower(as.character(latest_retrain$skip_reason %||% "")) %in% c("insufficient_span", "insufficient_resolved_rows", "training_window_too_small"))
+    if (span_ok && rows_ok && resolved_ok && isTRUE(latest_is_recoverable_skip)) {
       append_retraining_span_reset(
         backtest_meta = meta,
-        note = sprintf("Retraining pending span resolved (%d days >= %d days).", as.integer(span_days), as.integer(min_span))
+        note = sprintf(
+          "Retraining prerequisites recovered (rows=%d, resolved=%d, span=%d days).",
+          as.integer(rows_now),
+          as.integer(resolved_now),
+          as.integer(span_days %||% NA_integer_)
+        )
       )
     }
 
@@ -1125,7 +1257,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     results <- score_games_today(
       date = run_date,
       n_sim = SIMULATION_COUNT,
-      force_refresh = FALSE,
+      force_refresh = isTRUE(force_refresh_cycle),
       live_mode = live_mode,
       hide_finished = LIVE_HIDE_FINISHED_GAMES
     )
@@ -1162,6 +1294,44 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   results$staking_enabled <- isTRUE(policy$staking_enabled)
   results$recommendations_enabled <- isTRUE(policy$recommendations_enabled)
   results$publish_state <- as.character(policy$state %||% "A")
+
+  postgame_info <- list(
+    status = "unavailable",
+    message = "Postgame module unavailable.",
+    low_accuracy = FALSE,
+    run_date = as.character(as.Date(schedule_date_used %||% run_date))
+  )
+  tryCatch({
+    if (exists("postgame_process_run", mode = "function")) {
+      keep_history <- tolower(Sys.getenv("KEEP_HISTORY", unset = "false")) %in% c("1", "true", "yes")
+      history_retention <- suppressWarnings(as.integer(Sys.getenv("HISTORY_RETENTION", unset = "200")))
+      if (is.na(history_retention) || history_retention < 1L) history_retention <- 200L
+      postgame_date <- as.Date(results$requested_date %||% run_date)
+      postgame_payload <- postgame_process_run(
+        results_payload = results,
+        run_date = postgame_date,
+        output_dir = OUTPUT_DIR,
+        keep_history = keep_history,
+        history_retention = history_retention
+      )
+      results$postgame_accuracy <- postgame_payload
+      postgame_info <- list(
+        status = as.character(postgame_payload$status %||% "unavailable"),
+        message = as.character(postgame_payload$message %||% ""),
+        low_accuracy = isTRUE(postgame_payload$low_accuracy),
+        run_date = as.character(as.Date(postgame_payload$run_date %||% schedule_date_used %||% run_date))
+      )
+    }
+  }, error = function(e) {
+    msg <- sprintf("Postgame accuracy update failed: %s", conditionMessage(e))
+    message(msg)
+    postgame_info <<- list(
+      status = "error",
+      message = msg,
+      low_accuracy = FALSE,
+      run_date = as.character(as.Date(schedule_date_used %||% run_date))
+    )
+  })
 
   report_dir <- OUTPUT_DIR
   dir.create(report_dir, showWarnings = FALSE, recursive = TRUE)
@@ -1232,7 +1402,11 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     retrain_success = isTRUE(retrain_info$success),
     retrain_message = as.character(retrain_info$message %||% ""),
     retrain_models = as.integer(retrain_info$models %||% 0L),
-    snapshot_status = as.character(snapshot_status %||% NA_character_)
+    snapshot_status = as.character(snapshot_status %||% NA_character_),
+    postgame_status = as.character(postgame_info$status %||% "unavailable"),
+    postgame_message = as.character(postgame_info$message %||% ""),
+    postgame_low_accuracy = isTRUE(postgame_info$low_accuracy),
+    postgame_run_date = as.character(postgame_info$run_date %||% NA_character_)
   )
 }
 
@@ -1286,6 +1460,14 @@ if (!isTRUE(run_day_source_only)) tryCatch({
                   as.integer(out$retrain_models %||% 0L)))
       if (nzchar(out$retrain_message %||% "")) {
         cat(sprintf("  Retrain notes:  %s\n", out$retrain_message))
+      }
+    }
+    if (!is.null(out$postgame_status) && nzchar(out$postgame_status %||% "")) {
+      cat(sprintf("  Postgame:       %s%s\n",
+                  out$postgame_status,
+                  ifelse(nzchar(out$postgame_run_date %||% ""), paste0(" (", out$postgame_run_date, ")"), "")))
+      if (nzchar(out$postgame_message %||% "")) {
+        cat(sprintf("  Postgame note:  %s\n", out$postgame_message))
       }
     }
     cat(sprintf("  Cycle elapsed:   %.1f sec\n", cycle_elapsed))
@@ -1355,6 +1537,14 @@ if (!isTRUE(run_day_source_only)) tryCatch({
                 as.integer(last_cycle$retrain_models %||% 0L)))
     if (!is.null(last_cycle$retrain_message) && nzchar(last_cycle$retrain_message %||% "")) {
       cat(sprintf("  Retrain notes:   %s\n", last_cycle$retrain_message))
+    }
+  }
+  if (!is.null(last_cycle$postgame_status) && nzchar(last_cycle$postgame_status %||% "")) {
+    cat(sprintf("  Postgame:        %s%s\n",
+                last_cycle$postgame_status,
+                ifelse(nzchar(last_cycle$postgame_run_date %||% ""), paste0(" (", last_cycle$postgame_run_date, ")"), "")))
+    if (!is.null(last_cycle$postgame_message) && nzchar(last_cycle$postgame_message %||% "")) {
+      cat(sprintf("  Postgame note:   %s\n", last_cycle$postgame_message))
     }
   }
   cat(sprintf("  Elapsed time:    %.1f seconds\n", elapsed))

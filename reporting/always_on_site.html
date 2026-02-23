@@ -264,6 +264,7 @@
       <button class="tab" data-panel="pProps">Player Props</button>
       <button class="tab" data-panel="pTeams">Team Markets</button>
       <button class="tab" data-panel="pLive">Live In-Game</button>
+      <button class="tab" data-panel="pAccuracy">Postgame Accuracy</button>
       <button class="tab" data-panel="pQa">Data Quality</button>
       <button class="tab" data-panel="pMethod">Methodology</button>
     </nav>
@@ -315,6 +316,17 @@
       <div id="tblLive"></div>
     </section>
 
+    <section id="pAccuracy" class="panel">
+      <div class="row">
+        <div class="title">Postgame Accuracy</div>
+        <input type="text" id="searchAccuracy" placeholder="Search postgame tables">
+      </div>
+      <div id="accuracyStatus" class="empty"></div>
+      <div id="tblAccuracySummary"></div>
+      <div id="tblAccuracyDiag"></div>
+      <div id="tblAccuracyWorst"></div>
+    </section>
+
     <section id="pQa" class="panel">
       <div class="row">
         <div class="title">Data Quality + Governance</div>
@@ -338,7 +350,7 @@
   </div>
 
   <script>
-    const state = { meta: {}, recs: { rows: [] }, props: { rows: [] }, teams: { rows: [] }, live: { rows: [] }, qa: {} };
+    const state = { meta: {}, recs: { rows: [] }, props: { rows: [] }, teams: { rows: [] }, live: { rows: [] }, accuracy: {}, qa: {} };
     let pollTimer = null;
     let viewMode = localStorage.getItem("nba_view_mode") || "simple";
 
@@ -572,6 +584,54 @@
       ]);
     }
 
+    function renderAccuracy() {
+      const acc = state.accuracy || {};
+      const summaryRows = Array.isArray(acc.summary) ? acc.summary : [];
+      const diagRows = Array.isArray(acc.diagnostics) ? acc.diagnostics : [];
+      const worstRows = Array.isArray(acc.worst_misses) ? acc.worst_misses : [];
+      const q = (document.getElementById("searchAccuracy").value || "").toLowerCase();
+      const status = document.getElementById("accuracyStatus");
+      const statusLine = `Status: ${acc.status || "unavailable"} | Run date: ${acc.run_date || ""} | Low accuracy: ${String(!!acc.low_accuracy)}${acc.message ? " | " + acc.message : ""}`;
+      status.innerHTML = esc(statusLine);
+
+      const fSummary = summaryRows.filter(r => !q || Object.values(r || {}).join(" ").toLowerCase().includes(q));
+      const fDiag = diagRows.filter(r => !q || Object.values(r || {}).join(" ").toLowerCase().includes(q));
+      const fWorst = worstRows.filter(r => !q || Object.values(r || {}).join(" ").toLowerCase().includes(q));
+
+      document.getElementById("tblAccuracySummary").innerHTML = buildTable(fSummary, [
+        { key: "scope", label: "Scope" },
+        { key: "rows", label: "Rows", num: true },
+        { key: "resolved_rows", label: "Resolved", num: true },
+        { key: "mae", label: "MAE", num: true },
+        { key: "rmse", label: "RMSE", num: true },
+        { key: "coverage_p10_p90", label: "Coverage", num: true },
+        { key: "brier_over", label: "Brier", num: true },
+        { key: "logloss_over", label: "Logloss", num: true },
+        { key: "low_accuracy_flag", label: "Low Acc" }
+      ]);
+      document.getElementById("tblAccuracyDiag").innerHTML = buildTable(fDiag, [
+        { key: "category", label: "Category" },
+        { key: "metric", label: "Metric" },
+        { key: "value", label: "Value", num: true },
+        { key: "threshold", label: "Threshold", num: true },
+        { key: "severity", label: "Severity" },
+        { key: "finding", label: "Finding" },
+        { key: "remediation", label: "Remediation" }
+      ]);
+      document.getElementById("tblAccuracyWorst").innerHTML = buildTable(fWorst, [
+        { key: "game_key", label: "Game" },
+        { key: "player_name", label: "Player" },
+        { key: "team_abbrev", label: "Team" },
+        { key: "stat_type", label: "Stat" },
+        { key: "line", label: "Line", num: true },
+        { key: "model_mean", label: "Model Mean", num: true },
+        { key: "actual_value_resolved", label: "Actual", num: true },
+        { key: "prediction_error", label: "Error", num: true },
+        { key: "abs_error", label: "Abs Error", num: true },
+        { key: "match_reason", label: "Match" }
+      ]);
+    }
+
     function renderMetaAndQa() {
       const m = state.meta || {};
       const qa = state.qa || {};
@@ -609,6 +669,9 @@
         { metric: "Calibration Intercept", value: fmtNum(back.cal_intercept, 4) },
         { metric: "CLV Delta", value: fmtNum(back.clv_delta, 4) }
       ];
+      summaryRows.push({ metric: "Postgame Status", value: m.postgame_status || "" });
+      summaryRows.push({ metric: "Postgame Run Date", value: m.postgame_run_date || "" });
+      summaryRows.push({ metric: "Postgame Low Accuracy", value: String(!!m.postgame_low_accuracy) });
       const providerRows = (prov.player_props || []).map(r => ({
         metric: `Props Provider: ${r.bookmaker || ""}`,
         value: `rows=${r.rows ?? 0}; last_update_utc=${r.last_update_utc || ""}; stale_rate=${fmtNum(r.stale_rate, 3)}`
@@ -641,7 +704,8 @@
         ["searchRecs", renderRecs], ["bookRecs", renderRecs],
         ["searchProps", renderProps], ["teamProps", renderProps], ["statProps", renderProps], ["bookProps", renderProps], ["staleProps", renderProps], ["statusProps", renderProps],
         ["searchTeams", renderTeams], ["teamTeams", renderTeams], ["bookTeams", renderTeams], ["staleTeams", renderTeams],
-        ["searchLive", renderLive], ["teamLive", renderLive], ["bookLive", renderLive]
+        ["searchLive", renderLive], ["teamLive", renderLive], ["bookLive", renderLive],
+        ["searchAccuracy", renderAccuracy]
       ];
       pairs.forEach(([id, fn]) => {
         const el = document.getElementById(id);
@@ -659,14 +723,15 @@
 
     async function refreshAll() {
       try {
-        const [meta, recs, props, teams, live, qa] = await Promise.all([
-          getJson("/meta"), getJson("/recs"), getJson("/props"), getJson("/teams"), getJson("/live"), getJson("/qa")
+        const [meta, recs, props, teams, live, accuracy, qa] = await Promise.all([
+          getJson("/meta"), getJson("/recs"), getJson("/props"), getJson("/teams"), getJson("/live"), getJson("/accuracy"), getJson("/qa")
         ]);
         state.meta = meta || {};
         state.recs = recs || { rows: [] };
         state.props = props || { rows: [] };
         state.teams = teams || { rows: [] };
         state.live = live || { rows: [] };
+        state.accuracy = accuracy || {};
         state.qa = qa || {};
 
         renderMetaAndQa();
@@ -674,6 +739,7 @@
         renderProps();
         renderTeams();
         renderLive();
+        renderAccuracy();
       } catch (err) {
         document.getElementById("metaLine").innerHTML = `Update error: ${esc(err.message || err)}`;
       } finally {

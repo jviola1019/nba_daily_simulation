@@ -18,6 +18,9 @@ suppressPackageStartupMessages({
 }
 
 .bti_american_to_prob <- function(x) {
+  if (exists("odds_to_implied_probability", mode = "function")) {
+    return(suppressWarnings(as.numeric(odds_to_implied_probability(x))))
+  }
   v <- suppressWarnings(as.numeric(x))
   out <- rep(NA_real_, length(v))
   pos <- !is.na(v) & v > 0

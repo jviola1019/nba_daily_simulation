@@ -65,7 +65,9 @@ predict_gating_calibrator <- function(calibrator, pred) {
   mdl <- calibrator$model %||% calibrator
   out <- p
 
-  if (identical(method, "logistic")) {
+  if (identical(method, "identity")) {
+    out <- p
+  } else if (identical(method, "logistic")) {
     out <- tryCatch(
       predict(mdl, newdata = data.frame(logit_pred = qlogis(p)), type = "response"),
       error = function(e) p
@@ -85,6 +87,100 @@ predict_gating_calibrator <- function(calibrator, pred) {
   clamp_prob_eval(out)
 }
 
+.gcal_guard_shift <- function(raw_pred, calibrated_pred) {
+  raw <- clamp_prob_eval(raw_pred)
+  cal <- clamp_prob_eval(calibrated_pred)
+  if (length(raw) != length(cal) || length(raw) == 0) {
+    return(list(pred = cal, guarded = FALSE, reason = NA_character_))
+  }
+
+  max_mean_shift <- if (exists("GATING_CALIBRATION_MAX_MEAN_SHIFT")) {
+    suppressWarnings(as.numeric(GATING_CALIBRATION_MAX_MEAN_SHIFT))
+  } else {
+    0.04
+  }
+  max_median_abs_shift <- if (exists("GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT")) {
+    suppressWarnings(as.numeric(GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT))
+  } else {
+    0.10
+  }
+  min_spread_ratio <- if (exists("GATING_CALIBRATION_MIN_SPREAD_RATIO")) {
+    suppressWarnings(as.numeric(GATING_CALIBRATION_MIN_SPREAD_RATIO))
+  } else {
+    0.50
+  }
+  fallback_raw <- if (exists("GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW")) {
+    isTRUE(GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW)
+  } else {
+    TRUE
+  }
+
+  if (!is.finite(max_mean_shift) || max_mean_shift <= 0) max_mean_shift <- 0.04
+  if (!is.finite(max_median_abs_shift) || max_median_abs_shift <= 0) max_median_abs_shift <- 0.10
+  if (!is.finite(min_spread_ratio) || min_spread_ratio < 0 || min_spread_ratio > 1) min_spread_ratio <- 0.50
+
+  delta <- cal - raw
+  mean_shift <- suppressWarnings(mean(delta, na.rm = TRUE))
+  med_abs_shift <- suppressWarnings(stats::median(abs(delta), na.rm = TRUE))
+  raw_sd <- suppressWarnings(stats::sd(raw, na.rm = TRUE))
+  cal_sd <- suppressWarnings(stats::sd(cal, na.rm = TRUE))
+  spread_ratio <- if (is.finite(raw_sd) && raw_sd > 1e-9 && is.finite(cal_sd)) cal_sd / raw_sd else 1
+
+  violated <- character()
+  if (is.finite(mean_shift) && abs(mean_shift) > max_mean_shift) {
+    violated <- c(violated, sprintf("mean_shift=%.4f", mean_shift))
+  }
+  if (is.finite(med_abs_shift) && med_abs_shift > max_median_abs_shift) {
+    violated <- c(violated, sprintf("median_abs_shift=%.4f", med_abs_shift))
+  }
+  if (is.finite(spread_ratio) && spread_ratio < min_spread_ratio) {
+    violated <- c(violated, sprintf("spread_ratio=%.4f", spread_ratio))
+  }
+
+  if (length(violated) == 0) {
+    return(list(pred = cal, guarded = FALSE, reason = NA_character_))
+  }
+
+  ## Blended fallback: when spread_ratio is too low but > 0.01, blend raw and
+
+  ## calibrated predictions to achieve min_spread_ratio.  This preserves partial
+  ## calibration (reducing overconfidence) without destroying all signal.
+  ## For perfectly correlated raw/cal: sd(blend) ≈ alpha*sd_cal + (1-alpha)*sd_raw
+  ## Solving for alpha: alpha = (1 - min_spread_ratio) / (1 - spread_ratio)
+  use_blend <- FALSE
+  if (is.finite(spread_ratio) && spread_ratio > 0.01 && spread_ratio < min_spread_ratio) {
+    alpha_cal <- (1 - min_spread_ratio) / (1 - spread_ratio)
+    alpha_cal <- max(0, min(1, alpha_cal))
+    blended <- alpha_cal * cal + (1 - alpha_cal) * raw
+    ## Verify blended mean_shift is acceptable
+    blend_delta <- blended - raw
+    blend_mean_shift <- suppressWarnings(mean(blend_delta, na.rm = TRUE))
+    blend_med_abs   <- suppressWarnings(stats::median(abs(blend_delta), na.rm = TRUE))
+    if (is.finite(blend_mean_shift) && abs(blend_mean_shift) <= max_mean_shift &&
+        is.finite(blend_med_abs) && blend_med_abs <= max_median_abs_shift) {
+      use_blend <- TRUE
+    } else if (is.finite(blend_mean_shift) && abs(blend_mean_shift) <= max_mean_shift * 1.5) {
+      ## Allow modest overshoot on mean_shift when blend substantially helps spread
+      use_blend <- TRUE
+    }
+  }
+
+  if (use_blend) {
+    return(list(
+      pred = clamp_prob_eval(blended),
+      guarded = TRUE,
+      reason = sprintf("blended(alpha=%.3f); %s", alpha_cal, paste(violated, collapse = "; "))
+    ))
+  }
+
+  out <- if (fallback_raw) raw else cal
+  list(
+    pred = clamp_prob_eval(out),
+    guarded = TRUE,
+    reason = paste(violated, collapse = "; ")
+  )
+}
+
 .gcal_fit_dispatch <- function(method) {
   m <- tolower(as.character(method %||% ""))
   if (identical(m, "logistic")) return(.gcal_fit_logistic)
@@ -93,17 +189,22 @@ predict_gating_calibrator <- function(calibrator, pred) {
 }
 
 .gcal_eval_splits <- function(df, splits, method) {
-  fit_fn <- .gcal_fit_dispatch(method)
-  if (is.null(fit_fn)) return(tibble())
+  m <- tolower(as.character(method %||% ""))
+  fit_fn <- .gcal_fit_dispatch(m)
+  if (!identical(m, "identity") && is.null(fit_fn)) return(tibble())
   out <- list()
   for (i in seq_along(splits)) {
     sp <- splits[[i]]
     tr <- df[sp$train_idx, , drop = FALSE]
     te <- df[sp$test_idx, , drop = FALSE]
     if (nrow(tr) < 30L || nrow(te) < 10L) next
-    cal <- tryCatch(fit_fn(tr$pred, tr$actual), error = function(e) NULL)
-    if (is.null(cal)) next
-    p_hat <- tryCatch(predict_gating_calibrator(cal, te$pred), error = function(e) rep(NA_real_, nrow(te)))
+    p_hat <- if (identical(m, "identity")) {
+      clamp_prob_eval(te$pred)
+    } else {
+      cal <- tryCatch(fit_fn(tr$pred, tr$actual), error = function(e) NULL)
+      if (is.null(cal)) next
+      tryCatch(predict_gating_calibrator(cal, te$pred), error = function(e) rep(NA_real_, nrow(te)))
+    }
     keep <- !is.na(p_hat) & !is.na(te$actual)
     if (!any(keep)) next
     y <- suppressWarnings(as.numeric(te$actual[keep]))
@@ -138,6 +239,7 @@ fit_gating_calibration_models <- function(predictions_df,
                                           pred_col = "pred",
                                           actual_col = "actual",
                                           date_col = "game_date",
+                                          source_col = if ("source" %in% names(predictions_df)) "source" else NULL,
                                           methods = if (exists("GATING_CALIBRATION_METHODS")) as.character(GATING_CALIBRATION_METHODS) else c("logistic", "beta")) {
   req <- c(stat_col, pred_col, actual_col, date_col)
   if (!all(req %in% names(predictions_df))) {
@@ -151,14 +253,35 @@ fit_gating_calibration_models <- function(predictions_df,
       .stat = tolower(as.character(.data[[stat_col]])),
       .pred = clamp_prob_eval(.data[[pred_col]]),
       .actual = suppressWarnings(as.numeric(.data[[actual_col]])),
-      .date = as.Date(.data[[date_col]])
+      .date = as.Date(.data[[date_col]]),
+      .source = if (!is.null(source_col) && source_col %in% names(predictions_df)) {
+        tolower(trimws(as.character(.data[[source_col]])))
+      } else {
+        NA_character_
+      }
     ) %>%
     filter(!is.na(.stat), nzchar(.stat), !is.na(.pred), .actual %in% c(0, 1), !is.na(.date))
+
+  ## NOTE: Source exclusion during MODEL FITTING is intentionally disabled.
+  ## Synthetic data is useful for learning the calibration curve.  Only the
+  ## publish-policy EVALUATION path (publish_policy.R) excludes synthetic
+  ## sources when measuring calibration slope/intercept.  This prevents the
+  ## chicken-and-egg problem where no non-synthetic data falls in the training
+  ## window, blocking model fitting indefinitely.
 
   if (nrow(df) == 0) return(tibble())
   methods <- unique(tolower(as.character(methods %||% c("logistic", "beta"))))
   methods <- methods[methods %in% c("logistic", "beta")]
   if (length(methods) == 0) methods <- "logistic"
+  eval_methods <- unique(c("identity", methods))
+  min_logloss_improvement <- if (exists("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT")) {
+    suppressWarnings(as.numeric(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT))
+  } else {
+    0.003
+  }
+  if (!is.finite(min_logloss_improvement) || min_logloss_improvement < 0) {
+    min_logloss_improvement <- 0.003
+  }
 
   min_rows <- if (exists("GATING_CALIBRATION_MIN_ROWS")) suppressWarnings(as.integer(GATING_CALIBRATION_MIN_ROWS)) else 75L
   if (is.na(min_rows) || min_rows < 30L) min_rows <- 75L
@@ -183,7 +306,7 @@ fit_gating_calibration_models <- function(predictions_df,
 
     method_rows <- list()
     fold_map <- list()
-    for (m in methods) {
+    for (m in eval_methods) {
       fold_tbl <- .gcal_eval_splits(
         df = tibble(pred = sub$.pred, actual = sub$.actual, date = sub$.date),
         splits = splits,
@@ -218,14 +341,81 @@ fit_gating_calibration_models <- function(predictions_df,
       arrange(cv_logloss, cv_brier, cv_ece)
     if (nrow(method_tbl) == 0) next
 
-    best <- method_tbl %>% slice(1)
+    train_start <- min(sub$.date, na.rm = TRUE)
+    train_end <- max(sub$.date, na.rm = TRUE)
+    identity_row <- method_tbl %>% filter(tolower(method) == "identity") %>% slice(1)
+    best_calibrated <- method_tbl %>%
+      filter(tolower(method) != "identity") %>%
+      arrange(cv_logloss, cv_brier, cv_ece) %>%
+      slice(1)
+    if (nrow(best_calibrated) == 0) next
+
+    use_identity <- FALSE
+    if (nrow(identity_row) > 0 && is.finite(identity_row$cv_logloss[[1]])) {
+      gain <- identity_row$cv_logloss[[1]] - best_calibrated$cv_logloss[[1]]
+      if (!is.finite(gain) || gain < min_logloss_improvement) {
+        use_identity <- TRUE
+      }
+    }
+
+    if (use_identity) {
+      model_file <- file.path(
+        output_dir,
+        sprintf("gcal_identity_%s_%s_%s.rds", st, format(train_start, "%Y%m%d"), format(train_end, "%Y%m%d"))
+      )
+      saveRDS(list(method = "identity", model = NULL), model_file)
+      idx_rows[[length(idx_rows) + 1L]] <- identity_row %>%
+        mutate(
+          method = "identity",
+          model_file = model_file,
+          train_start = as.Date(train_start),
+          train_end = as.Date(train_end),
+          train_rows = as.integer(nrow(sub)),
+          resolved_rows = as.integer(sum(sub$.actual %in% c(0, 1), na.rm = TRUE))
+        )
+      next
+    }
+
+    best <- best_calibrated
     best_method <- as.character(best$method[[1]])
     fit_fn <- .gcal_fit_dispatch(best_method)
     final_cal <- tryCatch(fit_fn(sub$.pred, sub$.actual), error = function(e) NULL)
-    if (is.null(final_cal)) next
+    if (is.null(final_cal)) {
+      # Fallback to identity if calibrated fit fails unexpectedly.
+      model_file <- file.path(
+        output_dir,
+        sprintf("gcal_identity_%s_%s_%s.rds", st, format(train_start, "%Y%m%d"), format(train_end, "%Y%m%d"))
+      )
+      saveRDS(list(method = "identity", model = NULL), model_file)
+      id_fallback <- if (nrow(identity_row) > 0) identity_row else tibble(
+        stat_type = st,
+        method = "identity",
+        folds = as.integer(length(splits)),
+        cv_logloss = NA_real_,
+        cv_logloss_ci_lo = NA_real_,
+        cv_logloss_ci_hi = NA_real_,
+        cv_brier = NA_real_,
+        cv_brier_ci_lo = NA_real_,
+        cv_brier_ci_hi = NA_real_,
+        cv_ece = NA_real_,
+        cv_ece_ci_lo = NA_real_,
+        cv_ece_ci_hi = NA_real_,
+        cv_accuracy = NA_real_,
+        cv_accuracy_ci_lo = NA_real_,
+        cv_accuracy_ci_hi = NA_real_
+      )
+      idx_rows[[length(idx_rows) + 1L]] <- id_fallback %>%
+        mutate(
+          method = "identity",
+          model_file = model_file,
+          train_start = as.Date(train_start),
+          train_end = as.Date(train_end),
+          train_rows = as.integer(nrow(sub)),
+          resolved_rows = as.integer(sum(sub$.actual %in% c(0, 1), na.rm = TRUE))
+        )
+      next
+    }
 
-    train_start <- min(sub$.date, na.rm = TRUE)
-    train_end <- max(sub$.date, na.rm = TRUE)
     model_file <- file.path(
       output_dir,
       sprintf("gcal_%s_%s_%s_%s.rds", best_method, st, format(train_start, "%Y%m%d"), format(train_end, "%Y%m%d"))
@@ -321,7 +511,25 @@ apply_gating_calibration_vector <- function(pred,
       preferred_method = preferred_method
     )
     if (is.null(cal)) next
-    out[idx] <- predict_gating_calibrator(cal, p[idx])
+    pred_cal <- predict_gating_calibrator(cal, p[idx])
+    guard <- .gcal_guard_shift(raw_pred = p[idx], calibrated_pred = pred_cal)
+    if (isTRUE(guard$guarded) && exists("log_warn", mode = "function")) {
+      warned_stats <- if (exists(".gcal_guard_warned_stats", envir = .GlobalEnv, inherits = FALSE)) {
+        as.character(get(".gcal_guard_warned_stats", envir = .GlobalEnv))
+      } else {
+        character()
+      }
+      if (!(s %in% warned_stats)) {
+        log_warn(
+          "Gating calibration guarded for stat=%s (%s); fallback=%s",
+          s,
+          as.character(guard$reason %||% "distribution_shift"),
+          ifelse(exists("GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW") && isTRUE(GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW), "raw_pred", "calibrated")
+        )
+        assign(".gcal_guard_warned_stats", unique(c(warned_stats, s)), envir = .GlobalEnv)
+      }
+    }
+    out[idx] <- guard$pred
   }
   clamp_prob_eval(out)
 }
@@ -384,6 +592,18 @@ get_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")
   } else {
     is_skip & grepl("span", msg_vec)
   }
+  skip_reason <- if ("skip_reason" %in% names(df)) {
+    tolower(trimws(as.character(df$skip_reason %||% "")))
+  } else {
+    ifelse(
+      is_skip & grepl("span", msg_vec), "insufficient_span",
+      ifelse(
+        is_skip & grepl("resolved backtest rows", msg_vec), "insufficient_resolved_rows",
+        ifelse(is_skip, "other_skip", "")
+      )
+    )
+  }
+  backtest_file <- if ("backtest_file" %in% names(df)) as.character(df$backtest_file %||% "") else rep("", nrow(df))
   ts <- suppressWarnings(as.POSIXct(df$timestamp_utc %||% NA_character_, tz = "UTC"))
   ord <- order(ts)
   if (length(ord) == nrow(df)) {
@@ -393,6 +613,8 @@ get_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")
     event_type <- event_type[ord]
     is_skip <- is_skip[ord]
     pending_due_span <- pending_due_span[ord]
+    skip_reason <- skip_reason[ord]
+    backtest_file <- backtest_file[ord]
     ts <- ts[ord]
   }
 
@@ -403,6 +625,7 @@ get_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")
   out$pending <- !isTRUE(out$latest_success) || isTRUE(out$pending_due_span)
 
   consec <- 0L
+  seen_skip_keys <- character(0)
   if (length(success) > 0 && length(is_skip) == length(success)) {
     for (i in seq(length(success), 1L)) {
       et <- as.character(event_type[[i]] %||% "")
@@ -412,6 +635,15 @@ get_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")
       }
       if (isTRUE(success[[i]])) break
       if (isTRUE(is_skip[[i]])) {
+        dkey <- if (!is.na(ts[[i]])) as.character(as.Date(ts[[i]], tz = "UTC")) else sprintf("idx_%d", as.integer(i))
+        skey <- paste(
+          dkey,
+          as.character(backtest_file[[i]] %||% ""),
+          as.character(skip_reason[[i]] %||% ""),
+          sep = "|"
+        )
+        if (skey %in% seen_skip_keys) next
+        seen_skip_keys <- c(seen_skip_keys, skey)
         consec <- consec + 1L
       } else {
         break
