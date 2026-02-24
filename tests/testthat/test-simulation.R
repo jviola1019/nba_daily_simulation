@@ -292,3 +292,71 @@ test_that("no phantom positive EV on both sides after devig", {
   ## At least one side must be negative EV (vig ensures this)
   expect_true(pp$ev_over < 0 || pp$ev_under < 0)
 })
+
+test_that("team-market stake sizing uses shared Kelly and unit config (no silent domain constants)", {
+  skip_if_not(exists("score_team_markets", mode = "function"))
+
+  old_vals <- list(
+    KELLY_FRACTION = KELLY_FRACTION,
+    MAX_EDGE = MAX_EDGE,
+    MAX_STAKE = MAX_STAKE,
+    UNIT_SIZE = UNIT_SIZE,
+    UNIT_VALUE_USD = UNIT_VALUE_USD,
+    SHRINKAGE_TEAM_MARKETS = if (exists("SHRINKAGE_TEAM_MARKETS", inherits = TRUE)) get("SHRINKAGE_TEAM_MARKETS", envir = .GlobalEnv) else 0.92,
+    TEAM_MODEL_MARKET_MAX_GAP = if (exists("TEAM_MODEL_MARKET_MAX_GAP", inherits = TRUE)) get("TEAM_MODEL_MARKET_MAX_GAP", envir = .GlobalEnv) else 0.15
+  )
+  on.exit({
+    assign("KELLY_FRACTION", old_vals$KELLY_FRACTION, envir = .GlobalEnv)
+    assign("MAX_EDGE", old_vals$MAX_EDGE, envir = .GlobalEnv)
+    assign("MAX_STAKE", old_vals$MAX_STAKE, envir = .GlobalEnv)
+    assign("UNIT_SIZE", old_vals$UNIT_SIZE, envir = .GlobalEnv)
+    assign("UNIT_VALUE_USD", old_vals$UNIT_VALUE_USD, envir = .GlobalEnv)
+    assign("SHRINKAGE_TEAM_MARKETS", old_vals$SHRINKAGE_TEAM_MARKETS, envir = .GlobalEnv)
+    assign("TEAM_MODEL_MARKET_MAX_GAP", old_vals$TEAM_MODEL_MARKET_MAX_GAP, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("KELLY_FRACTION", 0.17, envir = .GlobalEnv)
+  assign("MAX_EDGE", 0.09, envir = .GlobalEnv)
+  assign("MAX_STAKE", 0.013, envir = .GlobalEnv)
+  assign("UNIT_SIZE", 2.0, envir = .GlobalEnv)
+  assign("UNIT_VALUE_USD", 40, envir = .GlobalEnv)
+  assign("SHRINKAGE_TEAM_MARKETS", 0.85, envir = .GlobalEnv)
+  assign("TEAM_MODEL_MARKET_MAX_GAP", 0.20, envir = .GlobalEnv)
+
+  n_sim <- 200L
+  home_pts <- c(rep(112, 130), rep(104, 70))
+  away_pts <- c(rep(105, 130), rep(110, 70))
+  mk_sim <- function(pts) {
+    m <- cbind(points = pts, rebounds = rep(5, length(pts)), assists = rep(5, length(pts)), pra = pts + 10)
+    colnames(m) <- c("points", "rebounds", "assists", "pra")
+    m
+  }
+  game_result <- list(sim_list = list(h1 = mk_sim(home_pts), a1 = mk_sim(away_pts)))
+  game_players <- data.frame(player_id = c("h1", "a1"), team = c("BOS", "LAL"), stringsAsFactors = FALSE)
+  team_markets <- data.frame(
+    event_id = c("evt1", "evt1"),
+    game_id = c("g1", "g1"),
+    home_team = c("BOS", "BOS"),
+    away_team = c("LAL", "LAL"),
+    market_type = c("h2h", "h2h"),
+    side = c("home", "away"),
+    line = c(NA_real_, NA_real_),
+    odds = c(-110, -110),
+    bookmaker = c("draftkings", "draftkings"),
+    last_update_utc = c("2026-02-24T00:00:00Z", "2026-02-24T00:00:00Z"),
+    source = c("test_fixture", "test_fixture"),
+    stringsAsFactors = FALSE
+  )
+
+  out <- score_team_markets(game_result, game_players, team_markets, home_team = "BOS", away_team = "LAL")
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 2L)
+
+  expected_stake <- conservative_kelly_stake(out$blended_prob, out$odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE)
+  expected_units <- compute_stake_units(expected_stake, UNIT_SIZE)
+  expected_usd <- compute_stake_usd(expected_units, UNIT_VALUE_USD)
+
+  expect_equal(out$stake, expected_stake, tolerance = 1e-12)
+  expect_equal(out$stake_units, expected_units, tolerance = 1e-12)
+  expect_equal(out$stake_usd, expected_usd, tolerance = 1e-12)
+})

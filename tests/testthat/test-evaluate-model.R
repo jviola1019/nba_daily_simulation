@@ -125,3 +125,88 @@ test_that("time splits in evaluate_model are leakage-safe", {
   expect_true(length(splits) > 0)
   expect_true(isTRUE(check_no_leakage(df, splits)))
 })
+
+test_that("team market evaluation uses blended_prob_over as primary published probability", {
+  script_path <- file.path(project_root, "scripts", "evaluate_model.R")
+  skip_if_not(file.exists(script_path))
+
+  old_flag <- Sys.getenv("EVALUATE_MODEL_SOURCE_ONLY", unset = NA_character_)
+  on.exit({
+    if (is.na(old_flag)) Sys.unsetenv("EVALUATE_MODEL_SOURCE_ONLY") else Sys.setenv(EVALUATE_MODEL_SOURCE_ONLY = old_flag)
+  }, add = TRUE)
+  Sys.setenv(EVALUATE_MODEL_SOURCE_ONLY = "true")
+  source(script_path, local = .GlobalEnv)
+
+  td <- tempfile("eval_team_semantics_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  bt_dir <- file.path(td, "backtest")
+  out_dir <- file.path(td, "eval_latest")
+  dir.create(bt_dir, recursive = TRUE, showWarnings = FALSE)
+
+  d <- seq.Date(as.Date("2026-01-01"), by = "day", length.out = 24)
+  n <- 96L
+  game_date <- rep(d, each = n / length(d))
+  actual <- rep(c(1, 0, 1, 0), length.out = n)
+  p_blended <- rep(c(0.68, 0.32, 0.61, 0.39), length.out = n)
+  p_preblend <- rep(c(0.89, 0.11, 0.84, 0.16), length.out = n)
+  p_market <- rep(c(0.56, 0.44, 0.53, 0.47), length.out = n)
+
+  bt <- tibble::tibble(
+    projection_domain = "team_markets",
+    game_date = game_date,
+    game_id = paste0("g", seq_len(n)),
+    event_id = paste0("e", seq_len(n)),
+    market_type = rep(c("h2h", "spreads", "totals", "h2h"), length.out = n),
+    side = rep(c("home", "home", "over", "away"), length.out = n),
+    line = c(rep(NA_real_, n / 2L), rep(210.5, n / 2L)),
+    odds = rep(-110, n),
+    over_odds = rep(NA_real_, n),
+    under_odds = rep(NA_real_, n),
+    prob_over = p_preblend,
+    prob_over_cal = p_preblend,
+    prob_over_recal = p_preblend,
+    blended_prob_over = p_blended,
+    team_model_prob_preblend = p_preblend,
+    market_prob_over = p_market,
+    actual_over = actual,
+    actual_push = 0L,
+    bookmaker = "draftkings",
+    market_key = paste0("tm|", seq_len(n))
+  )
+  utils::write.csv(bt, file.path(bt_dir, "walk_forward_2026-01-01_2026-01-24.csv"), row.names = FALSE)
+
+  res <- run_eval(
+    start_date = as.Date("2026-01-01"),
+    end_date = as.Date("2026-01-24"),
+    domain = "team_markets",
+    out_dir = out_dir,
+    cv = "walk_forward",
+    backtest_dir = bt_dir,
+    keep_history = FALSE
+  )
+
+  reported_brier <- res$summary %>%
+    dplyr::filter(section == "core_metrics", entity == "model", metric == "brier") %>%
+    dplyr::slice(1) %>%
+    dplyr::pull(value)
+  reported_logloss <- res$summary %>%
+    dplyr::filter(section == "core_metrics", entity == "model", metric == "logloss") %>%
+    dplyr::slice(1) %>%
+    dplyr::pull(value)
+
+  manual_brier_blended <- mean((p_blended - actual)^2)
+  manual_brier_preblend <- mean((p_preblend - actual)^2)
+  eps <- 1e-15
+  manual_logloss_blended <- -mean(actual * log(pmax(pmin(p_blended, 1 - eps), eps)) + (1 - actual) * log(pmax(pmin(1 - p_blended, 1 - eps), eps)))
+  manual_logloss_preblend <- -mean(actual * log(pmax(pmin(p_preblend, 1 - eps), eps)) + (1 - actual) * log(pmax(pmin(1 - p_preblend, 1 - eps), eps)))
+
+  expect_equal(as.numeric(reported_brier), as.numeric(manual_brier_blended), tolerance = 1e-10)
+  expect_gt(abs(as.numeric(reported_brier) - as.numeric(manual_brier_preblend)), 1e-4)
+  expect_equal(as.numeric(reported_logloss), as.numeric(manual_logloss_blended), tolerance = 1e-10)
+  expect_gt(abs(as.numeric(reported_logloss) - as.numeric(manual_logloss_preblend)), 1e-4)
+
+  bt_loaded <- load_backtest(bt_dir, as.Date("2026-01-01"), as.Date("2026-01-24"))
+  bt_tm <- dplyr::filter(bt_loaded, eval_domain == "team_markets")
+  expect_true(nrow(bt_tm) > 0L)
+  expect_equal(bt_tm$p_model_cal, bt_tm$p_blended, tolerance = 1e-12)
+})

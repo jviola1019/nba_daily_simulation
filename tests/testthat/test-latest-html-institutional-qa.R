@@ -28,6 +28,20 @@ if (!exists("%||%", mode = "function")) {
   list(path = html_path, html = html_txt, doc = doc)
 }
 
+.skip_if_latest_html_older_than_sources <- function(source_paths = c("NBAmarket.R", "run_day.R", "R/postgame_accuracy.R")) {
+  html_path <- .skip_if_missing_latest_html()
+  html_info <- file.info(html_path)
+  src_abs <- file.path(project_root, source_paths)
+  src_abs <- src_abs[file.exists(src_abs)]
+  if (length(src_abs) == 0) return(invisible(TRUE))
+  src_info <- file.info(src_abs)
+  if (all(is.na(src_info$mtime)) || is.na(html_info$mtime)) return(invisible(TRUE))
+  if (html_info$mtime < max(src_info$mtime, na.rm = TRUE)) {
+    skip("Latest HTML artifact is older than generator sources; rerun run_day.R before asserting post-change HTML QA")
+  }
+  invisible(TRUE)
+}
+
 .all_data_tables <- function(doc) {
   xml2::xml_find_all(doc, "//table[contains(concat(' ', normalize-space(@class), ' '), ' data-table ')]")
 }
@@ -137,6 +151,7 @@ if (!exists("%||%", mode = "function")) {
 }
 
 test_that("DOM parser QA: no duplicate headers, no raw leaks, numeric sort attrs intact", {
+  .skip_if_latest_html_older_than_sources()
   fx <- .read_latest_html_fixture()
   tables <- .all_data_tables(fx$doc)
   expect_gt(length(tables), 0)
@@ -176,6 +191,7 @@ test_that("DOM parser QA: no duplicate headers, no raw leaks, numeric sort attrs
           expect_true(length(cells) >= c_i, info = sprintf("table=%s row=%d missing numeric cell col=%d", table_id, r_i, c_i))
           if (length(cells) >= c_i) {
             expect_false(is.na(xml2::xml_attr(cells[[c_i]], "data-sort")), info = sprintf("table=%s row=%d col=%d missing data-sort", table_id, r_i, c_i))
+            expect_false(identical(xml2::xml_attr(cells[[c_i]], "data-sort"), ""), info = sprintf("table=%s row=%d col=%d empty data-sort", table_id, r_i, c_i))
           }
         }
       }
@@ -192,6 +208,72 @@ test_that("CSS lint blocks known malformed embedded selector patterns", {
   expect_false(grepl(",method-block", css, fixed = TRUE))
   expect_false(grepl("\\.data-table[^\\{,]*,[[:space:]]*data-table", css, perl = TRUE))
   expect_false(grepl("\\.method-block[^\\{,]*,[[:space:]]*method-block", css, perl = TRUE))
+})
+
+test_that("JS numeric sort uses blank-to-bottom logic and simulated sort keeps blanks at bottom", {
+  fx <- .read_latest_html_fixture()
+
+  expect_false(grepl("if\\(isNaN\\(na\\)\\) na=-Infinity;if\\(isNaN\\(nb\\)\\) nb=-Infinity", fx$html, perl = TRUE))
+  expect_true(
+    grepl("var aB=isNaN\\(na\\),bB=isNaN\\(nb\\);if\\(aB&&bB\\) return 0;if\\(aB\\) return 1;if\\(bB\\) return -1;", fx$html, perl = TRUE),
+    info = "latest HTML contains blank-to-bottom numeric sort comparator"
+  )
+
+  .simulate_js_numeric_order <- function(sort_vals, direction = c("asc", "desc")) {
+    direction <- match.arg(direction)
+    vals <- as.character(sort_vals %||% character())
+    vals[is.na(vals)] <- ""
+    num <- suppressWarnings(as.numeric(vals))
+    blank <- is.na(num)
+    non_blank_idx <- which(!blank)
+    blank_idx <- which(blank)
+    if (length(non_blank_idx) > 0) {
+      ord_nb <- order(num[non_blank_idx], decreasing = identical(direction, "desc"))
+      non_blank_idx <- non_blank_idx[ord_nb]
+    }
+    c(non_blank_idx, blank_idx)
+  }
+
+  tables <- .all_data_tables(fx$doc)
+  candidate <- NULL
+  for (tbl in tables) {
+    th_nodes <- xml2::xml_find_all(tbl, ".//thead/tr[1]/th")
+    types <- xml2::xml_attr(th_nodes, "data-type") %||% ""
+    num_idx <- which(types == "num")
+    if (length(num_idx) == 0) next
+    for (idx in num_idx) {
+      s <- .table_col_sort(tbl, idx)
+      s_txt <- trimws(as.character(s))
+      blank <- is.na(s_txt) | s_txt == "" | toupper(s_txt) == "NA"
+      finite <- is.finite(suppressWarnings(as.numeric(s_txt)))
+      if (any(blank) && any(finite)) {
+        candidate <- list(table_id = xml2::xml_attr(tbl, "id") %||% "", col_idx = idx, sort_vals = s)
+        break
+      }
+    }
+    if (!is.null(candidate)) break
+  }
+
+  skip_if(is.null(candidate), "No numeric table column with mixed finite and blank sort values found in latest HTML")
+
+  s <- candidate$sort_vals
+  s_trim <- trimws(as.character(s))
+  blank <- is.na(s_trim) | s_trim == "" | toupper(s_trim) == "NA" | is.na(suppressWarnings(as.numeric(s_trim)))
+
+  for (dirn in c("asc", "desc")) {
+    ord <- .simulate_js_numeric_order(s, dirn)
+    blank_sorted <- blank[ord]
+    if (any(blank_sorted)) {
+      first_blank <- which(blank_sorted)[1]
+      expect_true(all(blank_sorted[first_blank:length(blank_sorted)]),
+                  info = sprintf("table=%s col=%d dir=%s blanks contiguous at bottom",
+                                 candidate$table_id, candidate$col_idx, dirn))
+      if (first_blank > 1) {
+        expect_false(blank_sorted[1], info = sprintf("table=%s col=%d dir=%s first row is non-blank",
+                                                     candidate$table_id, candidate$col_idx, dirn))
+      }
+    }
+  }
 })
 
 test_that("Navigation tabs map to existing panels and Overall Accuracy panel is renderable", {
@@ -265,6 +347,7 @@ test_that("EV consistency: displayed EV recomputes from displayed probabilities 
 })
 
 test_that("Freshness summary matches row-level flags and missing timestamps imply stale", {
+  .skip_if_latest_html_older_than_sources()
   fx <- .read_latest_html_fixture()
   doc <- fx$doc
   freshness_rows <- .freshness_row_map(doc)
@@ -280,21 +363,28 @@ test_that("Freshness summary matches row-level flags and missing timestamps impl
       }
       return(invisible(NULL))
     }
-    req_fresh_cols <- c("Rows With Timestamp", "Rows Total", "Stale Rows", "Timestamp Missing Rows", "Min Age (Min)", "Median Age (Min)", "Max Age (Min)")
+    req_fresh_cols <- c(
+      "Rows With Timestamp", "Rows Total", "Stale Rows", "Timestamp Missing Rows",
+      "Min Age (Min)", "Median Age (Min)", "Max Age (Min)",
+      "Mean Feed Age (Min)", "Median Feed Age (Min)", "P90 Feed Age (Min)",
+      "Mean Pipeline Latency (Min)", "Median Pipeline Latency (Min)", "P90 Pipeline Latency (Min)"
+    )
     expect_true(all(req_fresh_cols %in% names(fr)), info = sprintf("freshness row columns present for %s", source_label))
     if (!all(req_fresh_cols %in% names(fr))) return(invisible(NULL))
 
     updated_idx <- .table_header_index(tbl, "Updated (UTC)")
     stale_idx <- .table_header_index(tbl, "Stale?")
     missing_idx <- .table_header_index(tbl, "Timestamp Missing")
-    age_idx <- .table_header_index(tbl, "Age (Min)")
-    expect_false(any(is.na(c(updated_idx, stale_idx, missing_idx, age_idx))), info = sprintf("%s has freshness columns", table_id))
-    if (any(is.na(c(updated_idx, stale_idx, missing_idx, age_idx)))) return(invisible(NULL))
+    age_idx <- .table_header_index(tbl, "Feed Age (Min)")
+    lat_idx <- .table_header_index(tbl, "Pipeline Latency (Min)")
+    expect_false(any(is.na(c(updated_idx, stale_idx, missing_idx, age_idx, lat_idx))), info = sprintf("%s has freshness split columns", table_id))
+    if (any(is.na(c(updated_idx, stale_idx, missing_idx, age_idx, lat_idx)))) return(invisible(NULL))
 
     updated <- .table_col_text(tbl, updated_idx)
     stale <- .parse_bool_tf(.table_col_sort(tbl, stale_idx))
     ts_missing <- .parse_bool_tf(.table_col_sort(tbl, missing_idx))
     age <- .parse_num(.table_col_sort(tbl, age_idx))
+    lat <- .parse_num(.table_col_sort(tbl, lat_idx))
 
     missing_from_updated <- is.na(updated) | updated == "" | tolower(updated) %in% c("missing", "na", "null")
     missing_combined <- (ts_missing %in% TRUE) | missing_from_updated
@@ -315,11 +405,110 @@ test_that("Freshness summary matches row-level flags and missing timestamps impl
       expect_equal(min(age_valid), .parse_num(fr[["Min Age (Min)"]]$sort), tolerance = 1e-6)
       expect_equal(stats::median(age_valid), .parse_num(fr[["Median Age (Min)"]]$sort), tolerance = 1e-6)
       expect_equal(max(age_valid), .parse_num(fr[["Max Age (Min)"]]$sort), tolerance = 1e-6)
+      expect_equal(mean(age_valid), .parse_num(fr[["Mean Feed Age (Min)"]]$sort), tolerance = 1e-6)
+      expect_equal(stats::median(age_valid), .parse_num(fr[["Median Feed Age (Min)"]]$sort), tolerance = 1e-6)
+      expect_equal(as.numeric(stats::quantile(age_valid, probs = 0.9, names = FALSE, na.rm = TRUE)), .parse_num(fr[["P90 Feed Age (Min)"]]$sort), tolerance = 1e-6)
+    }
+
+    lat_valid <- lat[is.finite(lat)]
+    if (length(lat_valid) > 0) {
+      expect_equal(mean(lat_valid), .parse_num(fr[["Mean Pipeline Latency (Min)"]]$sort), tolerance = 1e-6)
+      expect_equal(stats::median(lat_valid), .parse_num(fr[["Median Pipeline Latency (Min)"]]$sort), tolerance = 1e-6)
+      expect_equal(as.numeric(stats::quantile(lat_valid, probs = 0.9, names = FALSE, na.rm = TRUE)), .parse_num(fr[["P90 Pipeline Latency (Min)"]]$sort), tolerance = 1e-6)
     }
   }
 
   check_domain("Player props", "player-props-table")
   check_domain("Team markets", "team-markets-table", required = FALSE)
+})
+
+test_that("Run metadata has a single Run timestamp row and no duplicate metric labels", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  tbl <- .table_by_id(fx$doc, "metadata-table")
+  expect_false(inherits(tbl, "xml_missing"))
+  hdrs <- .table_headers(tbl)
+  metric_idx <- match("Metric", hdrs)
+  expect_false(is.na(metric_idx))
+  metrics <- .table_col_text(tbl, metric_idx)
+  expect_equal(sum(metrics == "Run timestamp", na.rm = TRUE), 1L)
+  dup_metrics <- names(which(table(metrics) > 1L))
+  expect_true(length(dup_metrics) == 0L, info = paste(dup_metrics, collapse = ", "))
+})
+
+test_that("Numeric columns never emit empty data-sort and use NA sentinel instead", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  tables <- .all_data_tables(fx$doc)
+  for (tbl in tables) {
+    table_id <- xml2::xml_attr(tbl, "id") %||% ""
+    th_nodes <- xml2::xml_find_all(tbl, ".//thead/tr[1]/th")
+    types <- xml2::xml_attr(th_nodes, "data-type") %||% ""
+    num_idx <- which(types == "num")
+    if (length(num_idx) == 0) next
+    rows <- .table_rows(tbl)
+    for (r_i in seq_along(rows)) {
+      cells <- rows[[r_i]]
+      for (c_i in num_idx) {
+        if (length(cells) < c_i) next
+        ds <- xml2::xml_attr(cells[[c_i]], "data-sort")
+        expect_false(identical(ds, ""), info = sprintf("table=%s row=%d col=%d empty numeric data-sort", table_id, r_i, c_i))
+      }
+    }
+  }
+})
+
+test_that("P-values are displayed professionally (not literal 0 for tiny values)", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  p_tables <- c("stats-anova-table", "stats-ttest-table", "postgame-paired-table")
+  for (tid in p_tables) {
+    tbl <- .table_by_id(fx$doc, tid)
+    if (inherits(tbl, "xml_missing")) next
+    hdrs <- .table_headers(tbl)
+    p_idx <- which(grepl("p", hdrs, ignore.case = TRUE) & grepl("(val|p$)", hdrs, ignore.case = TRUE))
+    for (idx in p_idx) {
+      rows <- .table_rows(tbl)
+      for (cells in rows) {
+        if (length(cells) < idx) next
+        ds <- xml2::xml_attr(cells[[idx]], "data-sort") %||% NA_character_
+        txt <- trimws(xml2::xml_text(cells[[idx]]))
+        num <- suppressWarnings(as.numeric(ds))
+        if (is.finite(num) && num > 0 && num < 1e-8) {
+          expect_false(identical(txt, "0"), info = sprintf("table=%s p-value display should not be literal 0", tid))
+        }
+      }
+    }
+  }
+})
+
+test_that("Overall Accuracy daily trend includes profit/loss columns with cumulative consistency", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  tbl <- .table_by_id(fx$doc, "cum-trend-table")
+  skip_if(inherits(tbl, "xml_missing"), "Cumulative trend table not present in latest HTML")
+
+  req <- c("Total Units Wagered", "Profit (U)", "Profit $", "Cumulative Profit $", "Cumulative ROI")
+  hdrs <- .table_headers(tbl)
+  expect_true(all(req %in% hdrs), info = paste(setdiff(req, hdrs), collapse = ", "))
+  if (!all(req %in% hdrs)) return(invisible(NULL))
+
+  profit_idx <- .table_header_index(tbl, "Profit $")
+  cum_profit_idx <- .table_header_index(tbl, "Cumulative Profit $")
+  profit <- .parse_num(.table_col_sort(tbl, profit_idx))
+  cum_profit <- .parse_num(.table_col_sort(tbl, cum_profit_idx))
+  ok <- is.finite(cum_profit)
+  if (sum(ok) >= 1L) {
+    expect_equal(tail(cum_profit[ok], 1L), sum(profit[is.finite(profit)], na.rm = TRUE), tolerance = 1e-6)
+  }
+})
+
+test_that("Latest HTML contains no warning-classified quality notes or embedded error markers", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  expect_false(grepl("\\[WARNING\\]", fx$html, fixed = FALSE))
+  expect_false(grepl("Report generation failed:", fx$html, fixed = TRUE))
+  expect_false(grepl("render_nba_latest_html: results payload is NULL", fx$html, fixed = TRUE))
 })
 
 test_that("Publish state and execution indicator match pipeline publish_policy output", {

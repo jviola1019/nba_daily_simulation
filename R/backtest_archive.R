@@ -260,10 +260,22 @@ suppressPackageStartupMessages({
       blended_prob_over = if ("blended_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$blended_prob_over)) else NA_real_,
       prob_over_recal = if ("prob_over_recal" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_recal)) else NA_real_,
       market_prob_over = if ("market_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$market_prob_over)) else NA_real_,
+      market_prob_under = if ("market_prob_under" %in% names(props)) suppressWarnings(as.numeric(props$market_prob_under)) else NA_real_,
       market_prob = if ("market_prob" %in% names(props)) suppressWarnings(as.numeric(props$market_prob)) else NA_real_,
       raw_model_prob = if ("raw_model_prob" %in% names(props)) suppressWarnings(as.numeric(props$raw_model_prob)) else NA_real_,
       model_prob = if ("model_prob" %in% names(props)) suppressWarnings(as.numeric(props$model_prob)) else NA_real_,
       blended_prob = if ("blended_prob" %in% names(props)) suppressWarnings(as.numeric(props$blended_prob)) else NA_real_,
+      prob_under = if ("prob_under" %in% names(props)) suppressWarnings(as.numeric(props$prob_under)) else NA_real_,
+      blended_prob_under = if ("blended_prob_under" %in% names(props)) suppressWarnings(as.numeric(props$blended_prob_under)) else NA_real_,
+      prob_under_recal = if ("prob_under_recal" %in% names(props)) suppressWarnings(as.numeric(props$prob_under_recal)) else NA_real_,
+      ev_over = if ("ev_over" %in% names(props)) suppressWarnings(as.numeric(props$ev_over)) else NA_real_,
+      ev_under = if ("ev_under" %in% names(props)) suppressWarnings(as.numeric(props$ev_under)) else NA_real_,
+      stake_over = if ("stake_over" %in% names(props)) suppressWarnings(as.numeric(props$stake_over)) else NA_real_,
+      stake_under = if ("stake_under" %in% names(props)) suppressWarnings(as.numeric(props$stake_under)) else NA_real_,
+      stake_units_over = if ("stake_units_over" %in% names(props)) suppressWarnings(as.numeric(props$stake_units_over)) else NA_real_,
+      stake_units_under = if ("stake_units_under" %in% names(props)) suppressWarnings(as.numeric(props$stake_units_under)) else NA_real_,
+      stake_usd_over = if ("stake_usd_over" %in% names(props)) suppressWarnings(as.numeric(props$stake_usd_over)) else NA_real_,
+      stake_usd_under = if ("stake_usd_under" %in% names(props)) suppressWarnings(as.numeric(props$stake_usd_under)) else NA_real_,
       ev = if ("ev" %in% names(props)) suppressWarnings(as.numeric(props$ev)) else NA_real_,
       edge = if ("edge" %in% names(props)) suppressWarnings(as.numeric(props$edge)) else NA_real_,
       stake = if ("stake" %in% names(props)) suppressWarnings(as.numeric(props$stake)) else NA_real_,
@@ -388,7 +400,9 @@ suppressPackageStartupMessages({
       prob_over = if (!is.na(raw_model_col)) suppressWarnings(as.numeric(tm[[raw_model_col]])) else NA_real_,
       prob_over_cal = if (!is.na(model_col)) suppressWarnings(as.numeric(tm[[model_col]])) else NA_real_,
       blended_prob_over = if (!is.na(blended_col)) suppressWarnings(as.numeric(tm[[blended_col]])) else NA_real_,
-      prob_over_recal = if (!is.na(model_col)) suppressWarnings(as.numeric(tm[[model_col]])) else NA_real_,
+      # Team snapshots do not currently persist a true recalibrated probability.
+      prob_over_recal = NA_real_,
+      team_model_prob_preblend = if (!is.na(model_col)) suppressWarnings(as.numeric(tm[[model_col]])) else NA_real_,
       market_prob_over = if (!is.na(market_prob_col)) suppressWarnings(as.numeric(tm[[market_prob_col]])) else NA_real_,
       market_prob = if (!is.na(market_prob_col)) suppressWarnings(as.numeric(tm[[market_prob_col]])) else NA_real_,
       raw_model_prob = if (!is.na(raw_model_col)) suppressWarnings(as.numeric(tm[[raw_model_col]])) else NA_real_,
@@ -993,7 +1007,10 @@ suppressPackageStartupMessages({
   required_num <- c(
     "line", "over_odds", "under_odds", "odds",
     "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
+    "team_model_prob_preblend",
+    "prob_under", "blended_prob_under", "prob_under_recal", "market_prob_under",
     "market_prob", "raw_model_prob", "model_prob", "blended_prob",
+    "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under", "stake_usd_over", "stake_usd_under",
     "ev", "edge", "stake", "stake_units", "stake_usd",
     "actual_value", "actual_over", "match_confidence",
     "context_team_points", "context_opp_points", "context_point_diff",
@@ -1025,6 +1042,7 @@ suppressPackageStartupMessages({
       player_id, player_name, team, stat, market_type, side,
       line, over_odds, under_odds, odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
+      team_model_prob_preblend,
       market_prob, raw_model_prob, model_prob, blended_prob,
       ev, edge, stake, stake_units, stake_usd,
       bookmaker, commence_time_utc, line_timestamp_utc, is_stale, market_key, source, snapshot_file,
@@ -1060,9 +1078,11 @@ suppressPackageStartupMessages({
   if (length(idx_player) > 0) {
     player_in <- bt[idx_player, , drop = FALSE]
     player_out <- .bt_resolve_actuals(player_in, logs)
-    passthrough_cols <- intersect(
-      c("market_key", "projection_domain", "market_type", "side", "odds", "market_prob",
-        "raw_model_prob", "model_prob", "blended_prob", "ev", "edge", "stake", "stake_units", "stake_usd", "is_stale"),
+      passthrough_cols <- intersect(
+        c("market_key", "projection_domain", "market_type", "side", "odds", "market_prob",
+        "raw_model_prob", "model_prob", "blended_prob", "prob_under", "blended_prob_under", "prob_under_recal",
+        "market_prob_under", "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under",
+        "stake_usd_over", "stake_usd_under", "ev", "edge", "stake", "stake_units", "stake_usd", "is_stale"),
       names(player_in)
     )
     if (length(passthrough_cols) > 1L) {
@@ -1390,6 +1410,8 @@ suppressPackageStartupMessages({
   required_num <- c(
     "line", "over_odds", "under_odds",
     "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
+    "prob_under", "blended_prob_under", "prob_under_recal", "market_prob_under",
+    "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under", "stake_usd_over", "stake_usd_under",
     "actual_value", "actual_over", "match_confidence",
     "context_team_points", "context_opp_points", "context_point_diff",
     "context_total_points", "context_prior_blowout_rate", "context_rest_days",
@@ -1412,6 +1434,8 @@ suppressPackageStartupMessages({
       game_date, game_id, event_id, home_team, away_team,
       player_id, player_name, team, stat, line, over_odds, under_odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
+      prob_under, blended_prob_under, prob_under_recal, market_prob_under,
+      ev_over, ev_under, stake_over, stake_under, stake_units_over, stake_units_under, stake_usd_over, stake_usd_under,
       bookmaker, commence_time_utc, line_timestamp_utc, market_key, source, snapshot_file,
       context_team_points, context_opp_points, context_point_diff, context_total_points,
       context_blowout_flag, context_prior_blowout_rate, context_rest_days,

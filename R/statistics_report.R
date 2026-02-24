@@ -537,17 +537,22 @@ build_statistics_panel_data <- function(results,
   bt_metrics <- .stats_backtest_metrics(bt)
   anova_tbl <- .stats_anova_metrics(run_date)
   ttest_tbl <- .stats_ttest_metrics(run_date = run_date, bt_df = bt)
+  run_meta <- results$meta %||% list()
+  stats_generated_at <- as.character(run_meta$run_timestamp_utc %||% NA_character_)
+  if (is.na(stats_generated_at) || !nzchar(stats_generated_at)) {
+    stats_generated_at <- format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
+  }
 
   details_tbl <- tibble(
     metric = c(
-      "Statistics generated at",
+      "Statistics source run timestamp",
       "Run date",
       "Backtest file",
       "Backtest rows available",
       "Resolved outcomes available"
     ),
     value = c(
-      format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
+      stats_generated_at,
       as.character(as.Date(run_date)),
       ifelse(is.na(bt_file), "none", bt_file),
       as.character(ifelse(is.null(bt), 0, nrow(bt))),

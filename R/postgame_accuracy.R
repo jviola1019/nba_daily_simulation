@@ -1132,19 +1132,28 @@ postgame_load_latest_accuracy_bundle <- function(output_dir = "output") {
 postgame_cumulative_from_backtest <- function(backtest_file = NULL,
                                               backtest_dir = NULL,
                                               min_resolved = 20L,
-                                              max_detail_rows = 500L) {
+                                              max_detail_rows = 500L,
+                                              side_slice_min_n = 20L) {
   empty_result <- list(
     status = "no_data",
     total_rows = 0L,
     resolved_rows = 0L,
     date_range = c(NA_character_, NA_character_),
+    profit_side_assumption = "published_side_or_prob_threshold",
+    dollars_per_unit = suppressWarnings(as.numeric(if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 1)),
     cumulative_summary = tibble(),
     per_date_summary = tibble(),
     per_game_detail = tibble(),
     model_comparison = tibble(),
     model_paired = tibble(),
     roi_by_decile = tibble(),
-    precision_at_k = tibble()
+    precision_at_k = tibble(),
+    side_balance_monitor = tibble(),
+    side_calibration_slices = tibble(),
+    team_market_quality_by_market = tibble(),
+    team_market_quality_by_source = tibble(),
+    team_market_quality_by_book = tibble(),
+    team_market_quality_blockers = tibble()
   )
 
   ## Locate the walk_forward CSV
@@ -1188,15 +1197,31 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
   resolved <- resolved %>% filter(!is.na(game_date))
 
   stat_col <- if ("stat" %in% names(resolved)) "stat" else if ("stat_type" %in% names(resolved)) "stat_type" else NA_character_
-  prob_col <- NULL
-  for (pc in c("blended_prob_over", "prob_over_recal", "prob_over_cal", "prob_over")) {
-    if (pc %in% names(resolved) && any(!is.na(resolved[[pc]]))) { prob_col <- pc; break }
+  projection_domain <- if ("projection_domain" %in% names(resolved)) {
+    tolower(as.character(resolved$projection_domain))
+  } else {
+    rep(ifelse("market_type" %in% names(resolved) & !("player_id" %in% names(resolved)), "team_markets", "player_props"), nrow(resolved))
   }
-  if (is.null(prob_col)) return(empty_result)
-
-  resolved$pred <- suppressWarnings(as.numeric(resolved[[prob_col]]))
+  is_team_domain <- grepl("^team", projection_domain)
+  pred_props <- dplyr::coalesce(
+    if ("prob_over_recal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_recal)) else NA_real_,
+    if ("blended_prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$blended_prob_over)) else NA_real_,
+    if ("prob_over_cal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_cal)) else NA_real_,
+    if ("prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over)) else NA_real_
+  )
+  pred_team_published <- dplyr::coalesce(
+    if ("blended_prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$blended_prob_over)) else NA_real_,
+    if ("prob_over_cal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_cal)) else NA_real_,
+    if ("prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over)) else NA_real_,
+    if ("prob_over_recal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_recal)) else NA_real_
+  )
+  resolved$projection_domain <- projection_domain
+  resolved$pred <- ifelse(is_team_domain, pred_team_published, pred_props)
   resolved <- resolved %>% filter(!is.na(pred))
   if (nrow(resolved) < min_resolved) return(empty_result)
+
+  dollars_per_unit <- suppressWarnings(as.numeric(if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 1))
+  if (is.na(dollars_per_unit) || !is.finite(dollars_per_unit) || dollars_per_unit <= 0) dollars_per_unit <- 1
 
   date_range <- c(
     as.character(min(resolved$game_date, na.rm = TRUE)),
@@ -1218,6 +1243,7 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     tibble(
       stat_type = s,
       n = nrow(sub),
+      coverage = mean(!is.na(p)),
       brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(p, a), error = function(e) NA_real_) else NA_real_,
       logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(p, a), error = function(e) NA_real_) else NA_real_,
       directional_accuracy = if (exists("metric_directional_accuracy", mode = "function")) tryCatch(metric_directional_accuracy(p, a), error = function(e) NA_real_) else NA_real_,
@@ -1237,6 +1263,7 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     overall_row <- tibble(
       stat_type = "overall",
       n = nrow(resolved),
+      coverage = mean(!is.na(p_all)),
       brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(p_all, a_all), error = function(e) NA_real_) else NA_real_,
       logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(p_all, a_all), error = function(e) NA_real_) else NA_real_,
       directional_accuracy = if (exists("metric_directional_accuracy", mode = "function")) tryCatch(metric_directional_accuracy(p_all, a_all), error = function(e) NA_real_) else NA_real_,
@@ -1248,26 +1275,196 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
   }
 
   ## --- Per-date summary with running cumulative accuracy ---
+  chosen_side <- if ("side" %in% names(resolved)) tolower(trimws(as.character(resolved$side))) else rep(NA_character_, nrow(resolved))
+  chosen_side[!(chosen_side %in% c("over", "under"))] <- NA_character_
+  chosen_side <- dplyr::coalesce(chosen_side, ifelse(resolved$pred >= 0.5, "over", "under"))
+
+  stake_generic <- if ("stake_units" %in% names(resolved)) suppressWarnings(as.numeric(resolved$stake_units)) else rep(NA_real_, nrow(resolved))
+  stake_over <- if ("stake_units_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$stake_units_over)) else rep(NA_real_, nrow(resolved))
+  stake_under <- if ("stake_units_under" %in% names(resolved)) suppressWarnings(as.numeric(resolved$stake_units_under)) else rep(NA_real_, nrow(resolved))
+  odds_generic <- if ("odds" %in% names(resolved)) suppressWarnings(as.numeric(resolved$odds)) else rep(NA_real_, nrow(resolved))
+  odds_over <- if ("over_odds" %in% names(resolved)) suppressWarnings(as.numeric(resolved$over_odds)) else rep(NA_real_, nrow(resolved))
+  odds_under <- if ("under_odds" %in% names(resolved)) suppressWarnings(as.numeric(resolved$under_odds)) else rep(NA_real_, nrow(resolved))
+
+  chosen_stake_units <- ifelse(
+    chosen_side == "over",
+    dplyr::coalesce(stake_over, stake_generic),
+    ifelse(chosen_side == "under", dplyr::coalesce(stake_under, stake_generic), stake_generic)
+  )
+  chosen_odds <- ifelse(
+    chosen_side == "over",
+    dplyr::coalesce(odds_over, odds_generic),
+    ifelse(chosen_side == "under", dplyr::coalesce(odds_under, odds_generic), odds_generic)
+  )
+  chosen_win <- ifelse(chosen_side == "over", resolved$actual_over == 1, ifelse(chosen_side == "under", resolved$actual_over == 0, NA))
+  payout_mult <- ifelse(chosen_odds > 0, chosen_odds / 100, ifelse(chosen_odds < 0, 100 / abs(chosen_odds), NA_real_))
+  profit_rows_ok <- is.finite(chosen_stake_units) & chosen_stake_units > 0 & is.finite(chosen_odds) & !is.na(chosen_win)
+  profit_units_row <- rep(NA_real_, nrow(resolved))
+  profit_units_row[profit_rows_ok] <- ifelse(
+    chosen_win[profit_rows_ok],
+    chosen_stake_units[profit_rows_ok] * payout_mult[profit_rows_ok],
+    -chosen_stake_units[profit_rows_ok]
+  )
+  resolved$.chosen_side_eval <- chosen_side
+  resolved$.profit_rows_ok_eval <- profit_rows_ok
+  resolved$.profit_units_row_eval <- profit_units_row
+  resolved$.stake_units_pl_eval <- chosen_stake_units
+
   per_date_summary <- resolved %>%
-    mutate(.correct = as.integer((pred >= 0.5) == (actual_over == 1))) %>%
+    mutate(
+      .correct = as.integer((pred >= 0.5) == (actual_over == 1)),
+      .chosen_side = chosen_side,
+      .profit_rows_ok = profit_rows_ok,
+      .stake_units_pl = chosen_stake_units,
+      .profit_units_row = profit_units_row
+    ) %>%
     group_by(game_date) %>%
     summarise(
       n_props = n(),
       n_correct = sum(.correct, na.rm = TRUE),
       hit_rate = round(n_correct / n_props, 4),
+      profit_rows_covered = sum(.profit_rows_ok, na.rm = TRUE),
+      stake_coverage_pct = round(profit_rows_covered / n_props, 4),
+      total_units_wagered = ifelse(profit_rows_covered > 0, sum(.stake_units_pl[.profit_rows_ok], na.rm = TRUE), NA_real_),
+      profit_units = ifelse(profit_rows_covered > 0, sum(.profit_units_row[.profit_rows_ok], na.rm = TRUE), NA_real_),
+      roi_units = ifelse(is.finite(total_units_wagered) & total_units_wagered > 0, profit_units / total_units_wagered, NA_real_),
       .groups = "drop"
     ) %>%
     arrange(game_date) %>%
     mutate(
       cum_props = cumsum(n_props),
       cum_correct = cumsum(n_correct),
-      cum_accuracy = round(cum_correct / cum_props, 4)
+      cum_accuracy = round(cum_correct / cum_props, 4),
+      `profit_$` = ifelse(is.finite(profit_units), profit_units * dollars_per_unit, NA_real_),
+      `cumulative_profit_$` = cumsum(dplyr::coalesce(`profit_$`, 0)),
+      cumulative_units_wagered = cumsum(dplyr::coalesce(total_units_wagered, 0)),
+      cumulative_profit_units = cumsum(dplyr::coalesce(profit_units, 0)),
+      cumulative_roi = ifelse(cumulative_units_wagered > 0, cumulative_profit_units / cumulative_units_wagered, NA_real_)
     ) %>%
-    dplyr::select(game_date, n_props, n_correct, hit_rate, cum_props, cum_correct, cum_accuracy)
+    dplyr::select(
+      game_date, n_props, n_correct, hit_rate, cum_props, cum_correct, cum_accuracy,
+      profit_rows_covered, stake_coverage_pct,
+      total_units_wagered, profit_units, roi_units,
+      `profit_$`, `cumulative_profit_$`, cumulative_roi
+    )
+
+  ## --- Side balance monitor (player props only; resolved rows only) ---
+  side_balance_monitor <- tibble()
+  side_calibration_slices <- tibble()
+  props_resolved <- resolved %>% filter(!grepl("^team", .data$projection_domain))
+  if (nrow(props_resolved) > 0) {
+    props_resolved <- props_resolved %>%
+      mutate(
+        .stat_side = if (!is.na(stat_col)) tolower(as.character(.data[[stat_col]])) else "unknown",
+        .source = if ("source" %in% names(.)) as.character(source) else NA_character_,
+        .book = if ("bookmaker" %in% names(.)) tolower(as.character(bookmaker)) else NA_character_,
+        .chosen_side = .data$.chosen_side_eval,
+        .profit_rows_ok = .data$.profit_rows_ok_eval,
+        .profit_units_row = .data$.profit_units_row_eval,
+        .stake_units_pl = .data$.stake_units_pl_eval,
+        .ev_over = if ("ev_over" %in% names(.)) suppressWarnings(as.numeric(ev_over)) else if ("ev" %in% names(.)) {
+          ev_generic <- suppressWarnings(as.numeric(ev))
+          ifelse(.chosen_side == "over", ev_generic, NA_real_)
+        } else NA_real_,
+        .ev_under = if ("ev_under" %in% names(.)) suppressWarnings(as.numeric(ev_under)) else if ("ev" %in% names(.)) {
+          ev_generic <- suppressWarnings(as.numeric(ev))
+          ifelse(.chosen_side == "under", ev_generic, NA_real_)
+        } else NA_real_
+      )
+
+    max_date <- suppressWarnings(max(as.Date(props_resolved$game_date), na.rm = TRUE))
+    if (!is.na(max_date)) {
+      for (w in c(7L, 30L)) {
+        w_start <- as.Date(max_date) - (as.integer(w) - 1L)
+        subw <- props_resolved %>% filter(as.Date(game_date) >= w_start, as.Date(game_date) <= as.Date(max_date))
+        if (nrow(subw) == 0L) next
+        side_balance_monitor <- bind_rows(side_balance_monitor,
+          subw %>%
+            group_by(stat_type = .stat_side) %>%
+            summarise(
+              window_days = as.integer(w),
+              window_start = as.Date(w_start),
+              window_end = as.Date(max_date),
+              resolved_rows = n(),
+              pos_ev_over_n = sum(is.finite(.ev_over) & .ev_over > 0, na.rm = TRUE),
+              pos_ev_under_n = sum(is.finite(.ev_under) & .ev_under > 0, na.rm = TRUE),
+              pos_ev_over_coverage = sum(is.finite(.ev_over), na.rm = TRUE),
+              pos_ev_under_coverage = sum(is.finite(.ev_under), na.rm = TRUE),
+              realized_over_rows = sum(.profit_rows_ok & .chosen_side == "over", na.rm = TRUE),
+              realized_under_rows = sum(.profit_rows_ok & .chosen_side == "under", na.rm = TRUE),
+              over_stake_units = sum(ifelse(.profit_rows_ok & .chosen_side == "over", .stake_units_pl, 0), na.rm = TRUE),
+              under_stake_units = sum(ifelse(.profit_rows_ok & .chosen_side == "under", .stake_units_pl, 0), na.rm = TRUE),
+              over_profit_units = sum(ifelse(.profit_rows_ok & .chosen_side == "over", .profit_units_row, 0), na.rm = TRUE),
+              under_profit_units = sum(ifelse(.profit_rows_ok & .chosen_side == "under", .profit_units_row, 0), na.rm = TRUE),
+              over_roi_units = ifelse(over_stake_units > 0, over_profit_units / over_stake_units, NA_real_),
+              under_roi_units = ifelse(under_stake_units > 0, under_profit_units / under_stake_units, NA_real_),
+              .groups = "drop"
+            ) %>%
+            arrange(stat_type)
+        )
+      }
+    }
+
+    ## --- Side calibration slices (published side probability) ---
+    side_prob <- ifelse(props_resolved$.chosen_side == "over", props_resolved$pred, 1 - props_resolved$pred)
+    side_actual <- ifelse(props_resolved$.chosen_side == "over", props_resolved$actual_over, 1 - props_resolved$actual_over)
+    side_cal_df <- props_resolved %>%
+      mutate(
+        chosen_side = .data$.chosen_side,
+        side_prob = suppressWarnings(as.numeric(side_prob[seq_len(n())])),
+        side_actual = suppressWarnings(as.numeric(side_actual[seq_len(n())])),
+        stat_type = .stat_side,
+        source = .source,
+        bookmaker = .book
+      ) %>%
+      filter(chosen_side %in% c("over", "under"), is.finite(side_prob), side_actual %in% c(0, 1))
+
+    if (nrow(side_cal_df) > 0) {
+      slice_tbl <- side_cal_df %>%
+        group_by(chosen_side, stat_type, source, bookmaker) %>%
+        summarise(
+          n = n(),
+          mean_prob = mean(side_prob, na.rm = TRUE),
+          hit_rate = mean(side_actual, na.rm = TRUE),
+          brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(side_prob, side_actual), error = function(e) NA_real_) else NA_real_,
+          logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(side_prob, side_actual), error = function(e) NA_real_) else NA_real_,
+          ece = if (exists("metric_ece", mode = "function")) tryCatch(metric_ece(side_prob, side_actual), error = function(e) NA_real_) else NA_real_,
+          .groups = "drop"
+        ) %>%
+        arrange(desc(n), chosen_side, stat_type, source, bookmaker)
+
+      side_calibration_slices <- bind_rows(lapply(seq_len(nrow(slice_tbl)), function(i) {
+        r <- slice_tbl[i, , drop = FALSE]
+        idx <- which(
+          side_cal_df$chosen_side == r$chosen_side[[1]] &
+            side_cal_df$stat_type == r$stat_type[[1]] &
+            dplyr::coalesce(side_cal_df$source, "") == dplyr::coalesce(r$source[[1]], "") &
+            dplyr::coalesce(side_cal_df$bookmaker, "") == dplyr::coalesce(r$bookmaker[[1]], "")
+        )
+        if (length(idx) >= as.integer(side_slice_min_n) && exists("metric_calibration_slope_intercept", mode = "function")) {
+          cal <- tryCatch(metric_calibration_slope_intercept(side_cal_df$side_prob[idx], side_cal_df$side_actual[idx]), error = function(e) list(slope = NA_real_, intercept = NA_real_))
+          r$cal_slope <- cal$slope
+          r$cal_intercept <- cal$intercept
+          r$status <- "ok"
+        } else {
+          r$cal_slope <- NA_real_
+          r$cal_intercept <- NA_real_
+          r$status <- sprintf("insufficient n (<%d)", as.integer(side_slice_min_n))
+        }
+        r
+      }))
+    }
+  }
 
   ## --- Per-game box-score-vs-model detail ---
   actual_val_col <- if ("actual_value" %in% names(resolved)) "actual_value" else NA_character_
-  per_game_detail <- resolved %>%
+  detail_src <- if ("projection_domain" %in% names(resolved)) {
+    resolved %>% filter(.data$projection_domain == "player_props")
+  } else {
+    resolved
+  }
+  if (nrow(detail_src) == 0L) detail_src <- resolved
+  per_game_detail <- detail_src %>%
     transmute(
       game_date = game_date,
       player_name = if ("player_name" %in% names(.)) as.character(player_name) else NA_character_,
@@ -1283,6 +1480,57 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     per_game_detail <- per_game_detail %>% slice_head(n = max_detail_rows)
   }
 
+  ## --- Team market data quality transparency (resolved rows only) ---
+  team_market_quality_by_market <- tibble()
+  team_market_quality_by_source <- tibble()
+  team_market_quality_by_book <- tibble()
+  team_market_quality_blockers <- tibble()
+  team_resolved <- resolved %>% filter(grepl("^team", .data$projection_domain))
+  if (nrow(team_resolved) > 0) {
+    team_resolved <- team_resolved %>%
+      mutate(
+        market_type = if ("market_type" %in% names(.)) tolower(as.character(market_type)) else "unknown",
+        source = if ("source" %in% names(.)) as.character(source) else NA_character_,
+        bookmaker = if ("bookmaker" %in% names(.)) tolower(as.character(bookmaker)) else NA_character_
+      )
+    team_market_quality_by_market <- team_resolved %>%
+      group_by(market_type) %>%
+      summarise(
+        resolved_rows = n(),
+        distinct_games = dplyr::n_distinct(as.character(game_id %||% event_id %||% "")),
+        .groups = "drop"
+      ) %>%
+      arrange(desc(resolved_rows), market_type)
+    team_market_quality_by_source <- team_resolved %>%
+      count(source, name = "resolved_rows") %>%
+      mutate(share = ifelse(sum(resolved_rows) > 0, resolved_rows / sum(resolved_rows), NA_real_)) %>%
+      arrange(desc(resolved_rows), source)
+    team_market_quality_by_book <- team_resolved %>%
+      count(bookmaker, name = "resolved_rows") %>%
+      mutate(share = ifelse(sum(resolved_rows) > 0, resolved_rows / sum(resolved_rows), NA_real_)) %>%
+      arrange(desc(resolved_rows), bookmaker)
+
+    fallback_rows <- sum(grepl("espn", tolower(as.character(team_resolved$source %||% ""))), na.rm = TRUE)
+    blockers <- list()
+    if (nrow(team_resolved) < 100L) {
+      blockers[[length(blockers) + 1L]] <- tibble(
+        severity = "BLOCKER",
+        metric = "Team market sample size",
+        value = sprintf("Resolved non-push rows=%d (<100); metrics are high-variance.", nrow(team_resolved))
+      )
+    }
+    if (fallback_rows == nrow(team_resolved) && nrow(team_resolved) > 0) {
+      blockers[[length(blockers) + 1L]] <- tibble(
+        severity = "BLOCKER",
+        metric = "Team market source fallback",
+        value = sprintf("All %d resolved team rows in current cumulative window are from ESPN fallback.", nrow(team_resolved))
+      )
+    }
+    team_market_quality_blockers <- if (length(blockers) > 0) bind_rows(blockers) else tibble(
+      severity = "NOTE", metric = "Team market data quality", value = "No deterministic blockers triggered."
+    )
+  }
+
   ## --- Multi-model comparison using evaluate_multi_model() ---
   model_comparison <- tibble()
   model_paired <- tibble()
@@ -1295,6 +1543,7 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
         model_raw = if ("prob_over" %in% names(.)) suppressWarnings(as.numeric(prob_over)) else NA_real_,
         model_cal = if ("prob_over_cal" %in% names(.)) suppressWarnings(as.numeric(prob_over_cal)) else NA_real_,
         model_blended = if ("blended_prob_over" %in% names(.)) suppressWarnings(as.numeric(blended_prob_over)) else NA_real_,
+        model_recal = if ("prob_over_recal" %in% names(.)) suppressWarnings(as.numeric(prob_over_recal)) else NA_real_,
         market = if ("market_prob_over" %in% names(.)) suppressWarnings(as.numeric(market_prob_over)) else NA_real_,
         odds = if ("over_odds" %in% names(.)) suppressWarnings(as.numeric(over_odds)) else NA_real_
       )
@@ -1302,7 +1551,7 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
       evaluate_multi_model(
         comp_df,
         actual_col = "actual",
-        model_cols = c("model_raw", "model_cal", "model_blended", "market"),
+        model_cols = c("model_raw", "model_cal", "model_blended", "model_recal", "market"),
         odds_col = "odds",
         n_boot = 500L
       ),
@@ -1319,13 +1568,21 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     total_rows = as.integer(nrow(bt)),
     resolved_rows = as.integer(nrow(resolved)),
     date_range = date_range,
+    profit_side_assumption = "Use explicit side column when available; otherwise side := (published model_prob_over >= 0.5 ? over : under).",
+    dollars_per_unit = dollars_per_unit,
     cumulative_summary = cumulative_summary,
     per_date_summary = per_date_summary,
     per_game_detail = per_game_detail,
     model_comparison = model_comparison,
     model_paired = model_paired,
     roi_by_decile = roi_by_decile,
-    precision_at_k = precision_at_k
+    precision_at_k = precision_at_k,
+    side_balance_monitor = side_balance_monitor,
+    side_calibration_slices = side_calibration_slices,
+    team_market_quality_by_market = team_market_quality_by_market,
+    team_market_quality_by_source = team_market_quality_by_source,
+    team_market_quality_by_book = team_market_quality_by_book,
+    team_market_quality_blockers = team_market_quality_blockers
   )
 }
 

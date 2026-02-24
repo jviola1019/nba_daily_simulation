@@ -104,6 +104,27 @@ local({
   out
 }
 
+.is_p_value_col <- function(col_name) {
+  nm <- tolower(as.character(col_name %||% ""))
+  grepl("(^p_value$|(^|_)p$|pval|p_value|_p$|^logloss_p$|^brier_p$)", nm, perl = TRUE)
+}
+
+.format_p_value_display <- function(x) {
+  v <- suppressWarnings(as.numeric(x))
+  out <- rep("", length(v))
+  ok <- !is.na(v) & is.finite(v)
+  if (!any(ok)) return(out)
+  vv <- v[ok]
+  txt <- ifelse(
+    vv > 0 & vv < 1e-16,
+    "< 1e-16",
+    ifelse(vv >= 1e-4, format(round(vv, 6), nsmall = 0, trim = TRUE, scientific = FALSE),
+           formatC(vv, format = "e", digits = 2))
+  )
+  out[ok] <- txt
+  out
+}
+
 .sanitize_display_text <- function(x) {
   out <- as.character(x %||% "")
   out[is.na(out)] <- ""
@@ -861,11 +882,13 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   }
 }
 
-.freshness_summary <- function(df, col = "last_update_utc", ref_time = Sys.time()) {
+.freshness_summary <- function(df, col = "last_update_utc", ref_time = Sys.time(), pipeline_latency_col = "pipeline_latency_min") {
   if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) {
     return(list(
       min = NA_real_, median = NA_real_, max = NA_real_, n = 0L,
-      rows_total = 0L, stale_rows = 0L, timestamp_missing_rows = 0L
+      rows_total = 0L, stale_rows = 0L, timestamp_missing_rows = 0L,
+      mean_feed_age_min = NA_real_, median_feed_age_min = NA_real_, p90_feed_age_min = NA_real_,
+      mean_pipeline_latency_min = NA_real_, median_pipeline_latency_min = NA_real_, p90_pipeline_latency_min = NA_real_
     ))
   }
   ts <- .parse_utc_timestamp(df[[col]])
@@ -877,19 +900,29 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   stale <- stale | is.na(ts)
   ages <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
   ages <- ages[is.finite(ages)]
+  pipe_vals <- if (pipeline_latency_col %in% names(df)) suppressWarnings(as.numeric(df[[pipeline_latency_col]])) else rep(NA_real_, nrow(df))
+  pipe_vals <- pipe_vals[is.finite(pipe_vals)]
+  .q90 <- function(x) if (length(x) == 0) NA_real_ else suppressWarnings(as.numeric(stats::quantile(x, probs = 0.9, names = FALSE, na.rm = TRUE, type = 7)))
+  pipe_mean <- if (length(pipe_vals) == 0) NA_real_ else mean(pipe_vals, na.rm = TRUE)
+  pipe_median <- if (length(pipe_vals) == 0) NA_real_ else median(pipe_vals, na.rm = TRUE)
+  pipe_p90 <- .q90(pipe_vals)
   if (length(ages) == 0) {
     return(list(
       min = NA_real_, median = NA_real_, max = NA_real_, n = 0L,
       rows_total = as.integer(nrow(df)),
       stale_rows = as.integer(sum(stale, na.rm = TRUE)),
-      timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE))
+      timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE)),
+      mean_feed_age_min = NA_real_, median_feed_age_min = NA_real_, p90_feed_age_min = NA_real_,
+      mean_pipeline_latency_min = pipe_mean, median_pipeline_latency_min = pipe_median, p90_pipeline_latency_min = pipe_p90
     ))
   }
   list(
     min = min(ages), median = median(ages), max = max(ages), n = length(ages),
     rows_total = as.integer(nrow(df)),
     stale_rows = as.integer(sum(stale, na.rm = TRUE)),
-    timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE))
+    timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE)),
+    mean_feed_age_min = mean(ages), median_feed_age_min = median(ages), p90_feed_age_min = .q90(ages),
+    mean_pipeline_latency_min = pipe_mean, median_pipeline_latency_min = pipe_median, p90_pipeline_latency_min = pipe_p90
   )
 }
 
@@ -1087,7 +1120,8 @@ validate_outputs <- function(props_df,
   warning_low_liquidity = "Liquidity Warning",
   warning_injury_uncertainty = "Injury Warning",
   timestamp_missing = "Timestamp Missing",
-  age_minutes = "Age (Min)",
+  age_minutes = "Feed Age (Min)",
+  pipeline_latency_min = "Pipeline Latency (Min)",
   n_games = "Games", projected_minutes = "Proj Min",
   game_status = "Status", status_source = "Status Src",
   status_updated_utc = "Status Updated",
@@ -1106,7 +1140,42 @@ validate_outputs <- function(props_df,
   logloss_p = "LogLoss p-val", brier_p = "Brier p-val",
   a_better_logloss = "A Better (LL)", a_better_brier = "A Better (Brier)",
   precision = "Precision", n_selected = "N Selected",
+  profit_rows_covered = "Profit Rows Covered",
+  stake_coverage_pct = "Stake Coverage",
+  total_units_wagered = "Total Units Wagered",
+  profit_units = "Profit (U)",
+  roi_units = "ROI (U)",
+  "profit_$" = "Profit $",
+  "cumulative_profit_$" = "Cumulative Profit $",
+  cumulative_roi = "Cumulative ROI",
+  cumulative_units_wagered = "Cumulative Units Wagered",
+  cumulative_profit_units = "Cumulative Profit (U)",
+  dollars_per_unit = "Dollars Per Unit",
+  profit_side_assumption = "Profit Side Assumption",
+  team_model_prob_preblend = "Team Model Prob (Pre-Blend, Diagnostic)",
   resolved_rows = "Resolved Rows",
+  window_days = "Window (Days)",
+  window_start = "Window Start",
+  window_end = "Window End",
+  pos_ev_over_n = "Positive EV Over (N)",
+  pos_ev_under_n = "Positive EV Under (N)",
+  pos_ev_over_coverage = "EV Over Coverage (N)",
+  pos_ev_under_coverage = "EV Under Coverage (N)",
+  realized_over_rows = "Realized Over Rows",
+  realized_under_rows = "Realized Under Rows",
+  over_stake_units = "Over Stake (U)",
+  under_stake_units = "Under Stake (U)",
+  over_profit_units = "Over Profit (U)",
+  under_profit_units = "Under Profit (U)",
+  over_roi_units = "Over ROI (U)",
+  under_roi_units = "Under ROI (U)",
+  chosen_side = "Chosen Side",
+  mean_prob = "Mean Prob",
+  hit_rate = "Hit Rate",
+  status = "Status",
+  severity = "Severity",
+  share = "Share",
+  distinct_games = "Distinct Games",
   coverage_p10_p90 = "Coverage P10-P90",
   brier_over = "Brier Over",
   logloss_over = "LogLoss Over",
@@ -1114,6 +1183,12 @@ validate_outputs <- function(props_df,
   min_age_min = "Min Age (Min)",
   median_age_min = "Median Age (Min)",
   max_age_min = "Max Age (Min)",
+  mean_feed_age_min = "Mean Feed Age (Min)",
+  median_feed_age_min = "Median Feed Age (Min)",
+  p90_feed_age_min = "P90 Feed Age (Min)",
+  mean_pipeline_latency_min = "Mean Pipeline Latency (Min)",
+  median_pipeline_latency_min = "Median Pipeline Latency (Min)",
+  p90_pipeline_latency_min = "P90 Pipeline Latency (Min)",
   rows_with_timestamp = "Rows With Timestamp",
   rows_total = "Rows Total",
   stale_rows = "Stale Rows",
@@ -1171,13 +1246,18 @@ validate_outputs <- function(props_df,
     cells <- vapply(seq_along(cols), function(i) {
       v <- df[[i]][r]
       if (is.numeric(df[[i]])) {
-        raw <- ifelse(is.na(v), "", as.character(v))
+        raw <- ifelse(is.na(v), "NA", as.character(v))
         if (.is_american_odds_col(cols[[i]])) {
-          display <- ifelse(is.na(v), "", .format_american_odds_display(v))
+          display <- ifelse(is.na(v), "&#8212;", .format_american_odds_display(v))
+          display_escaped <- ifelse(is.na(v), display, .escape_html(display))
+        } else if (.is_p_value_col(cols[[i]])) {
+          display <- ifelse(is.na(v), "&#8212;", .format_p_value_display(v))
+          display_escaped <- ifelse(is.na(v), display, .escape_html(display))
         } else {
-          display <- ifelse(is.na(v), "", format(round(as.numeric(v), 6), nsmall = 0, trim = TRUE, scientific = FALSE))
+          display <- ifelse(is.na(v), "&#8212;", format(round(as.numeric(v), 6), nsmall = 0, trim = TRUE, scientific = FALSE))
+          display_escaped <- ifelse(is.na(v), display, .escape_html(display))
         }
-        sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), .escape_html(display))
+        sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), display_escaped)
       } else {
         raw <- as.character(v %||% "")
         if (is.na(raw)) raw <- ""
@@ -1400,10 +1480,24 @@ render_nba_latest_html <- function(results,
     dq_rows = tibble(),
     governance_rows = tibble()
   )
-  publish_state <- as.character(publish_policy$state %||% "A")
-  execution_enabled <- isTRUE(publish_policy$execution_enabled %||% TRUE)
-  staking_enabled <- isTRUE(publish_policy$staking_enabled %||% TRUE)
-  recommendations_enabled <- isTRUE(publish_policy$recommendations_enabled %||% execution_enabled)
+  meta_payload <- results$meta
+  meta_missing <- is.null(meta_payload) || !is.list(meta_payload)
+  if (meta_missing) {
+    meta_payload <- list(
+      missing_meta = TRUE,
+      meta_status = "missing",
+      meta_note = "Missing results$meta; UI fail-closed."
+    )
+  }
+
+  publish_state <- if (isTRUE(meta_missing)) {
+    "C"
+  } else {
+    as.character(publish_policy$state %||% "A")
+  }
+  execution_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$execution_enabled %||% TRUE)
+  staking_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$staking_enabled %||% TRUE)
+  recommendations_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$recommendations_enabled %||% execution_enabled)
   disabled_markets <- publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
   state_label <- dplyr::case_when(
     publish_state == "A" ~ "State A - Full Publish (Execution Ready)",
@@ -1414,10 +1508,24 @@ render_nba_latest_html <- function(results,
 
   ## ISSUE 4/5: Capture a single reference time for all age calculations
   render_ref_time <- Sys.time()
+  score_completed_ts <- .parse_utc_timestamp(meta_payload$score_completed_utc %||% NA_character_)
+  score_completed_ts <- if (length(score_completed_ts) > 0) score_completed_ts[[1]] else as.POSIXct(NA_real_, origin = "1970-01-01", tz = "UTC")
+  pipeline_latency_min_scalar <- if (!is.na(score_completed_ts)) {
+    suppressWarnings(as.numeric(difftime(render_ref_time, score_completed_ts, units = "mins")))
+  } else {
+    NA_real_
+  }
 
-  player_table <- .sanitize_unknown_strings(.collect_player_table(results, ref_time = render_ref_time))
-  team_table <- .sanitize_unknown_strings(build_team_market_table(results$team_market_table %||% tibble(), ref_time = render_ref_time))
-  live_table <- .sanitize_unknown_strings(.collect_live_table(results))
+  .attach_latency_cols <- function(df) {
+    if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(df)
+    if (!"age_minutes" %in% names(df)) df$age_minutes <- NA_real_
+    df$pipeline_latency_min <- rep(pipeline_latency_min_scalar, nrow(df))
+    df
+  }
+
+  player_table <- .sanitize_unknown_strings(.attach_latency_cols(.collect_player_table(results, ref_time = render_ref_time)))
+  team_table <- .sanitize_unknown_strings(.attach_latency_cols(build_team_market_table(results$team_market_table %||% tibble(), ref_time = render_ref_time)))
+  live_table <- .sanitize_unknown_strings(.attach_latency_cols(.collect_live_table(results)))
 
   ## ISSUE 2: When staking disabled, populate with sentinel instead of blank
   if (!isTRUE(staking_enabled)) {
@@ -1501,35 +1609,59 @@ render_nba_latest_html <- function(results,
   props_fresh <- .freshness_summary(player_table, "last_update_utc", ref_time = render_ref_time)
   teams_fresh <- .freshness_summary(team_table, "last_update_utc", ref_time = render_ref_time)
 
-  run_ts <- format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
-  run_ts_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  model_hash <- .compute_model_version_hash()
+  run_ts <- as.character(meta_payload$run_timestamp_local %||% format(render_ref_time, "%Y-%m-%d %H:%M:%S %Z"))
+  run_ts_utc <- as.character(meta_payload$run_timestamp_utc %||% format(render_ref_time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
+  model_hash <- as.character(meta_payload$model_version_hash %||% .compute_model_version_hash())
+  if (!nzchar(model_hash) || is.na(model_hash)) model_hash <- "unknown"
   n_games <- length(results$results %||% list())
+  render_meta <- meta_payload
+  render_meta$publish_state <- as.character(render_meta$publish_state %||% publish_state)
+  render_meta$execution_enabled <- if (!is.null(render_meta$execution_enabled)) isTRUE(render_meta$execution_enabled) else isTRUE(execution_enabled)
+  render_meta$staking_enabled <- if (!is.null(render_meta$staking_enabled)) isTRUE(render_meta$staking_enabled) else isTRUE(staking_enabled)
+  render_meta$run_timestamp_local <- run_ts
+  render_meta$run_timestamp_utc <- run_ts_utc
+  render_meta$league_date <- as.character(render_meta$league_date %||% run_date)
+  render_meta$model_version_hash <- model_hash
+  render_meta$games <- as.integer(render_meta$games %||% n_games)
+  render_meta$player_props_rows <- as.integer(render_meta$player_props_rows %||% nrow(player_table))
+  render_meta$team_markets_rows <- as.integer(render_meta$team_markets_rows %||% nrow(team_table))
+  render_meta$live_rows <- as.integer(render_meta$live_rows %||% nrow(live_table))
 
   metadata_tbl <- tibble(
     metric = c(
       "Run timestamp", "Run timestamp UTC", "League date", "Model version hash",
       "Calibration method", "Shrinkage", "Kelly fraction", "Max stake",
       "Publish state", "Execution enabled", "Staking enabled",
-      "Games", "Player props rows", "Team markets rows", "Live rows", "Best recommendations"
+      "Games", "Player props rows", "Team markets rows", "Live rows", "Best recommendations",
+      "Scoring completed UTC", "Render reference UTC",
+      "Meta status", "Meta note"
     ),
     value = c(
-      run_ts,
-      run_ts_utc,
-      as.character(run_date),
-      model_hash,
+      as.character(render_meta$run_timestamp_local %||% ""),
+      as.character(render_meta$run_timestamp_utc %||% ""),
+      as.character(render_meta$league_date %||% ""),
+      as.character(render_meta$model_version_hash %||% ""),
       CALIBRATION_METHOD %||% "unknown",
       sprintf("%.2f", SHRINKAGE %||% NA_real_),
       sprintf("%.3f", KELLY_FRACTION %||% NA_real_),
       sprintf("%.3f", MAX_STAKE %||% NA_real_),
-      state_label,
-      ifelse(execution_enabled, "yes", "no"),
-      ifelse(staking_enabled, "yes", "no"),
-      as.character(n_games),
-      as.character(nrow(player_table)),
-      as.character(nrow(team_table)),
-      as.character(nrow(live_table)),
-      as.character(nrow(best_recs))
+      dplyr::case_when(
+        as.character(render_meta$publish_state %||% publish_state) == "A" ~ "State A - Full Publish (Execution Ready)",
+        as.character(render_meta$publish_state %||% publish_state) == "B" ~ "State B - Research-Only Publish",
+        as.character(render_meta$publish_state %||% publish_state) == "C" ~ "State C - Hard Fail",
+        TRUE ~ paste("State", as.character(render_meta$publish_state %||% publish_state))
+      ),
+      ifelse(isTRUE(render_meta$execution_enabled), "yes", "no"),
+      ifelse(isTRUE(render_meta$staking_enabled), "yes", "no"),
+      as.character(render_meta$games %||% n_games),
+      as.character(render_meta$player_props_rows %||% nrow(player_table)),
+      as.character(render_meta$team_markets_rows %||% nrow(team_table)),
+      as.character(render_meta$live_rows %||% nrow(live_table)),
+      as.character(nrow(best_recs)),
+      as.character(render_meta$score_completed_utc %||% NA_character_),
+      format(render_ref_time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+      ifelse(isTRUE(meta_missing), "missing (fail-closed)", "ok"),
+      as.character(render_meta$meta_note %||% "")
     )
   )
 
@@ -1541,6 +1673,12 @@ render_nba_latest_html <- function(results,
     min_age_min = c(props_fresh_ui$min, teams_fresh_ui$min),
     median_age_min = c(props_fresh_ui$median, teams_fresh_ui$median),
     max_age_min = c(props_fresh_ui$max, teams_fresh_ui$max),
+    mean_feed_age_min = c(props_fresh_ui$mean_feed_age_min, teams_fresh_ui$mean_feed_age_min),
+    median_feed_age_min = c(props_fresh_ui$median_feed_age_min, teams_fresh_ui$median_feed_age_min),
+    p90_feed_age_min = c(props_fresh_ui$p90_feed_age_min, teams_fresh_ui$p90_feed_age_min),
+    mean_pipeline_latency_min = c(props_fresh_ui$mean_pipeline_latency_min, teams_fresh_ui$mean_pipeline_latency_min),
+    median_pipeline_latency_min = c(props_fresh_ui$median_pipeline_latency_min, teams_fresh_ui$median_pipeline_latency_min),
+    p90_pipeline_latency_min = c(props_fresh_ui$p90_pipeline_latency_min, teams_fresh_ui$p90_pipeline_latency_min),
     rows_with_timestamp = c(props_fresh_ui$n, teams_fresh_ui$n),
     rows_total = c(props_fresh_ui$rows_total, teams_fresh_ui$rows_total),
     stale_rows = c(props_fresh_ui$stale_rows, teams_fresh_ui$stale_rows),
@@ -1568,7 +1706,13 @@ render_nba_latest_html <- function(results,
     policy_dq_tbl <- policy_dq_tbl %>%
       mutate(
         section = "Publish Policy",
-        metric = sprintf("[%s] %s", toupper(as.character(severity %||% "")), as.character(category %||% "policy")),
+        .sev_norm = tolower(as.character(severity %||% "")),
+        .sev_label = dplyr::case_when(
+          .sev_norm %in% c("warning", "warn", "high", "error", "critical") ~ "BLOCKER",
+          .sev_norm %in% c("info", "note", "pass") ~ "NOTE",
+          TRUE ~ toupper(as.character(severity %||% "NOTE"))
+        ),
+        metric = sprintf("[%s] %s", as.character(.sev_label), as.character(category %||% "policy")),
         value = as.character(message %||% "")
       ) %>%
       dplyr::select(section, metric, value)
@@ -1654,6 +1798,12 @@ render_nba_latest_html <- function(results,
     cum_summary_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$cumulative_summary %||% tibble())))
     cum_trend_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$per_date_summary %||% tibble())))
     cum_detail_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$per_game_detail %||% tibble())))
+    side_balance_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$side_balance_monitor %||% tibble())))
+    side_cal_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$side_calibration_slices %||% tibble())))
+    team_q_market_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$team_market_quality_by_market %||% tibble())))
+    team_q_source_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$team_market_quality_by_source %||% tibble())))
+    team_q_book_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$team_market_quality_by_book %||% tibble())))
+    team_q_blockers_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$team_market_quality_blockers %||% tibble())))
   } else {
     postgame_model_comp_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_comparison %||% tibble())))
     postgame_model_paired_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_paired %||% tibble())))
@@ -1662,16 +1812,23 @@ render_nba_latest_html <- function(results,
     cum_summary_tbl <- tibble()
     cum_trend_tbl <- tibble()
     cum_detail_tbl <- tibble()
+    side_balance_tbl <- tibble()
+    side_cal_tbl <- tibble()
+    team_q_market_tbl <- tibble()
+    team_q_source_tbl <- tibble()
+    team_q_book_tbl <- tibble()
+    team_q_blockers_tbl <- tibble()
   }
 
   ## Build status line
   cum_status_line <- if (has_cumulative) {
     sprintf(
-      "<div class=\"empty-state\">Cumulative Accuracy: %s resolved / %s total | %s to %s | Today: %s (%s)%s</div>",
+      "<div class=\"empty-state\">Status: cumulative | %s resolved / %s total | %s to %s | $/unit: %s | Today: %s (%s)%s</div>",
       .escape_html(as.character(cumulative_payload$resolved_rows %||% 0L)),
       .escape_html(as.character(cumulative_payload$total_rows %||% 0L)),
       .escape_html(as.character(cumulative_payload$date_range[[1]] %||% "")),
       .escape_html(as.character(cumulative_payload$date_range[[2]] %||% "")),
+      .escape_html(as.character(cumulative_payload$dollars_per_unit %||% NA_real_)),
       .escape_html(postgame_status),
       .escape_html(postgame_run_date %||% ""),
       ifelse(nzchar(postgame_message), paste0(" | ", .escape_html(postgame_message)), "")
@@ -1692,7 +1849,7 @@ render_nba_latest_html <- function(results,
     ## Cumulative summary by stat (Brier, logloss, directional accuracy)
     if (has_cumulative && nrow(cum_summary_tbl) > 0) {
       paste0(
-        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Cumulative Accuracy by Stat</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stats\" oninput=\"filterScopedRows('cum-summary-table', this.value)\"></div>",
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Cumulative Summary</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stats\" oninput=\"filterScopedRows('cum-summary-table', this.value)\"></div>",
         .render_df_table_html(cum_summary_tbl, "cum-summary-table", "Brier, LogLoss, Directional Accuracy, ECE, Calibration (All Resolved Dates)")
       )
     } else {
@@ -1711,12 +1868,49 @@ render_nba_latest_html <- function(results,
     if (has_cumulative && nrow(cum_trend_tbl) > 0) {
       paste0(
         "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Accuracy Trend by Date</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search dates\" oninput=\"filterScopedRows('cum-trend-table', this.value)\"></div>",
-        .render_df_table_html(cum_trend_tbl, "cum-trend-table", "Daily Hit Rate with Running Cumulative Accuracy")
+        .render_df_table_html(cum_trend_tbl, "cum-trend-table", "Daily Hit Rate, Profit/Loss, and Running Cumulative Accuracy")
+      )
+    } else {
+      ""
+    },
+    if (has_cumulative && nrow(side_balance_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Side Balance Monitor (Player Props)</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search side monitor\" oninput=\"filterScopedRows('side-balance-table', this.value)\"></div>",
+        .render_df_table_html(side_balance_tbl, "side-balance-table", "Resolved-only 7D/30D positive-EV counts and realized ROI by side (pushes excluded)")
+      )
+    } else {
+      ""
+    },
+    if (has_cumulative && nrow(side_cal_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Side Calibration Slice (Player Props)</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search side calibration\" oninput=\"filterScopedRows('side-cal-table', this.value)\"></div>",
+        .render_df_table_html(side_cal_tbl, "side-cal-table", "Calibration by side/stat/source/book (insufficient-n slices labeled deterministically)")
+      )
+    } else {
+      ""
+    },
+    if (has_cumulative && (nrow(team_q_blockers_tbl) > 0 || nrow(team_q_market_tbl) > 0 || nrow(team_q_source_tbl) > 0 || nrow(team_q_book_tbl) > 0)) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Team Market Data Quality</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search team quality\" oninput=\"filterScopedRows('team-q-blockers-table', this.value)\"></div>",
+        if (nrow(team_q_blockers_tbl) > 0) .render_df_table_html(team_q_blockers_tbl, "team-q-blockers-table", "Deterministic Team-Market Blockers") else "<div class=\"empty-state\">No team-market blockers.</div>",
+        if (nrow(team_q_market_tbl) > 0) paste0(
+          "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Resolved Rows by Team Market Type</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search market types\" oninput=\"filterScopedRows('team-q-market-table', this.value)\"></div>",
+          .render_df_table_html(team_q_market_tbl, "team-q-market-table", "Resolved non-push team-market rows by market type")
+        ) else "",
+        if (nrow(team_q_source_tbl) > 0) paste0(
+          "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Team Market Source Distribution</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search sources\" oninput=\"filterScopedRows('team-q-source-table', this.value)\"></div>",
+          .render_df_table_html(team_q_source_tbl, "team-q-source-table", "Resolved team-market rows by source")
+        ) else "",
+        if (nrow(team_q_book_tbl) > 0) paste0(
+          "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Team Market Book Distribution</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search books\" oninput=\"filterScopedRows('team-q-book-table', this.value)\"></div>",
+          .render_df_table_html(team_q_book_tbl, "team-q-book-table", "Resolved team-market rows by normalized bookmaker")
+        ) else ""
       )
     } else {
       ""
     },
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Multi-Model Comparison</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search models\" oninput=\"filterScopedRows('postgame-model-comp-table', this.value)\"></div>",
+    "<div class=\"empty-state\">Team-market headline evaluation uses published blended probabilities. Pre-blend team model probabilities are diagnostic-only and excluded from headline team metrics.</div>",
     if (nrow(postgame_model_comp_tbl) > 0) {
       .render_df_table_html(postgame_model_comp_tbl, "postgame-model-comp-table", "Raw vs Calibrated vs Blended vs Market")
     } else {
@@ -1811,6 +2005,9 @@ render_nba_latest_html <- function(results,
     "<section class=\"header\">",
     "<h1 class=\"title\">NBA Latest Monte Carlo</h1>",
     "<div class=\"meta\">Single latest artifact (overwrite) | ", .escape_html(run_ts), " | Model ", .escape_html(model_hash), "</div>",
+    if (isTRUE(meta_missing)) {
+      "<div class=\"empty-state\" style=\"color:var(--bad);font-weight:600;\">Run metadata missing in results payload. UI rendered fail-closed (State C, execution OFF).</div>"
+    } else "",
     "<div class=\"kpis\">",
     "<div class=\"kpi\"><div class=\"k\">Games</div><div class=\"v\">", n_games, "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Player Props</div><div class=\"v\">", nrow(player_table), "</div></div>",
@@ -1865,6 +2062,7 @@ render_nba_latest_html <- function(results,
     "</section>",
 
     "<section id=\"data-quality\" class=\"panel\">",
+    if (isTRUE(meta_missing)) "<div class=\"empty-state\" style=\"color:var(--bad);font-weight:600;\">Missing results$meta detected. Metadata panel is fail-closed.</div>" else "",
     "<div class=\"panel-head\"><div class=\"panel-title\">Run Metadata</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search metadata\" oninput=\"filterScopedRows('metadata-table', this.value)\"></div>",
     .render_df_table_html(metadata_tbl, "metadata-table", "Run Metadata"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Freshness</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search freshness\" oninput=\"filterScopedRows('freshness-table', this.value)\"></div>",

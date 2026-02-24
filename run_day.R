@@ -224,6 +224,132 @@ latest_backtest_file <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESU
   files[order(finfo$mtime, decreasing = TRUE)][1]
 }
 
+.last_successful_cal_info <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+  out <- list(
+    has_success = FALSE,
+    last_success_date = as.Date(NA),
+    days_since_last_success = NA_integer_,
+    resolved_rows_at_success = NA_integer_,
+    train_rows_at_success = NA_integer_,
+    timestamp_utc = NA_character_,
+    message = NA_character_
+  )
+  if (!nzchar(as.character(log_file %||% "")) || !file.exists(log_file)) return(out)
+
+  df <- tryCatch(utils::read.csv(log_file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(out)
+
+  success <- if ("success" %in% names(df)) {
+    tolower(trimws(as.character(df$success %||% ""))) %in% c("true", "t", "1", "yes")
+  } else {
+    rep(FALSE, nrow(df))
+  }
+  if (!any(success, na.rm = TRUE)) return(out)
+
+  ts <- if ("timestamp_utc" %in% names(df)) suppressWarnings(as.POSIXct(as.character(df$timestamp_utc), tz = "UTC")) else rep(as.POSIXct(NA), nrow(df))
+  ord <- seq_len(nrow(df))
+  ord <- order(is.na(ts), ts, ord)
+  df <- df[ord, , drop = FALSE]
+  success <- success[ord]
+  ts <- ts[ord]
+  last_idx <- tail(which(success %in% TRUE), 1)
+  if (length(last_idx) != 1L) return(out)
+
+  row <- df[last_idx, , drop = FALSE]
+  row_ts <- ts[[last_idx]]
+  row_date <- if (!is.na(row_ts)) as.Date(row_ts, tz = "UTC") else as.Date(NA)
+
+  out$has_success <- TRUE
+  out$last_success_date <- row_date
+  out$days_since_last_success <- if (!is.na(row_date)) as.integer(as.Date(Sys.time(), tz = "UTC") - row_date) else NA_integer_
+  out$resolved_rows_at_success <- if ("resolved_rows" %in% names(row)) suppressWarnings(as.integer(row$resolved_rows[[1]])) else NA_integer_
+  out$train_rows_at_success <- if ("train_rows" %in% names(row)) suppressWarnings(as.integer(row$train_rows[[1]])) else NA_integer_
+  out$timestamp_utc <- if ("timestamp_utc" %in% names(row)) as.character(row$timestamp_utc[[1]] %||% NA_character_) else NA_character_
+  out$message <- if ("message" %in% names(row)) as.character(row$message[[1]] %||% NA_character_) else NA_character_
+  out
+}
+
+should_trigger_proactive_recal <- function(backtest_meta,
+                                           reactive_retrain_succeeded = FALSE,
+                                           log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+  out <- list(
+    trigger = FALSE,
+    reason = "Proactive recalibration disabled.",
+    current_resolved_rows = as.integer(NA),
+    min_total_resolved = as.integer(if (exists("PROACTIVE_RECAL_MIN_TOTAL_RESOLVED")) PROACTIVE_RECAL_MIN_TOTAL_RESOLVED else 200L),
+    min_new_resolved = as.integer(if (exists("PROACTIVE_RECAL_MIN_NEW_RESOLVED")) PROACTIVE_RECAL_MIN_NEW_RESOLVED else 50L),
+    stale_days = as.integer(if (exists("PROACTIVE_RECAL_STALE_DAYS")) PROACTIVE_RECAL_STALE_DAYS else 3L),
+    last_success_date = as.Date(NA),
+    days_since_last_success = NA_integer_,
+    new_resolved_since_last = NA_integer_
+  )
+
+  enabled <- if (exists("PROACTIVE_RECAL_ENABLED")) isTRUE(PROACTIVE_RECAL_ENABLED) else TRUE
+  if (!enabled) {
+    out$reason <- "PROACTIVE_RECAL_ENABLED=FALSE"
+    return(out)
+  }
+  if (isTRUE(reactive_retrain_succeeded)) {
+    out$reason <- "Reactive retraining already succeeded on this run; skipping proactive recalibration."
+    return(out)
+  }
+
+  resolved_rows <- suppressWarnings(as.integer(backtest_meta$resolved_non_push %||% backtest_meta$resolved_rows %||% 0L))
+  if (is.na(resolved_rows)) resolved_rows <- 0L
+  out$current_resolved_rows <- resolved_rows
+  min_total <- suppressWarnings(as.integer(out$min_total_resolved %||% 200L))
+  min_new <- suppressWarnings(as.integer(out$min_new_resolved %||% 50L))
+  stale_days <- suppressWarnings(as.integer(out$stale_days %||% 3L))
+  if (is.na(min_total) || min_total < 1L) min_total <- 200L
+  if (is.na(min_new) || min_new < 1L) min_new <- 50L
+  if (is.na(stale_days) || stale_days < 1L) stale_days <- 3L
+  out$min_total_resolved <- min_total
+  out$min_new_resolved <- min_new
+  out$stale_days <- stale_days
+
+  if (resolved_rows < min_total) {
+    out$reason <- sprintf("Resolved rows %d < PROACTIVE_RECAL_MIN_TOTAL_RESOLVED %d", resolved_rows, min_total)
+    return(out)
+  }
+
+  last_ok <- .last_successful_cal_info(log_file = log_file)
+  out$last_success_date <- as.Date(last_ok$last_success_date %||% as.Date(NA))
+  out$days_since_last_success <- suppressWarnings(as.integer(last_ok$days_since_last_success %||% NA_integer_))
+  last_resolved <- suppressWarnings(as.integer(last_ok$resolved_rows_at_success %||% NA_integer_))
+  out$new_resolved_since_last <- if (!is.na(last_resolved)) suppressWarnings(as.integer(resolved_rows - last_resolved)) else NA_integer_
+
+  if (!isTRUE(last_ok$has_success)) {
+    out$trigger <- TRUE
+    out$reason <- sprintf("No successful calibration logged; resolved rows %d >= min %d", resolved_rows, min_total)
+    return(out)
+  }
+
+  stale_trigger <- !is.na(out$days_since_last_success) && out$days_since_last_success >= stale_days
+  new_rows_trigger <- !is.na(out$new_resolved_since_last) && out$new_resolved_since_last >= min_new
+
+  if (stale_trigger || new_rows_trigger) {
+    reasons <- character(0)
+    if (stale_trigger) {
+      reasons <- c(reasons, sprintf("last successful calibration is stale (%d days >= %d)", out$days_since_last_success, stale_days))
+    }
+    if (new_rows_trigger) {
+      reasons <- c(reasons, sprintf("new resolved rows since last success = %d >= %d", out$new_resolved_since_last, min_new))
+    }
+    out$trigger <- TRUE
+    out$reason <- paste(reasons, collapse = "; ")
+    return(out)
+  }
+
+  out$reason <- sprintf(
+    "No proactive trigger: days_since_last_success=%s (< %d) and new_resolved_since_last=%s (< %d)",
+    ifelse(is.na(out$days_since_last_success), "NA", as.character(out$days_since_last_success)),
+    stale_days,
+    ifelse(is.na(out$new_resolved_since_last), "NA", as.character(out$new_resolved_since_last)),
+    min_new
+  )
+  out
+}
+
 validate_publish_readiness <- function(results, backtest_meta = NULL) {
   if (!exists("evaluate_publish_policy", mode = "function")) {
     return(list(
@@ -347,7 +473,10 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     push_rate = NA_real_,
     rolling_from = as.Date(NA),
     span_days = NA_integer_,
-    pending_due_span = FALSE
+    pending_due_span = FALSE,
+    model_dir = NA_character_,
+    index_file = NA_character_,
+    index_hash = NA_character_
   )
   log_file <- if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")
 
@@ -548,6 +677,7 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
   model_dir <- if (exists("GATING_CALIBRATION_MODEL_DIR")) as.character(GATING_CALIBRATION_MODEL_DIR) else file.path("calibration", "calibration_models", "gating")
   if (!nzchar(model_dir)) model_dir <- file.path("calibration", "calibration_models", "gating")
   dir.create(model_dir, recursive = TRUE, showWarnings = FALSE)
+  out$model_dir <- model_dir
 
   idx <- tryCatch(
     fit_gating_calibration_models(
@@ -583,6 +713,16 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     idx <- idx[valid, , drop = FALSE]
     tryCatch(saveRDS(idx, file.path(model_dir, "gating_calibration_index.rds")), error = function(e) NULL)
   }
+
+  out$index_file <- file.path(model_dir, "gating_calibration_index.rds")
+  out$index_hash <- tryCatch({
+    if (!file.exists(out$index_file)) return(NA_character_)
+    if (requireNamespace("digest", quietly = TRUE)) {
+      digest::digest(file = out$index_file, algo = "sha1")
+    } else {
+      as.character(file.info(out$index_file)$mtime)
+    }
+  }, error = function(e) NA_character_)
 
   out$models <- as.integer(if (is.data.frame(idx)) nrow(idx) else 0L)
   out$success <- out$models > 0
@@ -1031,6 +1171,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     live_mode = live_mode,
     hide_finished = LIVE_HIDE_FINISHED_GAMES
   )
+  score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   live_games_input <- read_live_state_file(cli_live_game_state)
   live_players_input <- read_live_state_file(cli_live_player_state)
@@ -1246,6 +1387,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       live_mode = live_mode,
       hide_finished = LIVE_HIDE_FINISHED_GAMES
     )
+    score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
     if (nrow(live_games_input) > 0) {
       results <- apply_live_overrides(results, live_games_input, live_players_input)
     }
@@ -1273,12 +1415,145 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     retrain_info$message <- paste(retrain_info$message, "Governance still non-compliant after retraining.")
   }
 
+  proactive_retrain_info <- list(
+    triggered = FALSE,
+    attempted = FALSE,
+    success = FALSE,
+    reason = "Not evaluated.",
+    message = "Not triggered.",
+    models = 0L,
+    train_rows = 0L,
+    resolved_rows = 0L,
+    push_rows = 0L,
+    push_rate = NA_real_,
+    previous_calibration_timestamp_utc = NA_character_,
+    previous_calibration_resolved_rows = NA_integer_,
+    new_calibration_timestamp_utc = NA_character_,
+    new_calibration_resolved_rows = NA_integer_,
+    artifact_index_file = NA_character_,
+    artifact_index_hash = NA_character_,
+    rescored_with_updated_calibration = FALSE
+  )
+  proactive_decision <- list(trigger = FALSE, reason = "No games available.")
+  if (!isTRUE(no_games_available)) {
+    proactive_prev_cal <- .last_successful_cal_info()
+    proactive_retrain_info$previous_calibration_timestamp_utc <- as.character(proactive_prev_cal$timestamp_utc %||% NA_character_)
+    proactive_retrain_info$previous_calibration_resolved_rows <- suppressWarnings(as.integer(proactive_prev_cal$resolved_rows_at_success %||% NA_integer_))
+    proactive_decision <- should_trigger_proactive_recal(
+      backtest_meta = backtest_meta,
+      reactive_retrain_succeeded = isTRUE(retrain_info$attempted) && isTRUE(retrain_info$success)
+    )
+    proactive_retrain_info$reason <- as.character(proactive_decision$reason %||% "")
+    if (isTRUE(proactive_decision$trigger)) {
+      proactive_retrain_info$triggered <- TRUE
+      message(sprintf("Proactive recalibration triggered: %s", proactive_retrain_info$reason))
+      proactive_out <- run_retraining_pipeline(
+        backtest_file = backtest_meta$file %||% latest_backtest_file(),
+        policy = policy
+      )
+      proactive_retrain_info$attempted <- TRUE
+      proactive_retrain_info$success <- isTRUE(proactive_out$success)
+      proactive_retrain_info$models <- as.integer(proactive_out$models %||% 0L)
+      proactive_retrain_info$train_rows <- as.integer(proactive_out$train_rows %||% 0L)
+      proactive_retrain_info$resolved_rows <- as.integer(proactive_out$resolved_rows %||% 0L)
+      proactive_retrain_info$push_rows <- as.integer(proactive_out$push_rows %||% 0L)
+      proactive_retrain_info$push_rate <- suppressWarnings(as.numeric(proactive_out$push_rate %||% NA_real_))
+      proactive_retrain_info$artifact_index_file <- as.character(proactive_out$index_file %||% NA_character_)
+      proactive_retrain_info$artifact_index_hash <- as.character(proactive_out$index_hash %||% NA_character_)
+      proactive_msg <- as.character(proactive_out$message %||% "")
+      if (is.na(proactive_msg) || !nzchar(proactive_msg)) proactive_msg <- "Proactive recalibration retraining attempted."
+      proactive_retrain_info$message <- proactive_msg
+      message(sprintf(
+        "Proactive recalibration context: prev_ts=%s prev_resolved=%s artifact=%s hash=%s",
+        as.character(proactive_retrain_info$previous_calibration_timestamp_utc %||% "NA"),
+        as.character(proactive_retrain_info$previous_calibration_resolved_rows %||% NA_integer_),
+        as.character(proactive_retrain_info$artifact_index_file %||% "NA"),
+        as.character(proactive_retrain_info$artifact_index_hash %||% "NA")
+      ))
+
+      if (!isTRUE(retrain_info$attempted)) {
+        retrain_info$triggered <- TRUE
+        retrain_info$attempted <- TRUE
+        retrain_info$success <- isTRUE(proactive_retrain_info$success)
+        retrain_info$message <- paste("Proactive:", proactive_retrain_info$message)
+        retrain_info$models <- proactive_retrain_info$models
+        retrain_info$train_rows <- proactive_retrain_info$train_rows
+        retrain_info$resolved_rows <- proactive_retrain_info$resolved_rows
+        retrain_info$push_rows <- proactive_retrain_info$push_rows
+        retrain_info$push_rate <- proactive_retrain_info$push_rate
+      } else {
+        retrain_info$message <- paste(
+          as.character(retrain_info$message %||% ""),
+          sprintf(
+            "Proactive recalibration %s: %s",
+            ifelse(isTRUE(proactive_retrain_info$success), "succeeded", "failed"),
+            proactive_retrain_info$message
+          )
+        )
+      }
+
+      if (isTRUE(proactive_out$success)) {
+        message(sprintf(
+          "Proactive recalibration succeeded: models=%d, train_rows=%d, resolved_rows=%d. Re-scoring current slate.",
+          proactive_retrain_info$models,
+          proactive_retrain_info$train_rows,
+          proactive_retrain_info$resolved_rows
+        ))
+        results <- score_games_today(
+          date = run_date,
+          n_sim = SIMULATION_COUNT,
+          force_refresh = isTRUE(force_refresh_cycle),
+          live_mode = live_mode,
+          hide_finished = LIVE_HIDE_FINISHED_GAMES
+        )
+        score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+        if (nrow(live_games_input) > 0) {
+          results <- apply_live_overrides(results, live_games_input, live_players_input)
+        }
+        proactive_retrain_info$rescored_with_updated_calibration <- TRUE
+        proactive_new_cal <- .last_successful_cal_info()
+        proactive_retrain_info$new_calibration_timestamp_utc <- as.character(proactive_new_cal$timestamp_utc %||% NA_character_)
+        proactive_retrain_info$new_calibration_resolved_rows <- suppressWarnings(as.integer(proactive_new_cal$resolved_rows_at_success %||% NA_integer_))
+        message(sprintf(
+          "Proactive recalibration re-score confirmed: new_ts=%s new_resolved=%s",
+          as.character(proactive_retrain_info$new_calibration_timestamp_utc %||% "NA"),
+          as.character(proactive_retrain_info$new_calibration_resolved_rows %||% NA_integer_)
+        ))
+
+        n_games <- length(results$results)
+        total_props <- count_total_props(results)
+        pos_ev <- count_positive_ev(results)
+        schedule_date_used <- as.Date(results$schedule_date_used %||% run_date)
+        availability_reason <- as.character(results$availability_reason %||% NA_character_)
+        if (length(availability_reason) == 0) availability_reason <- NA_character_
+        no_games_available <- n_games == 0L
+
+        backtest_meta <- compute_backtest_meta(no_games_available, schedule_date_used)
+        policy <- if (isTRUE(no_games_available)) {
+          build_no_games_publish_policy(availability_reason = availability_reason)
+        } else {
+          validate_publish_readiness(results, backtest_meta = backtest_meta)
+        }
+        cause_categories <- classify_publish_gate_causes(policy, results = results)
+      } else {
+        message(sprintf("Proactive recalibration failed: %s", proactive_retrain_info$message))
+      }
+    } else {
+      message(sprintf("Proactive recalibration not triggered: %s", proactive_retrain_info$reason))
+    }
+  } else {
+    proactive_retrain_info$reason <- "No games available."
+    proactive_retrain_info$message <- "No games available."
+  }
+
   policy <- append_retraining_telemetry(policy, retrain_info, cause_categories = cause_categories)
   results$publish_policy <- policy
   results$execution_enabled <- isTRUE(policy$execution_enabled)
   results$staking_enabled <- isTRUE(policy$staking_enabled)
   results$recommendations_enabled <- isTRUE(policy$recommendations_enabled)
   results$publish_state <- as.character(policy$state %||% "A")
+  results$proactive_recalibration <- proactive_retrain_info
+  results$proactive_recalibration$decision <- proactive_decision
 
   postgame_info <- list(
     status = "unavailable",
@@ -1328,6 +1603,42 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   }, error = function(e) {
     message(sprintf("Cumulative accuracy computation failed: %s", conditionMessage(e)))
   })
+
+  run_ts_now <- Sys.time()
+  model_hash_now <- tryCatch({
+    if (exists(".compute_model_version_hash", mode = "function")) .compute_model_version_hash() else NA_character_
+  }, error = function(e) NA_character_)
+  results$meta <- list(
+    run_timestamp_local = format(run_ts_now, "%Y-%m-%d %H:%M:%S %Z"),
+    run_timestamp_utc = format(run_ts_now, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    score_completed_utc = as.character(score_completed_utc %||% NA_character_),
+    league_date = as.character(as.Date(schedule_date_used %||% run_date)),
+    model_version_hash = as.character(model_hash_now %||% NA_character_),
+    publish_state = as.character(policy$state %||% "C"),
+    execution_enabled = isTRUE(policy$execution_enabled),
+    staking_enabled = isTRUE(policy$staking_enabled),
+    recommendations_enabled = isTRUE(policy$recommendations_enabled),
+    games = as.integer(n_games),
+    player_props_rows = as.integer(total_props),
+    team_markets_rows = as.integer(nrow(as.data.frame(results$team_market_table %||% data.frame()))),
+    live_rows = as.integer(nrow(as.data.frame(results$live_market_table %||% data.frame()))),
+    backtest_file = as.character(backtest_meta$file %||% NA_character_),
+    backtest_rows = as.integer(backtest_meta$rows %||% 0L),
+    backtest_resolved_rows = as.integer(backtest_meta$resolved_rows %||% 0L),
+    backtest_resolved_non_push = as.integer(backtest_meta$resolved_non_push %||% backtest_meta$resolved_rows %||% 0L),
+    proactive_recal_ran = isTRUE(proactive_retrain_info$attempted) && isTRUE(proactive_retrain_info$success),
+    proactive_recal_triggered = isTRUE(proactive_retrain_info$triggered),
+    proactive_recal_reason = as.character(proactive_retrain_info$reason %||% ""),
+    proactive_recal_prev_ts_utc = as.character(proactive_retrain_info$previous_calibration_timestamp_utc %||% NA_character_),
+    proactive_recal_prev_resolved = suppressWarnings(as.integer(proactive_retrain_info$previous_calibration_resolved_rows %||% NA_integer_)),
+    proactive_recal_new_ts_utc = as.character(proactive_retrain_info$new_calibration_timestamp_utc %||% NA_character_),
+    proactive_recal_new_resolved = suppressWarnings(as.integer(proactive_retrain_info$new_calibration_resolved_rows %||% NA_integer_)),
+    proactive_recal_artifact_index = as.character(proactive_retrain_info$artifact_index_file %||% NA_character_),
+    proactive_recal_artifact_hash = as.character(proactive_retrain_info$artifact_index_hash %||% NA_character_),
+    proactive_recal_rescored = isTRUE(proactive_retrain_info$rescored_with_updated_calibration),
+    meta_status = "ok",
+    meta_note = ""
+  )
 
   report_dir <- OUTPUT_DIR
   dir.create(report_dir, showWarnings = FALSE, recursive = TRUE)

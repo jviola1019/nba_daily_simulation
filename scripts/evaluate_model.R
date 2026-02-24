@@ -419,10 +419,6 @@ load_backtest <- function(backtest_dir, start_date, end_date) {
     p_market <- dplyr::coalesce(no_vig, po)
   }
 
-  p_raw <- if ("prob_over" %in% names(bt)) bt$prob_over else bt$blended_prob_over
-  p_cal <- dplyr::coalesce(bt$prob_over_recal, bt$prob_over_cal, bt$prob_over, bt$blended_prob_over)
-  p_blend <- dplyr::coalesce(bt$blended_prob_over, bt$prob_over_recal, bt$prob_over_cal, bt$prob_over)
-
   stat_col <- if ("stat_type" %in% names(bt)) "stat_type" else if ("stat" %in% names(bt)) "stat" else NA_character_
   key <- if ("market_key" %in% names(bt)) as.character(bt$market_key) else paste(
     as.character(bt$game_date),
@@ -449,6 +445,19 @@ load_backtest <- function(backtest_dir, start_date, end_date) {
     grepl("^team", tolower(domain_raw)) ~ "team_markets",
     TRUE ~ "player_props"
   )
+  is_team_eval <- grepl("^team", tolower(eval_domain))
+
+  p_raw <- if ("prob_over" %in% names(bt)) bt$prob_over else bt$blended_prob_over
+  p_cal_default <- dplyr::coalesce(bt$prob_over_recal, bt$prob_over_cal, bt$prob_over, bt$blended_prob_over)
+  p_blend_default <- dplyr::coalesce(bt$blended_prob_over, bt$prob_over_recal, bt$prob_over_cal, bt$prob_over)
+  p_team_published <- dplyr::coalesce(bt$blended_prob_over, bt$prob_over_cal, bt$prob_over, bt$prob_over_recal)
+  p_cal <- ifelse(is_team_eval, p_team_published, p_cal_default)
+  p_blend <- ifelse(is_team_eval, p_team_published, p_blend_default)
+  p_team_preblend_diag <- if ("team_model_prob_preblend" %in% names(bt)) {
+    dplyr::coalesce(suppressWarnings(as.numeric(bt$team_model_prob_preblend)), bt$prob_over_cal, bt$prob_over_recal, bt$prob_over)
+  } else {
+    dplyr::coalesce(bt$prob_over_cal, bt$prob_over_recal, bt$prob_over)
+  }
 
   line_ts_col <- if ("line_timestamp_utc" %in% names(bt)) "line_timestamp_utc" else if ("last_update_utc" %in% names(bt)) "last_update_utc" else NA_character_
   ts_raw <- if (!is.na(line_ts_col)) as.character(bt[[line_ts_col]]) else rep(NA_character_, nrow(bt))
@@ -463,6 +472,7 @@ load_backtest <- function(backtest_dir, start_date, end_date) {
       p_model_raw = clamp_prob(p_raw),
       p_model_cal = clamp_prob(p_cal),
       p_blended = clamp_prob(p_blend),
+      p_team_preblend_diag = ifelse(as.logical(is_team_eval), clamp_prob(p_team_preblend_diag), NA_real_),
       eval_key = as.character(key),
       eval_domain = as.character(eval_domain),
       line_timestamp_eval = as.character(ts_raw),

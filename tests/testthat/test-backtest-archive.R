@@ -233,6 +233,13 @@ test_that("build_backtest_csv_from_snapshots resolves team market rows from snap
   expect_equal(as.integer(tm$actual_over[tm$market_type == "team_totals" & tm$side == "home_over"][[1]]), 1L)
   expect_equal(as.integer(tm$actual_over[tm$market_type == "team_totals" & tm$side == "away_under"][[1]]), 1L)
   expect_true(all(!is.na(tm$odds)))
+  expect_true("team_model_prob_preblend" %in% names(tm))
+  expect_true(all(is.na(tm$prob_over_recal)))
+  expect_equal(
+    suppressWarnings(as.numeric(tm$team_model_prob_preblend)),
+    suppressWarnings(as.numeric(tm$prob_over_cal)),
+    tolerance = 1e-12
+  )
 })
 
 test_that("backtest resolver matches by game_id, date-team-player, rollover, and blocks wrong-team joins", {

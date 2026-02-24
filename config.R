@@ -819,6 +819,18 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
       AUTO_RETRAIN_SKIP_WARN_AFTER, AUTO_RETRAIN_SKIP_SEVERE_AFTER, AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER
     ))
   }
+  if (!is.logical(PROACTIVE_RECAL_ENABLED) || length(PROACTIVE_RECAL_ENABLED) != 1) {
+    errors <- c(errors, sprintf("PROACTIVE_RECAL_ENABLED=%s is invalid. Must be TRUE/FALSE.", PROACTIVE_RECAL_ENABLED))
+  }
+  if (!is.numeric(PROACTIVE_RECAL_MIN_NEW_RESOLVED) || PROACTIVE_RECAL_MIN_NEW_RESOLVED < 1) {
+    errors <- c(errors, sprintf("PROACTIVE_RECAL_MIN_NEW_RESOLVED=%s is invalid. Must be >= 1.", PROACTIVE_RECAL_MIN_NEW_RESOLVED))
+  }
+  if (!is.numeric(PROACTIVE_RECAL_MIN_TOTAL_RESOLVED) || PROACTIVE_RECAL_MIN_TOTAL_RESOLVED < 1) {
+    errors <- c(errors, sprintf("PROACTIVE_RECAL_MIN_TOTAL_RESOLVED=%s is invalid. Must be >= 1.", PROACTIVE_RECAL_MIN_TOTAL_RESOLVED))
+  }
+  if (!is.numeric(PROACTIVE_RECAL_STALE_DAYS) || PROACTIVE_RECAL_STALE_DAYS < 1) {
+    errors <- c(errors, sprintf("PROACTIVE_RECAL_STALE_DAYS=%s is invalid. Must be >= 1.", PROACTIVE_RECAL_STALE_DAYS))
+  }
   if (!is.logical(GATING_CALIBRATION_ENABLED) || length(GATING_CALIBRATION_ENABLED) != 1) {
     errors <- c(errors, sprintf("GATING_CALIBRATION_ENABLED=%s is invalid. Must be TRUE/FALSE.", GATING_CALIBRATION_ENABLED))
   }
