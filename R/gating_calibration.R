@@ -58,6 +58,32 @@ if (!exists("predict_calibrator", mode = "function") && file.exists(file.path("R
   list(method = "beta", model = mdl)
 }
 
+## Isotonic regression calibrator (nonparametric — gold standard for calibration).
+## Uses pool-adjacent-violators algorithm via stats::isoreg().
+## Robust to distributional misspecification; preferred by professional modelers.
+.gcal_fit_isotonic <- function(pred, actual) {
+  p <- clamp_prob_eval(pred)
+  y <- suppressWarnings(as.numeric(actual))
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]
+  y <- y[ok]
+  if (length(p) < 30L || length(unique(y)) < 2L) return(NULL)
+  ord <- order(p)
+  iso <- tryCatch(stats::isoreg(p[ord], y[ord]), error = function(e) NULL)
+  if (is.null(iso)) return(NULL)
+  ## Store the step function for prediction via approxfun
+  ## stepfun.isoreg gives cumulative isotonic fit
+  cal_vals <- iso$yf
+  cal_x    <- p[ord]
+  ## Use linear interpolation between isotonic knots for smooth prediction
+  interp_fn <- tryCatch(
+    stats::approxfun(cal_x, cal_vals, method = "linear", rule = 2, ties = mean),
+    error = function(e) NULL
+  )
+  if (is.null(interp_fn)) return(NULL)
+  list(method = "isotonic", model = interp_fn)
+}
+
 predict_gating_calibrator <- function(calibrator, pred) {
   p <- clamp_prob_eval(pred)
   if (is.null(calibrator)) return(p)
@@ -75,6 +101,12 @@ predict_gating_calibrator <- function(calibrator, pred) {
   } else if (identical(method, "beta")) {
     out <- tryCatch(
       predict(mdl, newdata = data.frame(log_p = log(p), log_1mp = log1p(-p)), type = "response"),
+      error = function(e) p
+    )
+  } else if (identical(method, "isotonic")) {
+    ## mdl is an approxfun — call it directly on probability values
+    out <- tryCatch(
+      mdl(p),
       error = function(e) p
     )
   } else if (identical(method, "legacy") && exists("predict_calibrator", mode = "function")) {
@@ -185,6 +217,7 @@ predict_gating_calibrator <- function(calibrator, pred) {
   m <- tolower(as.character(method %||% ""))
   if (identical(m, "logistic")) return(.gcal_fit_logistic)
   if (identical(m, "beta")) return(.gcal_fit_beta)
+  if (identical(m, "isotonic")) return(.gcal_fit_isotonic)
   NULL
 }
 
@@ -201,21 +234,58 @@ predict_gating_calibrator <- function(calibrator, pred) {
     p_hat <- if (identical(m, "identity")) {
       clamp_prob_eval(te$pred)
     } else {
-      cal <- tryCatch(fit_fn(tr$pred, tr$actual), error = function(e) NULL)
+      cal <- tryCatch(
+        fit_fn(tr$pred, tr$actual),
+        error = function(e) NULL
+      )
       if (is.null(cal)) next
-      tryCatch(predict_gating_calibrator(cal, te$pred), error = function(e) rep(NA_real_, nrow(te)))
+      tryCatch(
+        predict_gating_calibrator(cal, te$pred),
+        error = function(e) rep(NA_real_, nrow(te))
+      )
     }
     keep <- !is.na(p_hat) & !is.na(te$actual)
     if (!any(keep)) next
     y <- suppressWarnings(as.numeric(te$actual[keep]))
     p <- clamp_prob_eval(p_hat[keep])
+
+    ## Brier skill score vs market baseline (BSS > 0 = beats market)
+    ## Market baseline = 0.50 for a fair coin; use base rate of
+    ## training set as a more principled reference.
+    brier_model <- metric_brier(p, y)
+    base_rate <- mean(
+      suppressWarnings(as.numeric(tr$actual)),
+      na.rm = TRUE
+    )
+    if (!is.finite(base_rate)) base_rate <- 0.5
+    brier_ref <- mean((base_rate - y)^2, na.rm = TRUE)
+    bss <- if (is.finite(brier_ref) && brier_ref > 1e-9) {
+      1 - brier_model / brier_ref
+    } else {
+      NA_real_
+    }
+
+    ## Calibration slope via logistic regression on test fold
+    ## (professional standard: slope=1, intercept=0 = perfect)
+    cal_slope <- tryCatch({
+      cdf <- data.frame(
+        y = y, logit_p = qlogis(clamp_prob_eval(p))
+      )
+      cm <- glm(y ~ logit_p, data = cdf, family = binomial())
+      coef(cm)[2]
+    }, error = function(e) NA_real_)
+
     out[[length(out) + 1L]] <- tibble(
       fold = as.integer(i),
       n = as.integer(length(y)),
       logloss = metric_logloss(p, y),
-      brier = metric_brier(p, y),
+      brier = brier_model,
+      bss = bss,
       ece = metric_ece(p, y, n_bins = 10L),
-      accuracy = mean((p >= 0.5) == (y == 1), na.rm = TRUE)
+      accuracy = mean(
+        (p >= 0.5) == (y == 1), na.rm = TRUE
+      ),
+      cal_slope = as.numeric(cal_slope)
     )
   }
   bind_rows(out)
@@ -262,16 +332,32 @@ fit_gating_calibration_models <- function(predictions_df,
     ) %>%
     filter(!is.na(.stat), nzchar(.stat), !is.na(.pred), .actual %in% c(0, 1), !is.na(.date))
 
-  ## NOTE: Source exclusion during MODEL FITTING is intentionally disabled.
-  ## Synthetic data is useful for learning the calibration curve.  Only the
-  ## publish-policy EVALUATION path (publish_policy.R) excludes synthetic
-  ## sources when measuring calibration slope/intercept.  This prevents the
-  ## chicken-and-egg problem where no non-synthetic data falls in the training
-  ## window, blocking model fitting indefinitely.
+  ## Source exclusion: remove ALL non-real data from calibration training.
+  ## Only real market-sourced prop lines are used for model fitting.
+  ## This is a hard requirement — no synthetic or snapshot-archive data.
+  exclude_sources <- if (exists("GATING_CALIBRATION_EXCLUDE_SOURCES")) {
+    tolower(trimws(as.character(GATING_CALIBRATION_EXCLUDE_SOURCES)))
+  } else {
+    c("synthetic_historical", "synthetic", "snapshot_archive")
+  }
+  if (length(exclude_sources) > 0 && any(!is.na(df$.source))) {
+    pre_n <- nrow(df)
+    df <- df %>%
+      filter(is.na(.source) | !(.source %in% exclude_sources))
+    if (nrow(df) < pre_n && exists("log_info", mode = "function")) {
+      log_info(
+        "Gating calibration: excluded %d/%d rows (sources: %s)",
+        pre_n - nrow(df), pre_n,
+        paste(exclude_sources, collapse = ", ")
+      )
+    }
+  }
 
   if (nrow(df) == 0) return(tibble())
-  methods <- unique(tolower(as.character(methods %||% c("logistic", "beta"))))
-  methods <- methods[methods %in% c("logistic", "beta")]
+  methods <- unique(tolower(as.character(
+    methods %||% c("logistic", "beta", "isotonic")
+  )))
+  methods <- methods[methods %in% c("logistic", "beta", "isotonic")]
   if (length(methods) == 0) methods <- "logistic"
   eval_methods <- unique(c("identity", methods))
   min_logloss_improvement <- if (exists("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT")) {
@@ -315,8 +401,16 @@ fit_gating_calibration_models <- function(predictions_df,
       fold_map[[m]] <- fold_tbl
       ll <- .gcal_ci(fold_tbl$logloss)
       br <- .gcal_ci(fold_tbl$brier)
+      bs <- .gcal_ci(
+        if ("bss" %in% names(fold_tbl)) fold_tbl$bss
+        else numeric(0)
+      )
       ec <- .gcal_ci(fold_tbl$ece)
       ac <- .gcal_ci(fold_tbl$accuracy)
+      cs <- .gcal_ci(
+        if ("cal_slope" %in% names(fold_tbl)) fold_tbl$cal_slope
+        else numeric(0)
+      )
       method_rows[[length(method_rows) + 1L]] <- tibble(
         stat_type = st,
         method = m,
@@ -327,12 +421,18 @@ fit_gating_calibration_models <- function(predictions_df,
         cv_brier = as.numeric(br["mean"]),
         cv_brier_ci_lo = as.numeric(br["lo"]),
         cv_brier_ci_hi = as.numeric(br["hi"]),
+        cv_bss = as.numeric(bs["mean"]),
+        cv_bss_ci_lo = as.numeric(bs["lo"]),
+        cv_bss_ci_hi = as.numeric(bs["hi"]),
         cv_ece = as.numeric(ec["mean"]),
         cv_ece_ci_lo = as.numeric(ec["lo"]),
         cv_ece_ci_hi = as.numeric(ec["hi"]),
         cv_accuracy = as.numeric(ac["mean"]),
         cv_accuracy_ci_lo = as.numeric(ac["lo"]),
-        cv_accuracy_ci_hi = as.numeric(ac["hi"])
+        cv_accuracy_ci_hi = as.numeric(ac["hi"]),
+        cv_cal_slope = as.numeric(cs["mean"]),
+        cv_cal_slope_ci_lo = as.numeric(cs["lo"]),
+        cv_cal_slope_ci_hi = as.numeric(cs["hi"])
       )
     }
 

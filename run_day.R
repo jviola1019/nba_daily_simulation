@@ -484,13 +484,20 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
     out$push_rate <- if (nrow(bt) > 0) out$push_rows / nrow(bt) else NA_real_
   }
   pred_df <- pred_df[!is.na(pred_df$game_date) & !is.na(pred_df$pred) & !is.na(pred_df$actual) & pred_df$actual %in% c(0, 1) & !is.na(pred_df$stat_type) & nzchar(pred_df$stat_type), , drop = FALSE]
-  ## NOTE: Synthetic source exclusion is applied only during EVALUATION
-
-  ## (publish_policy.R .pp_metric_summary), NOT during training.  Training
-## benefits from all resolved rows; the publish-policy evaluation gate
-  ## independently excludes synthetic sources when measuring calibration
-  ## slope/intercept.  This avoids the chicken-and-egg problem where
-  ## insufficient non-synthetic data blocks retraining indefinitely.
+  ## Source exclusion: remove synthetic/non-real data from training.
+  ## All calibration training uses only real market-sourced data.
+  exclude_src <- c("synthetic_historical", "synthetic",
+                   "snapshot_archive")
+  if ("source" %in% names(pred_df)) {
+    src_col <- tolower(trimws(as.character(pred_df$source)))
+    keep_mask <- is.na(src_col) | !(src_col %in% exclude_src)
+    excluded_n <- sum(!keep_mask, na.rm = TRUE)
+    if (excluded_n > 0) {
+      log_info("Retraining: excluded %d/%d non-real rows",
+               excluded_n, nrow(pred_df))
+    }
+    pred_df <- pred_df[keep_mask, , drop = FALSE]
+  }
   pred_df$pred <- pmin(pmax(pred_df$pred, 1e-6), 1 - 1e-6)
   out$resolved_rows <- as.integer(nrow(pred_df))
 
@@ -752,7 +759,7 @@ attempt_backfill_snapshots <- function(end_date,
       hist_sources <- if (exists("HISTORICAL_PROP_SOURCES")) {
         as.character(HISTORICAL_PROP_SOURCES)
       } else {
-        c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape", "snapshot_archive", "synthetic_historical")
+        c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape")
       }
       hist_res <- tryCatch(
         backfill_historical_prop_lines(
@@ -790,31 +797,9 @@ attempt_backfill_snapshots <- function(end_date,
     pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
     date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
   )
-  ## Generate synthetic prop lines for dates lacking any cache entries.
-  synth_enabled <- if (exists("SYNTHETIC_HISTORICAL_ENABLED")) {
-    isTRUE(SYNTHETIC_HISTORICAL_ENABLED)
-  } else {
-    TRUE
-  }
-  if (allow_synthetic && synth_enabled &&
-      exists("generate_and_cache_synthetic_lines", mode = "function")) {
-    all_range_dates <- seq.Date(start_date, as.Date(end_date), by = "day")
-    uncached <- all_range_dates[!(all_range_dates %in% cache_dates) & all_range_dates < Sys.Date()]
-    if (length(uncached) > 0) {
-      log_info("Generating synthetic prop lines for %d uncached dates...", length(uncached))
-      for (ud in uncached) {
-        tryCatch(
-          generate_and_cache_synthetic_lines(as.Date(ud, origin = "1970-01-01"), cache_dir = cache_dir),
-          error = function(e) log_warn("Synthetic gen failed for %s: %s", ud, conditionMessage(e))
-        )
-      }
-      ## Refresh cache_dates after synthetic generation
-      cache_dates <- .parse_dated_files(
-        cache_dir,
-        pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
-        date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
-      )
-    }
+  ## Synthetic prop generation is DISABLED.
+  ## All data must come from real API/scraping sources.
+  if (FALSE) {
   }
 
   candidate_dates <- sort(unique(cache_dates[cache_dates >= start_date & cache_dates <= as.Date(end_date)]), decreasing = TRUE)

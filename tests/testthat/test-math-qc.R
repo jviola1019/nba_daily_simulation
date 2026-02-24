@@ -248,7 +248,7 @@ test_that("gating calibration guard falls back to raw probabilities on excessive
   expect_equal(guard$pred, clamp_prob_eval(raw), tolerance = 1e-9)
 })
 
-test_that("fit_gating_calibration_models trains on synthetic data (exclusion at evaluation only)", {
+test_that("fit_gating_calibration_models excludes synthetic data from training", {
   skip_if_not(exists("fit_gating_calibration_models", mode = "function"))
 
   set.seed(42)
@@ -277,9 +277,67 @@ test_that("fit_gating_calibration_models trains on synthetic data (exclusion at 
   )
 
   expect_true(is.data.frame(idx))
-  ## Synthetic data IS used for model fitting (exclusion only at publish-policy evaluation)
-  expect_true(nrow(idx) >= 1L)
-  expect_true("points" %in% idx$stat_type)
+  ## Synthetic data is excluded from calibration training — only real data
+  expect_equal(nrow(idx), 0L)
+})
+
+test_that("isotonic calibrator fits and predicts correctly", {
+  skip_if_not(exists(".gcal_fit_isotonic", mode = "function"))
+  skip_if_not(exists("predict_gating_calibrator", mode = "function"))
+
+  set.seed(99)
+  n <- 100L
+  p <- sort(stats::runif(n, 0.2, 0.8))
+  y <- stats::rbinom(n, 1, p)  # well-calibrated synthetic
+
+  cal <- .gcal_fit_isotonic(p, y)
+  expect_false(is.null(cal))
+  expect_equal(cal$method, "isotonic")
+
+  ## Predict on new data
+  test_p <- seq(0.3, 0.7, by = 0.1)
+  out <- predict_gating_calibrator(cal, test_p)
+  expect_equal(length(out), length(test_p))
+  expect_true(all(out >= 0.001 & out <= 0.999))
+  ## Isotonic should preserve monotonicity
+  expect_true(all(diff(out) >= -1e-9))
+})
+
+test_that("gating calibration guard uses blended fallback for moderate spread compression", {
+  skip_if_not(exists(".gcal_guard_shift", mode = "function"))
+
+  ## Simulate moderate compression (spread_ratio ~ 0.15)
+  set.seed(42)
+  raw <- seq(0.30, 0.70, by = 0.02)
+  ## Calibrated predictions with mild compression toward mean
+  cal <- 0.50 + (raw - 0.50) * 0.15
+  guard <- .gcal_guard_shift(raw, cal)
+
+  expect_true(isTRUE(guard$guarded))
+  ## Should blend rather than pure raw fallback
+  expect_true(grepl("blended", guard$reason))
+  ## Blended output should be between raw and cal
+  expect_true(all(guard$pred >= pmin(raw, cal) - 0.01))
+  expect_true(all(guard$pred <= pmax(raw, cal) + 0.01))
+})
+
+test_that("Brier skill score computed in CV evaluation", {
+  skip_if_not(exists(".gcal_eval_splits", mode = "function"))
+  skip_if_not(exists("create_blocked_folds", mode = "function"))
+
+  set.seed(123)
+  n <- 200L
+  df <- tibble::tibble(
+    pred = stats::runif(n, 0.2, 0.8),
+    actual = stats::rbinom(n, 1, 0.55),
+    date = as.Date("2026-01-01") + seq_len(n) - 1L
+  )
+  splits <- create_blocked_folds(df$date, k = 3L)
+  result <- .gcal_eval_splits(df, splits, "identity")
+  expect_true(is.data.frame(result))
+  expect_true("bss" %in% names(result))
+  expect_true("cal_slope" %in% names(result))
+  expect_true(all(is.finite(result$bss) | is.na(result$bss)))
 })
 
 test_that("snapshot QA hard-fails on market_prob inconsistent with odds", {

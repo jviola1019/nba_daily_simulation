@@ -89,7 +89,9 @@ PROP_TYPES <- c("points", "rebounds", "assists", "pra")
 ## CALIBRATION SETTINGS
 ## =============================================================================
 
-## Calibration method: "iso", "spline", "platt", "beta", "ensemble"
+## Calibration method: "iso", "platt", "beta", "ensemble"
+## Professional standard: isotonic regression (nonparametric, no distributional
+## assumptions) as primary; Platt scaling as parametric cross-check.
 CALIBRATION_METHOD <- "iso"
 
 ## Pre-trained ensemble calibration model path
@@ -98,11 +100,13 @@ ENSEMBLE_CALIBRATION_FILE <- "calibration/calibration_models/ensemble_calibratio
 ## Post-shrinkage gating calibration (institutional publish layer).
 ## This calibrates the published probability after market blending.
 GATING_CALIBRATION_ENABLED <- TRUE
-GATING_CALIBRATION_METHODS <- c("logistic", "beta")
+## Methods evaluated in walk-forward CV; best selected by Brier skill score vs market.
+GATING_CALIBRATION_METHODS <- c("logistic", "beta", "isotonic")
 GATING_CALIBRATION_MODEL_DIR <- file.path("calibration", "calibration_models", "gating")
 GATING_CALIBRATION_MIN_ROWS <- 75L
-## Exclude low-fidelity backtest sources (synthetic lines) from gating retraining.
-GATING_CALIBRATION_EXCLUDE_SOURCES <- c("synthetic_historical", "synthetic")
+## Exclude ALL non-real data sources from calibration training.
+## Only real market-sourced prop lines are used for model fitting.
+GATING_CALIBRATION_EXCLUDE_SOURCES <- c("synthetic_historical", "synthetic", "snapshot_archive")
 ## Minimum out-of-sample logloss gain versus identity required to keep a calibrator.
 GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT <- 0.003
 ## Runtime guardrails on calibrator-induced distribution shift.
@@ -110,6 +114,35 @@ GATING_CALIBRATION_MAX_MEAN_SHIFT <- 0.08
 GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT <- 0.15
 GATING_CALIBRATION_MIN_SPREAD_RATIO <- 0.30
 GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW <- TRUE
+## Allow blended fallback: when spread_ratio is low but non-zero, blend raw
+## and calibrated to achieve min_spread_ratio instead of pure raw fallback.
+GATING_CALIBRATION_ALLOW_BLENDED_FALLBACK <- TRUE
+
+## =============================================================================
+## PROFESSIONAL AUDIT / STATISTICAL TESTING
+## =============================================================================
+
+## Walk-forward cross-validation settings for calibration model selection.
+## n_splits: number of expanding-window folds (minimum 5 for stability).
+## min_test_size: minimum observations per test fold.
+CALIBRATION_CV_N_SPLITS <- 5L
+CALIBRATION_CV_MIN_TEST_SIZE <- 30L
+
+## Brier skill score reference: compare model vs market baseline.
+## BSS = 1 - Brier_model / Brier_market. BSS > 0 = model beats market.
+## Minimum BSS required to accept calibrated model over identity.
+CALIBRATION_MIN_BSS_VS_MARKET <- 0.0
+
+## Reliability diagram bins for visual calibration audit.
+CALIBRATION_RELIABILITY_BINS <- 10L
+
+## Minimum resolved props per stat type for calibration to be considered valid.
+CALIBRATION_MIN_RESOLVED_PER_STAT <- 100L
+
+## Closing-line value (CLV) tracking — measures if model predictions
+## anticipate line movement (professional benchmark for model skill).
+CLV_TRACKING_ENABLED <- TRUE
+CLV_LOG_FILE <- file.path("run_logs", "clv_log.csv")
 
 ## Backtest label policy for pushes (stat == line).
 ## "exclude" = remove from Bernoulli metrics/calibration (recommended).
@@ -124,18 +157,21 @@ BACKTEST_INTEGRITY_LOG_FILE <- file.path("run_logs", "integrity_audit_log.csv")
 ## =============================================================================
 
 ## Shrinkage: final_prob = (1-SHRINKAGE)*model + SHRINKAGE*market
-SHRINKAGE <- 0.60
+## Professional standard: lean heavily on market until calibration matures.
+## 0.70 means 70% market / 30% model — appropriate for an early-season model
+## without sufficient backtested calibration.
+SHRINKAGE <- 0.70
 
 ## Market-anchored shrinkage: used when model has NO independent signal
 ## (i.e., no historical logs; rates derived entirely from prop lines).
 ## Higher value → defer more to market (correct when model ≈ market).
 SHRINKAGE_MARKET_ANCHORED <- 0.85
 
-## Dynamic shrinkage adjustments
+## Dynamic shrinkage adjustments (professional: release model weight gradually)
 USE_DYNAMIC_SHRINKAGE <- TRUE
-SHRINKAGE_BASE <- 0.55
+SHRINKAGE_BASE <- 0.65
 SHRINKAGE_EARLY_SEASON_ADJ <- 0.10   # first 20 games: trust market more
-SHRINKAGE_LATE_SEASON_ADJ  <- -0.05  # after game 60: trust model more
+SHRINKAGE_LATE_SEASON_ADJ  <- -0.10  # after game 60: trust model more
 
 ## =============================================================================
 ## KELLY CRITERION & STAKING
@@ -216,10 +252,12 @@ ODDS_API_BOOKMAKERS <- c("draftkings", "fanduel", "betmgm", "caesars")
 ## Player-prop source priority. The first source is treated as operational
 ## primary and can be promoted/failover at runtime when unavailable.
 ## Supported: "bettingpros_scrape", "rotowire_scrape", "odds_api",
-## "draftkings_scrape", "csv", "snapshot_archive", "odds_api_archive",
-## "prop_odds_api", "sportsdataio_api", "synthetic_historical"
-PROP_LINE_SOURCES <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
-HISTORICAL_PROP_SOURCES <- c("bettingpros_scrape", "prop_odds_api", "sportsdataio_api", "odds_api_archive", "rotowire_scrape", "snapshot_archive", "synthetic_historical")
+## "draftkings_scrape", "csv", "odds_api_archive",
+## "prop_odds_api", "sportsdataio_api"
+## No synthetic or snapshot_archive sources permitted.
+PROP_LINE_SOURCES <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
+## Real sources only — no synthetic data permitted anywhere in the pipeline.
+HISTORICAL_PROP_SOURCES <- c("bettingpros_scrape", "prop_odds_api", "sportsdataio_api", "odds_api_archive", "rotowire_scrape")
 ## BettingPros public API settings (no user key required).
 BETTINGPROS_API_BASE_URL <- "https://api.bettingpros.com/v3"
 BETTINGPROS_PUBLIC_API_KEY <- Sys.getenv("BETTINGPROS_PUBLIC_API_KEY", unset = "CHi8Hy5CEE4khd46XNYL23dCFX96oUdw6qOt1Dnh")
@@ -477,7 +515,8 @@ BACKTEST_STATS_ANCHOR_MIN_GAMES <- 6L
 BACKTEST_BLOWOUT_MARGIN_POINTS <- 20L
 BACKTEST_MINUTE_RESTRICTION_THRESHOLD <- 24L
 
-## Synthetic historical prop line generation (bootstraps retraining span)
+## Synthetic historical prop line generation — DISABLED.
+## All data must be real (API-sourced or scraped). Synthetic data is never used.
 SYNTHETIC_HISTORICAL_ENABLED <- FALSE
 SYNTHETIC_HISTORICAL_ROLLING_GAMES <- 10L
 SYNTHETIC_HISTORICAL_MIN_GAMES <- 5L
@@ -580,7 +619,7 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(PROP_LINE_SOURCES) || length(PROP_LINE_SOURCES) < 1) {
     errors <- c(errors, "PROP_LINE_SOURCES must be a non-empty character vector.")
   } else {
-    allowed_prop_sources <- c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "synthetic_historical", "odds_api_archive", "prop_odds_api", "sportsdataio_api")
+    allowed_prop_sources <- c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "odds_api_archive", "prop_odds_api", "sportsdataio_api")
     bad_prop_sources <- setdiff(tolower(PROP_LINE_SOURCES), allowed_prop_sources)
     if (length(bad_prop_sources) > 0) {
       errors <- c(errors, sprintf("PROP_LINE_SOURCES has unsupported source(s): %s", paste(bad_prop_sources, collapse = ", ")))
@@ -589,7 +628,7 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(HISTORICAL_PROP_SOURCES) || length(HISTORICAL_PROP_SOURCES) < 1) {
     errors <- c(errors, "HISTORICAL_PROP_SOURCES must be a non-empty character vector.")
   } else {
-    allowed_hist_sources <- c("bettingpros_scrape", "odds_api_archive", "prop_odds_api", "sportsdataio_api", "rotowire_scrape", "snapshot_archive", "synthetic_historical", "csv", "odds_api", "draftkings_scrape")
+    allowed_hist_sources <- c("bettingpros_scrape", "odds_api_archive", "prop_odds_api", "sportsdataio_api", "rotowire_scrape", "csv", "odds_api", "draftkings_scrape")
     bad_hist_sources <- setdiff(tolower(HISTORICAL_PROP_SOURCES), allowed_hist_sources)
     if (length(bad_hist_sources) > 0) {
       errors <- c(errors, sprintf("HISTORICAL_PROP_SOURCES has unsupported source(s): %s", paste(bad_hist_sources, collapse = ", ")))
@@ -777,7 +816,7 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(GATING_CALIBRATION_METHODS) || length(GATING_CALIBRATION_METHODS) < 1) {
     errors <- c(errors, "GATING_CALIBRATION_METHODS must be a non-empty character vector.")
   } else {
-    bad_gcal_methods <- setdiff(tolower(GATING_CALIBRATION_METHODS), c("logistic", "beta"))
+    bad_gcal_methods <- setdiff(tolower(GATING_CALIBRATION_METHODS), c("logistic", "beta", "isotonic"))
     if (length(bad_gcal_methods) > 0) {
       errors <- c(errors, sprintf("Unsupported GATING_CALIBRATION_METHODS: %s", paste(bad_gcal_methods, collapse = ", ")))
     }

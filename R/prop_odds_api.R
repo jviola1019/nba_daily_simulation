@@ -3000,7 +3000,7 @@ load_prop_odds_from_sportsdataio_api <- function(date = Sys.Date(),
 backfill_historical_prop_lines <- function(start_date,
                                            end_date,
                                            cache_dir = file.path("data", "cache"),
-                                           source_order = if (exists("HISTORICAL_PROP_SOURCES")) HISTORICAL_PROP_SOURCES else c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape", "snapshot_archive", "synthetic_historical"),
+                                           source_order = if (exists("HISTORICAL_PROP_SOURCES")) HISTORICAL_PROP_SOURCES else c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape"),
                                            replace_synthetic = if (exists("HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC")) isTRUE(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) else TRUE,
                                            allow_synthetic = if (exists("HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC")) isTRUE(HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC) else FALSE,
                                            rate_limit_seconds = if (exists("HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS")) suppressWarnings(as.numeric(HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS)) else 0) {
@@ -3022,8 +3022,7 @@ backfill_historical_prop_lines <- function(start_date,
     source_order <- setdiff(source_order, "odds_api")
   }
   if (length(source_order) == 0) {
-    source_order <- c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape", "snapshot_archive")
-    if (isTRUE(allow_synthetic)) source_order <- c(source_order, "synthetic_historical")
+    source_order <- c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape")
   }
 
   dates <- seq.Date(start_date, end_date, by = "day")
@@ -3166,10 +3165,12 @@ scrape_prop_lines <- function(book = "DraftKings",
   } else if (exists("PROP_LINE_SOURCES")) {
     tolower(as.character(PROP_LINE_SOURCES))
   } else {
-    c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive")
+    c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
   }
-  source_order <- source_order[source_order %in% c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "snapshot_archive", "synthetic_historical", "odds_api_archive", "prop_odds_api", "sportsdataio_api")]
-  if (length(source_order) == 0) source_order <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv", "snapshot_archive", "synthetic_historical")
+  ## Only real sources allowed — no synthetic or snapshot_archive
+  real_sources <- c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "odds_api_archive", "prop_odds_api", "sportsdataio_api")
+  source_order <- source_order[source_order %in% real_sources]
+  if (length(source_order) == 0) source_order <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
   primary_source <- as.character(source_order[[1]])
 
   add_attempt <- function(source, status, rows = 0L, detail = NA_character_) {
