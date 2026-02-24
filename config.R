@@ -493,6 +493,15 @@ AUTO_RETRAIN_SKIP_WARN_AFTER <- 1L
 AUTO_RETRAIN_SKIP_SEVERE_AFTER <- 3L
 AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER <- 7L
 AUTO_RETRAIN_STALE_DAYS_HARD_FAIL <- 14L
+
+## =============================================================================
+## PROACTIVE RECALIBRATION (daily improvement, independent of governance state)
+## =============================================================================
+PROACTIVE_RECAL_ENABLED <- TRUE
+PROACTIVE_RECAL_MIN_NEW_RESOLVED <- 50L
+PROACTIVE_RECAL_MIN_TOTAL_RESOLVED <- 200L
+PROACTIVE_RECAL_STALE_DAYS <- 3L
+
 ## Reuse last-known-good calibration models when fresh retraining is skipped.
 GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK <- TRUE
 ## During retraining-pending periods, dampen published research probabilities by

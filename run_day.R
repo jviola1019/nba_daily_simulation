@@ -1318,6 +1318,17 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     )
   })
 
+  ## Cumulative accuracy from backtest CSV (all resolved rows across all dates)
+  tryCatch({
+    if (exists("postgame_cumulative_from_backtest", mode = "function")) {
+      results$cumulative_accuracy <- postgame_cumulative_from_backtest(
+        backtest_file = backtest_meta$file %||% latest_backtest_file()
+      )
+    }
+  }, error = function(e) {
+    message(sprintf("Cumulative accuracy computation failed: %s", conditionMessage(e)))
+  })
+
   report_dir <- OUTPUT_DIR
   dir.create(report_dir, showWarnings = FALSE, recursive = TRUE)
 

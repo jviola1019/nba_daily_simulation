@@ -1123,6 +1123,212 @@ postgame_load_latest_accuracy_bundle <- function(output_dir = "output") {
   )
 }
 
+## =============================================================================
+## Cumulative Accuracy from Backtest CSV
+## =============================================================================
+## Reads the walk_forward CSV (built by build_backtest_csv_from_snapshots()) and
+## computes cumulative accuracy metrics from ALL resolved rows across all dates.
+
+postgame_cumulative_from_backtest <- function(backtest_file = NULL,
+                                              backtest_dir = NULL,
+                                              min_resolved = 20L,
+                                              max_detail_rows = 500L) {
+  empty_result <- list(
+    status = "no_data",
+    total_rows = 0L,
+    resolved_rows = 0L,
+    date_range = c(NA_character_, NA_character_),
+    cumulative_summary = tibble(),
+    per_date_summary = tibble(),
+    per_game_detail = tibble(),
+    model_comparison = tibble(),
+    model_paired = tibble(),
+    roi_by_decile = tibble(),
+    precision_at_k = tibble()
+  )
+
+  ## Locate the walk_forward CSV
+  bt_file <- as.character(backtest_file %||% NA_character_)
+  if (is.na(bt_file) || !nzchar(bt_file) || !file.exists(bt_file)) {
+    if (is.null(backtest_dir)) {
+      backtest_dir <- if (exists("SEASON_BACKTEST_RESULTS_DIR")) {
+        as.character(SEASON_BACKTEST_RESULTS_DIR)
+      } else {
+        file.path("backtest", "results")
+      }
+    }
+    if (dir.exists(backtest_dir)) {
+      files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+      if (length(files) > 0) {
+        finfo <- file.info(files)
+        bt_file <- files[order(finfo$mtime, decreasing = TRUE)][1]
+      }
+    }
+  }
+  if (is.na(bt_file) || !file.exists(bt_file)) return(empty_result)
+
+  bt <- tryCatch(as_tibble(utils::read.csv(bt_file, stringsAsFactors = FALSE)), error = function(e) tibble())
+  if (nrow(bt) == 0) return(empty_result)
+
+  ## Filter to resolved rows only (real outcomes, no fabrication)
+  bt$actual_over <- suppressWarnings(as.numeric(bt$actual_over))
+  if ("actual_push" %in% names(bt)) {
+    bt$actual_push <- suppressWarnings(as.integer(bt$actual_push))
+  }
+  resolved <- bt %>% filter(!is.na(actual_over), actual_over %in% c(0, 1))
+  if ("actual_push" %in% names(resolved)) {
+    resolved <- resolved %>% filter(is.na(actual_push) | actual_push != 1L)
+  }
+  if (nrow(resolved) < min_resolved) return(empty_result)
+
+  ## Identify column names
+  date_col <- if ("game_date" %in% names(resolved)) "game_date" else if ("date" %in% names(resolved)) "date" else NA_character_
+  if (is.na(date_col)) return(empty_result)
+  resolved$game_date <- as.Date(resolved[[date_col]])
+  resolved <- resolved %>% filter(!is.na(game_date))
+
+  stat_col <- if ("stat" %in% names(resolved)) "stat" else if ("stat_type" %in% names(resolved)) "stat_type" else NA_character_
+  prob_col <- NULL
+  for (pc in c("blended_prob_over", "prob_over_recal", "prob_over_cal", "prob_over")) {
+    if (pc %in% names(resolved) && any(!is.na(resolved[[pc]]))) { prob_col <- pc; break }
+  }
+  if (is.null(prob_col)) return(empty_result)
+
+  resolved$pred <- suppressWarnings(as.numeric(resolved[[prob_col]]))
+  resolved <- resolved %>% filter(!is.na(pred))
+  if (nrow(resolved) < min_resolved) return(empty_result)
+
+  date_range <- c(
+    as.character(min(resolved$game_date, na.rm = TRUE)),
+    as.character(max(resolved$game_date, na.rm = TRUE))
+  )
+
+  ## --- Cumulative summary by stat ---
+  stat_vals <- if (!is.na(stat_col)) tolower(as.character(resolved[[stat_col]])) else rep("all", nrow(resolved))
+  resolved$.stat <- stat_vals
+
+  cumulative_summary <- bind_rows(lapply(unique(resolved$.stat), function(s) {
+    sub <- resolved[resolved$.stat == s, , drop = FALSE]
+    if (nrow(sub) < 10) return(tibble())
+    p <- sub$pred
+    a <- sub$actual_over
+    cal <- if (exists("metric_calibration_slope_intercept", mode = "function")) {
+      tryCatch(metric_calibration_slope_intercept(p, a), error = function(e) list(slope = NA_real_, intercept = NA_real_))
+    } else list(slope = NA_real_, intercept = NA_real_)
+    tibble(
+      stat_type = s,
+      n = nrow(sub),
+      brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(p, a), error = function(e) NA_real_) else NA_real_,
+      logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(p, a), error = function(e) NA_real_) else NA_real_,
+      directional_accuracy = if (exists("metric_directional_accuracy", mode = "function")) tryCatch(metric_directional_accuracy(p, a), error = function(e) NA_real_) else NA_real_,
+      ece = if (exists("metric_ece", mode = "function")) tryCatch(metric_ece(p, a), error = function(e) NA_real_) else NA_real_,
+      cal_slope = cal$slope,
+      cal_intercept = cal$intercept
+    )
+  }))
+
+  ## Add an "overall" row
+  if (nrow(resolved) >= 10) {
+    p_all <- resolved$pred
+    a_all <- resolved$actual_over
+    cal_all <- if (exists("metric_calibration_slope_intercept", mode = "function")) {
+      tryCatch(metric_calibration_slope_intercept(p_all, a_all), error = function(e) list(slope = NA_real_, intercept = NA_real_))
+    } else list(slope = NA_real_, intercept = NA_real_)
+    overall_row <- tibble(
+      stat_type = "overall",
+      n = nrow(resolved),
+      brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(p_all, a_all), error = function(e) NA_real_) else NA_real_,
+      logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(p_all, a_all), error = function(e) NA_real_) else NA_real_,
+      directional_accuracy = if (exists("metric_directional_accuracy", mode = "function")) tryCatch(metric_directional_accuracy(p_all, a_all), error = function(e) NA_real_) else NA_real_,
+      ece = if (exists("metric_ece", mode = "function")) tryCatch(metric_ece(p_all, a_all), error = function(e) NA_real_) else NA_real_,
+      cal_slope = cal_all$slope,
+      cal_intercept = cal_all$intercept
+    )
+    cumulative_summary <- bind_rows(overall_row, cumulative_summary)
+  }
+
+  ## --- Per-date summary with running cumulative accuracy ---
+  per_date_summary <- resolved %>%
+    mutate(.correct = as.integer((pred >= 0.5) == (actual_over == 1))) %>%
+    group_by(game_date) %>%
+    summarise(
+      n_props = n(),
+      n_correct = sum(.correct, na.rm = TRUE),
+      hit_rate = round(n_correct / n_props, 4),
+      .groups = "drop"
+    ) %>%
+    arrange(game_date) %>%
+    mutate(
+      cum_props = cumsum(n_props),
+      cum_correct = cumsum(n_correct),
+      cum_accuracy = round(cum_correct / cum_props, 4)
+    ) %>%
+    dplyr::select(game_date, n_props, n_correct, hit_rate, cum_props, cum_correct, cum_accuracy)
+
+  ## --- Per-game box-score-vs-model detail ---
+  actual_val_col <- if ("actual_value" %in% names(resolved)) "actual_value" else NA_character_
+  per_game_detail <- resolved %>%
+    transmute(
+      game_date = game_date,
+      player_name = if ("player_name" %in% names(.)) as.character(player_name) else NA_character_,
+      stat = if (!is.na(stat_col)) as.character(.data[[stat_col]]) else NA_character_,
+      line = suppressWarnings(as.numeric(line)),
+      model_prob_over = round(pred, 4),
+      actual_value = if (!is.na(actual_val_col)) suppressWarnings(as.numeric(.data[[actual_val_col]])) else NA_real_,
+      actual_over = as.integer(actual_over),
+      correct = as.integer((pred >= 0.5) == (actual_over == 1))
+    ) %>%
+    arrange(desc(game_date), player_name, stat)
+  if (nrow(per_game_detail) > max_detail_rows) {
+    per_game_detail <- per_game_detail %>% slice_head(n = max_detail_rows)
+  }
+
+  ## --- Multi-model comparison using evaluate_multi_model() ---
+  model_comparison <- tibble()
+  model_paired <- tibble()
+  roi_by_decile <- tibble()
+  precision_at_k <- tibble()
+  if (exists("evaluate_multi_model", mode = "function")) {
+    comp_df <- resolved %>%
+      transmute(
+        actual = actual_over,
+        model_raw = if ("prob_over" %in% names(.)) suppressWarnings(as.numeric(prob_over)) else NA_real_,
+        model_cal = if ("prob_over_cal" %in% names(.)) suppressWarnings(as.numeric(prob_over_cal)) else NA_real_,
+        model_blended = if ("blended_prob_over" %in% names(.)) suppressWarnings(as.numeric(blended_prob_over)) else NA_real_,
+        market = if ("market_prob_over" %in% names(.)) suppressWarnings(as.numeric(market_prob_over)) else NA_real_,
+        odds = if ("over_odds" %in% names(.)) suppressWarnings(as.numeric(over_odds)) else NA_real_
+      )
+    mc <- tryCatch(
+      evaluate_multi_model(
+        comp_df,
+        actual_col = "actual",
+        model_cols = c("model_raw", "model_cal", "model_blended", "market"),
+        odds_col = "odds",
+        n_boot = 500L
+      ),
+      error = function(e) list(per_model = tibble(), comparisons = tibble(), roi = tibble(), precision_at_k = tibble())
+    )
+    model_comparison <- mc$per_model %||% tibble()
+    model_paired <- mc$comparisons %||% tibble()
+    roi_by_decile <- mc$roi %||% tibble()
+    precision_at_k <- mc$precision_at_k %||% tibble()
+  }
+
+  list(
+    status = "cumulative",
+    total_rows = as.integer(nrow(bt)),
+    resolved_rows = as.integer(nrow(resolved)),
+    date_range = date_range,
+    cumulative_summary = cumulative_summary,
+    per_date_summary = per_date_summary,
+    per_game_detail = per_game_detail,
+    model_comparison = model_comparison,
+    model_paired = model_paired,
+    roi_by_decile = roi_by_decile,
+    precision_at_k = precision_at_k
+  )
+}
+
 postgame_build_outputs_from_resolved <- function(run_date,
                                                  final_state,
                                                  player_proj,

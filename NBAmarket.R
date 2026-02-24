@@ -1640,22 +1640,82 @@ render_nba_latest_html <- function(results,
   postgame_diag_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$diagnostics %||% tibble())))
   postgame_worst_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$worst_misses %||% tibble())))
 
-  ## ISSUE 7: Wire full postgame accuracy with model comparison, Precision@K, ROI tables
-  postgame_model_comp_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_comparison %||% tibble())))
-  postgame_model_paired_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_paired %||% tibble())))
-  postgame_roi_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$roi_by_decile %||% tibble())))
-  postgame_pk_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$precision_at_k %||% tibble())))
+  ## Cumulative accuracy from backtest CSV (all resolved rows across all dates)
+  cumulative_payload <- results$cumulative_accuracy %||% list()
+  has_cumulative <- identical(as.character(cumulative_payload$status %||% ""), "cumulative") &&
+    (as.integer(cumulative_payload$resolved_rows %||% 0L) > 0L)
 
-  postgame_html <- paste0(
-    "<div class=\"panel-head\"><div class=\"panel-title\">Overall Accuracy Status</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search postgame summary\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
+  ## Use cumulative tables when available (preferred), fall back to single-day postgame
+  if (has_cumulative) {
+    postgame_model_comp_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$model_comparison %||% tibble())))
+    postgame_model_paired_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$model_paired %||% tibble())))
+    postgame_roi_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$roi_by_decile %||% tibble())))
+    postgame_pk_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$precision_at_k %||% tibble())))
+    cum_summary_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$cumulative_summary %||% tibble())))
+    cum_trend_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$per_date_summary %||% tibble())))
+    cum_detail_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(cumulative_payload$per_game_detail %||% tibble())))
+  } else {
+    postgame_model_comp_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_comparison %||% tibble())))
+    postgame_model_paired_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$model_paired %||% tibble())))
+    postgame_roi_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$roi_by_decile %||% tibble())))
+    postgame_pk_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$precision_at_k %||% tibble())))
+    cum_summary_tbl <- tibble()
+    cum_trend_tbl <- tibble()
+    cum_detail_tbl <- tibble()
+  }
+
+  ## Build status line
+  cum_status_line <- if (has_cumulative) {
+    sprintf(
+      "<div class=\"empty-state\">Cumulative Accuracy: %s resolved / %s total | %s to %s | Today: %s (%s)%s</div>",
+      .escape_html(as.character(cumulative_payload$resolved_rows %||% 0L)),
+      .escape_html(as.character(cumulative_payload$total_rows %||% 0L)),
+      .escape_html(as.character(cumulative_payload$date_range[[1]] %||% "")),
+      .escape_html(as.character(cumulative_payload$date_range[[2]] %||% "")),
+      .escape_html(postgame_status),
+      .escape_html(postgame_run_date %||% ""),
+      ifelse(nzchar(postgame_message), paste0(" | ", .escape_html(postgame_message)), "")
+    )
+  } else {
     sprintf(
       "<div class=\"empty-state\">Status: %s | Run date: %s | Low accuracy: %s%s</div>",
       .escape_html(postgame_status),
       .escape_html(postgame_run_date %||% ""),
       ifelse(postgame_low_accuracy, "true", "false"),
       ifelse(nzchar(postgame_message), paste0(" | ", .escape_html(postgame_message)), "")
-    ),
-    .render_df_table_html(postgame_summary_tbl, "postgame-summary-table", "Overall Accuracy Summary (ECE, MCE, Calibration, Sharpness)"),
+    )
+  }
+
+  postgame_html <- paste0(
+    "<div class=\"panel-head\"><div class=\"panel-title\">Overall Accuracy Status</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search postgame summary\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
+    cum_status_line,
+    ## Cumulative summary by stat (Brier, logloss, directional accuracy)
+    if (has_cumulative && nrow(cum_summary_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Cumulative Accuracy by Stat</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stats\" oninput=\"filterScopedRows('cum-summary-table', this.value)\"></div>",
+        .render_df_table_html(cum_summary_tbl, "cum-summary-table", "Brier, LogLoss, Directional Accuracy, ECE, Calibration (All Resolved Dates)")
+      )
+    } else {
+      ""
+    },
+    ## Single-day postgame summary (if available)
+    if (nrow(postgame_summary_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Today's Accuracy Summary</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search today\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
+        .render_df_table_html(postgame_summary_tbl, "postgame-summary-table", "Today's Accuracy (ECE, MCE, Calibration, Sharpness)")
+      )
+    } else {
+      ""
+    },
+    ## Accuracy trend by date
+    if (has_cumulative && nrow(cum_trend_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Accuracy Trend by Date</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search dates\" oninput=\"filterScopedRows('cum-trend-table', this.value)\"></div>",
+        .render_df_table_html(cum_trend_tbl, "cum-trend-table", "Daily Hit Rate with Running Cumulative Accuracy")
+      )
+    } else {
+      ""
+    },
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Multi-Model Comparison</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search models\" oninput=\"filterScopedRows('postgame-model-comp-table', this.value)\"></div>",
     if (nrow(postgame_model_comp_tbl) > 0) {
       .render_df_table_html(postgame_model_comp_tbl, "postgame-model-comp-table", "Raw vs Calibrated vs Blended vs Market")
@@ -1679,6 +1739,15 @@ render_nba_latest_html <- function(results,
       .render_df_table_html(postgame_pk_tbl, "postgame-pk-table", "Precision at Top-K Most Confident Predictions")
     } else {
       "<div class=\"empty-state\">Precision@K available after resolved accuracy.</div>"
+    },
+    ## Game-by-game box score vs model (closed-loop verification)
+    if (has_cumulative && nrow(cum_detail_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Game-by-Game Box Score vs Model</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search games\" oninput=\"filterScopedRows('cum-detail-table', this.value)\"></div>",
+        .render_df_table_html(cum_detail_tbl, "cum-detail-table", "Model Prediction vs Actual Outcome (All Resolved Games, Most Recent 500)")
+      )
+    } else {
+      ""
     },
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">What Went Wrong?</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search diagnostics\" oninput=\"filterScopedRows('postgame-diagnostics-table', this.value)\"></div>",
     if (postgame_low_accuracy || nrow(postgame_diag_tbl) > 0) {
@@ -1836,7 +1905,7 @@ render_nba_latest_html <- function(results,
     "var ca=a.children[colIdx];var cb=b.children[colIdx];",
     "var va=(ca && ca.getAttribute('data-sort'))||'';",
     "var vb=(cb && cb.getAttribute('data-sort'))||'';",
-    "if(type==='num'){var na=parseFloat(va);var nb=parseFloat(vb);if(isNaN(na)) na=-Infinity;if(isNaN(nb)) nb=-Infinity;return next==='asc'?(na-nb):(nb-na);}",
+    "if(type==='num'){var na=parseFloat(va);var nb=parseFloat(vb);var aB=isNaN(na),bB=isNaN(nb);if(aB&&bB) return 0;if(aB) return 1;if(bB) return -1;return next==='asc'?(na-nb):(nb-na);}",
     "var sa=va.toString().toLowerCase();var sb=vb.toString().toLowerCase();",
     "if(sa<sb) return next==='asc'?-1:1;if(sa>sb) return next==='asc'?1:-1;return 0;",
     "});rows.forEach(function(r){tbody.appendChild(r);});}",
