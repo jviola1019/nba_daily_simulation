@@ -515,7 +515,7 @@ test_that("always-on HTTP app exposes /accuracy endpoint", {
   expect_true(grepl("player_overall", body, fixed = TRUE))
 })
 
-test_that("latest HTML report includes Postgame Accuracy panel", {
+test_that("latest HTML report includes Overall Accuracy panel with stable postgame id", {
   skip_if_not(exists("render_nba_latest_html", mode = "function"))
 
   old_stats <- if (exists("build_statistics_panel_data", mode = "function")) {
@@ -588,6 +588,7 @@ test_that("latest HTML report includes Postgame Accuracy panel", {
   out_path <- file.path(td, "nba_latest.html")
   suppressMessages(suppressWarnings(render_nba_latest_html(results, run_date = test_run_date, output_path = out_path)))
   html <- paste(readLines(out_path, warn = FALSE), collapse = "\n")
-  expect_true(grepl("Postgame Accuracy", html, fixed = TRUE))
+  expect_true(grepl("Overall Accuracy", html, fixed = TRUE))
+  expect_true(grepl("data-panel=\"postgame-accuracy\"", html, fixed = TRUE))
   expect_true(grepl("postgame-summary-table", html, fixed = TRUE))
 })

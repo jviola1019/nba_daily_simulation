@@ -574,6 +574,45 @@ test_that("safe_load_lines ignores empty fresh cache and falls back to live sour
   expect_equal(as.character(out$source[[1]]), "mock_live")
 })
 
+test_that("safe_load_lines degrades gracefully on future dates with no posted prop markets", {
+  skip_if_not(exists("safe_load_lines", mode = "function"))
+  skip_if_not(exists("scrape_prop_lines", mode = "function"))
+
+  target_date <- as.Date(Sys.Date() + 1)
+  old_scrape <- get("scrape_prop_lines", mode = "function")
+  old_market <- if (exists("MARKET_PRIORITY", inherits = TRUE)) get("MARKET_PRIORITY", envir = .GlobalEnv) else c("DraftKings")
+  had_flag <- exists("future_allow_empty_seen", envir = .GlobalEnv, inherits = FALSE)
+  old_flag <- if (had_flag) get("future_allow_empty_seen", envir = .GlobalEnv) else NULL
+  future_allow_empty_seen <- FALSE
+
+  on.exit({
+    assign("scrape_prop_lines", old_scrape, envir = .GlobalEnv)
+    assign("MARKET_PRIORITY", old_market, envir = .GlobalEnv)
+    if (had_flag) {
+      assign("future_allow_empty_seen", old_flag, envir = .GlobalEnv)
+    } else if (exists("future_allow_empty_seen", envir = .GlobalEnv, inherits = FALSE)) {
+      rm("future_allow_empty_seen", envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  assign("MARKET_PRIORITY", c("DraftKings"), envir = .GlobalEnv)
+  assign("scrape_prop_lines", function(book = "DraftKings",
+                                       date = Sys.Date(),
+                                       event_ids = NULL,
+                                       allow_empty = FALSE,
+                                       force_refresh = FALSE,
+                                       live_mode = FALSE) {
+    assign("future_allow_empty_seen", isTRUE(allow_empty), envir = .GlobalEnv)
+    if (!isTRUE(allow_empty)) stop("[HARD_STOP] No Odds API events found for future date")
+    tibble::tibble()
+  }, envir = .GlobalEnv)
+
+  out <- safe_load_lines(date = target_date, force_refresh = TRUE, allow_empty = FALSE, live_mode = FALSE)
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 0)
+  expect_true(isTRUE(get("future_allow_empty_seen", envir = .GlobalEnv)))
+})
+
 test_that("score_games_today matches props by player name when IDs differ", {
   skip_if_not(exists("score_games_today", mode = "function"))
   skip_if_not(exists("safe_load_schedule", mode = "function"))

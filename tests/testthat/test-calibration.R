@@ -25,6 +25,10 @@ tryCatch(
   source(file.path(project_root, "calibration", "evaluate_calibration.R")),
   error = function(e) message("Could not source evaluate_calibration.R: ", e$message)
 )
+tryCatch(
+  source(file.path(project_root, "R", "gating_calibration.R")),
+  error = function(e) message("Could not source gating_calibration.R: ", e$message)
+)
 
 ## =============================================================================
 ## train_isotonic tests
@@ -206,4 +210,34 @@ test_that("bootstrap_brier_ci handles single observation", {
   skip_if_not(exists("bootstrap_brier_ci", mode = "function"))
   ci <- bootstrap_brier_ci(0.5, 1, n_boot = 100)
   expect_true(is.numeric(ci$estimate))
+})
+
+## =============================================================================
+## Gating calibration selector tests (publish-slope aligned)
+## =============================================================================
+
+test_that("gating selector does not keep identity when identity slope fails gate and calibrated slope is better", {
+  skip_if_not(exists(".gcal_should_use_identity", mode = "function"))
+
+  expect_false(.gcal_should_use_identity(
+    gain = 0.0018,
+    min_logloss_improvement = 0.0030,
+    identity_slope = 0.43,
+    best_calibrated_slope = 0.93,
+    slope_min = 0.75,
+    slope_max = 1.25
+  ))
+})
+
+test_that("gating selector can keep identity when gain is small and slopes are already acceptable", {
+  skip_if_not(exists(".gcal_should_use_identity", mode = "function"))
+
+  expect_true(.gcal_should_use_identity(
+    gain = 0.0010,
+    min_logloss_improvement = 0.0030,
+    identity_slope = 0.98,
+    best_calibrated_slope = 1.05,
+    slope_min = 0.75,
+    slope_max = 1.25
+  ))
 })

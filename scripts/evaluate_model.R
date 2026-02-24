@@ -55,6 +55,19 @@ ece <- function(p, y, n_bins = 10L) {
   }))
 }
 
+auc_roc <- function(p, y) {
+  p <- clamp_prob(p)
+  y <- suppressWarnings(as.numeric(y))
+  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
+  p <- p[ok]
+  y <- y[ok]
+  n_pos <- sum(y == 1)
+  n_neg <- sum(y == 0)
+  if (length(p) < 2L || n_pos == 0L || n_neg == 0L) return(NA_real_)
+  r <- rank(p, ties.method = "average")
+  (sum(r[y == 1]) - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
+}
+
 calibration_fit <- function(p, y) {
   p <- clamp_prob(p)
   y <- suppressWarnings(as.numeric(y))
@@ -92,6 +105,65 @@ paired_logloss <- function(p_a, p_b, y) {
   )
 }
 
+paired_secondary_tests <- function(p_a, p_b, y, label = "a_vs_b") {
+  p_loss <- function(p, yy) -(yy * log(clamp_prob(p)) + (1 - yy) * log(1 - clamp_prob(p)))
+  la <- p_loss(p_a, y)
+  lb <- p_loss(p_b, y)
+  diff <- la - lb
+  ok <- is.finite(diff)
+  d <- diff[ok]
+  if (length(d) == 0L) {
+    return(tibble(
+      test = c(paste0("sign_test_", label), paste0("wilcoxon_", label)),
+      metric = "logloss_delta",
+      value = NA_real_,
+      p_value = NA_real_,
+      effect_size = NA_real_,
+      ci_low = NA_real_,
+      ci_high = NA_real_,
+      n = 0L,
+      detail = "no_valid_deltas"
+    ))
+  }
+  nonzero <- d[abs(d) > 0]
+  sign_tbl <- if (length(nonzero) > 0L) {
+    wins <- sum(nonzero < 0, na.rm = TRUE) # a better if delta < 0
+    n_sign <- length(nonzero)
+    bt <- tryCatch(stats::binom.test(wins, n_sign, p = 0.5), error = function(e) NULL)
+    ci <- if (!is.null(bt)) as.numeric(bt$conf.int %||% c(NA_real_, NA_real_)) else c(NA_real_, NA_real_)
+    tibble(
+      test = paste0("sign_test_", label),
+      metric = "logloss_delta",
+      value = mean(d, na.rm = TRUE),
+      p_value = as.numeric(bt$p.value %||% NA_real_),
+      effect_size = wins / n_sign,
+      ci_low = ci[[1]],
+      ci_high = ci[[2]],
+      n = as.integer(n_sign),
+      detail = sprintf("wins_a=%d;wins_b=%d;ties=%d", wins, sum(nonzero > 0), sum(abs(d) == 0))
+    )
+  } else {
+    tibble(
+      test = paste0("sign_test_", label), metric = "logloss_delta", value = mean(d, na.rm = TRUE),
+      p_value = NA_real_, effect_size = NA_real_, ci_low = NA_real_, ci_high = NA_real_,
+      n = 0L, detail = "all_ties"
+    )
+  }
+  wil <- tryCatch(stats::wilcox.test(d, mu = 0, conf.int = TRUE, exact = FALSE), error = function(e) NULL)
+  wil_tbl <- tibble(
+    test = paste0("wilcoxon_", label),
+    metric = "logloss_delta",
+    value = stats::median(d, na.rm = TRUE),
+    p_value = as.numeric(if (!is.null(wil)) wil$p.value else NA_real_),
+    effect_size = mean(d < 0, na.rm = TRUE),
+    ci_low = as.numeric(if (!is.null(wil) && !is.null(wil$conf.int)) wil$conf.int[[1]] else NA_real_),
+    ci_high = as.numeric(if (!is.null(wil) && !is.null(wil$conf.int)) wil$conf.int[[2]] else NA_real_),
+    n = as.integer(length(d)),
+    detail = "wilcoxon signed-rank on per-event logloss deltas"
+  )
+  bind_rows(sign_tbl, wil_tbl)
+}
+
 bootstrap_metric_diff <- function(p_a, p_b, y, metric = c("brier", "logloss"), n_boot = 1000L, seed = 42L) {
   metric <- match.arg(metric)
   p_a <- clamp_prob(p_a)
@@ -103,7 +175,16 @@ bootstrap_metric_diff <- function(p_a, p_b, y, metric = c("brier", "logloss"), n
   y <- y[ok]
   n <- length(y)
   if (n < 50L) {
-    return(tibble(metric = metric, mean_diff = NA_real_, ci_low = NA_real_, ci_high = NA_real_, n = n, n_boot = n_boot))
+    return(tibble(
+      metric = metric,
+      mean_diff = NA_real_,
+      median_diff = NA_real_,
+      ci_low = NA_real_,
+      ci_high = NA_real_,
+      win_rate_a_lt_b = NA_real_,
+      n = n,
+      n_boot = n_boot
+    ))
   }
   set.seed(as.integer(seed))
   diffs <- numeric(n_boot)
@@ -119,7 +200,16 @@ bootstrap_metric_diff <- function(p_a, p_b, y, metric = c("brier", "logloss"), n
     diffs[[i]] <- m_a - m_b
   }
   qs <- stats::quantile(diffs, probs = c(0.025, 0.5, 0.975), na.rm = TRUE, names = FALSE)
-  tibble(metric = metric, mean_diff = qs[[2]], ci_low = qs[[1]], ci_high = qs[[3]], n = n, n_boot = n_boot)
+  tibble(
+    metric = metric,
+    mean_diff = mean(diffs, na.rm = TRUE),
+    median_diff = qs[[2]],
+    ci_low = qs[[1]],
+    ci_high = qs[[3]],
+    win_rate_a_lt_b = mean(diffs < 0, na.rm = TRUE),
+    n = n,
+    n_boot = n_boot
+  )
 }
 
 edge_bucket_precision <- function(edge, y) {
@@ -148,7 +238,7 @@ edge_bucket_precision <- function(edge, y) {
     )
 }
 
-precision_at_k <- function(edge, y, k_values = c(25L, 50L, 100L)) {
+precision_at_k <- function(edge, y, k_values = c(10L, 25L)) {
   edge <- suppressWarnings(as.numeric(edge))
   y <- suppressWarnings(as.numeric(y))
   ok <- !is.na(edge) & !is.na(y) & y %in% c(0, 1)
@@ -344,6 +434,28 @@ load_backtest <- function(backtest_dir, start_date, end_date) {
     sep = "|"
   )
 
+  # Classify evaluation domain using explicit domain columns when present.
+  domain_raw <- if ("projection_domain" %in% names(bt)) {
+    as.character(bt$projection_domain)
+  } else if ("market_type" %in% names(bt) && !"player_id" %in% names(bt)) {
+    rep("team_market", nrow(bt))
+  } else if ("market_key" %in% names(bt)) {
+    mk <- tolower(as.character(bt$market_key))
+    ifelse(grepl("^(h2h|spreads|totals|team_)", mk), "team_market", "player_prop")
+  } else {
+    rep("player_prop", nrow(bt))
+  }
+  eval_domain <- dplyr::case_when(
+    grepl("^team", tolower(domain_raw)) ~ "team_markets",
+    TRUE ~ "player_props"
+  )
+
+  line_ts_col <- if ("line_timestamp_utc" %in% names(bt)) "line_timestamp_utc" else if ("last_update_utc" %in% names(bt)) "last_update_utc" else NA_character_
+  ts_raw <- if (!is.na(line_ts_col)) as.character(bt[[line_ts_col]]) else rep(NA_character_, nrow(bt))
+  ts_missing <- is.na(ts_raw) | !nzchar(trimws(ts_raw)) | tolower(trimws(ts_raw)) %in% c("na", "null", "missing")
+  stale_flag <- if ("is_stale" %in% names(bt)) as.logical(bt$is_stale) else rep(NA, nrow(bt))
+  stale_flag <- ifelse(is.na(stale_flag), ts_missing, stale_flag | ts_missing)
+
   bt <- bt %>%
     mutate(
       stat_type = tolower(as.character(if (!is.na(stat_col)) .data[[stat_col]] else "unknown")),
@@ -351,7 +463,11 @@ load_backtest <- function(backtest_dir, start_date, end_date) {
       p_model_raw = clamp_prob(p_raw),
       p_model_cal = clamp_prob(p_cal),
       p_blended = clamp_prob(p_blend),
-      eval_key = as.character(key)
+      eval_key = as.character(key),
+      eval_domain = as.character(eval_domain),
+      line_timestamp_eval = as.character(ts_raw),
+      timestamp_missing_eval = as.logical(ts_missing),
+      is_stale_eval = as.logical(stale_flag)
     ) %>%
     filter(!is.na(p_market), !is.na(p_model_cal), !is.na(p_blended), !is.na(p_model_raw)) %>%
     distinct(eval_key, .keep_all = TRUE)
@@ -419,11 +535,72 @@ fold_predict <- function(df, splits, model) {
 }
 
 run_eval <- function(start_date, end_date, domain = "player_props", out_dir = file.path("output", "eval_latest"), cv = "walk_forward", backtest_dir = file.path("backtest", "results"), keep_history = FALSE, history_retention = 200L, seed = 42L, perm_n = 2000L, boot_n = 1000L) {
-  bt <- load_backtest(backtest_dir, as.Date(start_date), as.Date(end_date))
-  if (nrow(bt) == 0L) stop("No resolved backtest rows available for requested date range.")
+  domain <- tolower(as.character(domain %||% "player_props"))
+  if (!domain %in% c("player_props", "team_markets", "overall")) {
+    stop("domain must be one of: player_props, team_markets, overall")
+  }
+
+  bt_all <- load_backtest(backtest_dir, as.Date(start_date), as.Date(end_date))
+  if (nrow(bt_all) == 0L) {
+    bt <- bt_all
+  } else if (identical(domain, "overall")) {
+    bt <- bt_all
+  } else {
+    bt <- bt_all %>% dplyr::filter(eval_domain == domain)
+  }
+
+  write_eval_artifacts_empty <- function(reason) {
+    dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+    summary <- tibble(
+      section = "status",
+      entity = domain,
+      metric = "unevaluable",
+      value = NA_real_,
+      detail = as.character(reason)
+    )
+    bucket <- tibble(section = "status", domain = domain, detail = as.character(reason))
+    calib <- tibble(method = character(), bin = integer(), predicted_mean = numeric(), observed_rate = numeric(), count = integer())
+    cmp <- tibble(model = character(), cv_mode = character(), available = logical(), n = integer(), brier = numeric(), logloss = numeric(), ece = numeric(), auc = numeric())
+    stat_tests <- tibble(section = "status", test = domain, metric = "unevaluable", value = NA_real_, p_value = NA_real_, detail = as.character(reason))
+    utils::write.csv(summary, file.path(out_dir, "metrics_summary.csv"), row.names = FALSE)
+    utils::write.csv(bucket, file.path(out_dir, "metrics_by_bucket.csv"), row.names = FALSE)
+    utils::write.csv(calib, file.path(out_dir, "calibration_plot_data.csv"), row.names = FALSE)
+    utils::write.csv(cmp, file.path(out_dir, "model_comparison.csv"), row.names = FALSE)
+    utils::write.csv(stat_tests, file.path(out_dir, "stat_tests.csv"), row.names = FALSE)
+    writeLines(
+      c(
+        sprintf("generated_utc=%s", format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")),
+        sprintf("start=%s", as.character(start_date)),
+        sprintf("end=%s", as.character(end_date)),
+        sprintf("domain=%s", domain),
+        sprintf("rows=%d", as.integer(nrow(bt))),
+        sprintf("rows_all=%d", as.integer(nrow(bt_all))),
+        sprintf("status=unevaluable"),
+        sprintf("reason=%s", as.character(reason))
+      ),
+      file.path(out_dir, "eval_context_latest.txt")
+    )
+    html <- paste0(
+      "<!doctype html><html><head><meta charset='utf-8'><title>Evaluation Report</title></head><body>",
+      "<h2>Evaluation Report (Latest)</h2>",
+      "<p>Status: unevaluable</p>",
+      "<p>Domain: ", domain, "</p>",
+      "<p>Reason: ", gsub("<", "&lt;", as.character(reason), fixed = TRUE), "</p>",
+      "</body></html>"
+    )
+    writeLines(html, file.path(out_dir, "eval_report_latest.html"))
+    return(invisible(list(summary = summary, bucket = bucket, calib = calib, model_comparison = cmp, stat_tests = stat_tests, rows = 0L)))
+  }
+
+  if (nrow(bt) == 0L) {
+    return(write_eval_artifacts_empty(sprintf("No resolved backtest rows available for domain=%s in [%s,%s].", domain, as.character(start_date), as.character(end_date))))
+  }
   splits <- build_splits(bt, cv = cv)
-  if (length(splits) == 0L) stop("Insufficient date coverage for CV splits.")
-  if (!check_no_leakage(bt, splits)) stop("Leakage guard failed: training dates overlap test dates.")
+  leakage_ok <- TRUE
+  if (length(splits) > 0L) {
+    leakage_ok <- check_no_leakage(bt, splits)
+    if (!leakage_ok) stop("Leakage guard failed: training dates overlap test dates.")
+  }
 
   methods <- list(market = "p_market", model = "p_model_cal", blended = "p_blended")
   core <- bind_rows(lapply(names(methods), function(m) {
@@ -432,11 +609,13 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     cal <- calibration_fit(p, y)
     b <- binom_directional(p, y)
     tibble(
+      domain = domain,
       method = m,
       n = sum(!is.na(p) & !is.na(y)),
       brier = brier(p, y),
       logloss = logloss(p, y),
       ece = ece(p, y, n_bins = 10L),
+      auc = auc_roc(p, y),
       calibration_slope = cal$slope,
       calibration_intercept = cal$intercept,
       directional_accuracy = b$estimate,
@@ -462,7 +641,7 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     bins <- cut(p, breaks = seq(0, 1, length.out = 11), include.lowest = TRUE, labels = FALSE)
     bind_rows(lapply(1:10, function(i) {
       idx <- which(bins == i)
-      tibble(method = m, bin = i, predicted_mean = if (length(idx) > 0) mean(p[idx]) else NA_real_, observed_rate = if (length(idx) > 0) mean(y[idx]) else NA_real_, count = length(idx))
+      tibble(domain = domain, method = m, bin = i, predicted_mean = if (length(idx) > 0) mean(p[idx]) else NA_real_, observed_rate = if (length(idx) > 0) mean(y[idx]) else NA_real_, count = length(idx))
     }))
   }))
 
@@ -470,9 +649,19 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
   cmp <- bind_rows(lapply(cmp_methods, function(m) {
     pd <- fold_predict(bt, splits, m)
     if (is.null(pd) || nrow(pd) == 0L) {
-      return(tibble(model = m, cv_mode = cv, available = FALSE, n = 0L, brier = NA_real_, logloss = NA_real_, ece = NA_real_))
+      return(tibble(domain = domain, model = m, cv_mode = cv, available = FALSE, n = 0L, brier = NA_real_, logloss = NA_real_, ece = NA_real_, auc = NA_real_))
     }
-    tibble(model = m, cv_mode = cv, available = TRUE, n = nrow(pd), brier = brier(pd$pred, pd$actual_over), logloss = logloss(pd$pred, pd$actual_over), ece = ece(pd$pred, pd$actual_over))
+    tibble(
+      domain = domain,
+      model = m,
+      cv_mode = cv,
+      available = TRUE,
+      n = nrow(pd),
+      brier = brier(pd$pred, pd$actual_over),
+      logloss = logloss(pd$pred, pd$actual_over),
+      ece = ece(pd$pred, pd$actual_over),
+      auc = auc_roc(pd$pred, pd$actual_over)
+    )
   }))
 
   paired <- bind_rows(
@@ -480,11 +669,18 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     paired_logloss(bt$p_blended, bt$p_market, bt$actual_over) %>% mutate(test = "paired_logloss_blended_vs_market", .before = 1L),
     paired_logloss(bt$p_blended, bt$p_model_cal, bt$actual_over) %>% mutate(test = "paired_logloss_blended_vs_model", .before = 1L)
   )
+  paired_secondary <- bind_rows(
+    paired_secondary_tests(bt$p_model_cal, bt$p_market, bt$actual_over, label = "model_vs_market"),
+    paired_secondary_tests(bt$p_blended, bt$p_market, bt$actual_over, label = "blended_vs_market"),
+    paired_secondary_tests(bt$p_blended, bt$p_model_cal, bt$actual_over, label = "blended_vs_model")
+  )
 
   ranking <- bind_rows(lapply(names(methods), function(m) {
     edge <- method_edges[[m]]$edge
-    pk <- precision_at_k(edge, bt$actual_over, k_values = c(25L, 50L, 100L))
-    pk %>% mutate(method = m, metric = paste0("precision_at_", k), value = precision_at_k, detail = sprintf("n=%d", n)) %>% dplyr::select(method, metric, value, detail)
+    pk <- precision_at_k(edge, bt$actual_over, k_values = c(10L, 25L))
+    pk %>%
+      mutate(domain = domain, method = m, metric = paste0("precision_at_", k), value = precision_at_k, detail = sprintf("n=%d", n)) %>%
+      dplyr::select(domain, method, metric, value, detail)
   }))
 
   perm <- bind_rows(
@@ -505,24 +701,180 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
   clv_val <- if (length(clv_cols) > 0) mean(clamp_prob(bt[[clv_cols[[1]]]]) - bt$p_market, na.rm = TRUE) else NA_real_
   clv_detail <- if (length(clv_cols) > 0) sprintf("computed_from=%s", clv_cols[[1]]) else "unavailable_no_closing_fields"
 
+  core_wide <- core %>% dplyr::select(method, brier, logloss, ece)
+  market_row <- core_wide %>% filter(method == "market") %>% slice(1)
+  delta_tbl <- tibble()
+  if (nrow(market_row) == 1L) {
+    delta_tbl <- bind_rows(lapply(setdiff(core_wide$method, "market"), function(meth) {
+      r <- core_wide %>% filter(method == meth) %>% slice(1)
+      tibble(
+        section = "delta_vs_market",
+        entity = meth,
+        metric = c("delta_brier_model_minus_market", "delta_logloss_model_minus_market", "delta_ece_model_minus_market"),
+        value = c(
+          r$brier[[1]] - market_row$brier[[1]],
+          r$logloss[[1]] - market_row$logloss[[1]],
+          r$ece[[1]] - market_row$ece[[1]]
+        )
+      )
+    }))
+  }
+
+  integrity_checks <- tibble(
+    section = "integrity_checks",
+    entity = c("probabilities", "odds", "devig", "stale_flags"),
+    metric = c("all_probs_in_unit_interval", "american_odds_sign_handling", "market_prob_source", "timestamp_missing_rows"),
+    value = c(
+      as.numeric(all(is.finite(bt$p_market) & bt$p_market >= 0 & bt$p_market <= 1 &
+                       is.finite(bt$p_model_raw) & bt$p_model_raw >= 0 & bt$p_model_raw <= 1 &
+                       is.finite(bt$p_model_cal) & bt$p_model_cal >= 0 & bt$p_model_cal <= 1 &
+                       is.finite(bt$p_blended) & bt$p_blended >= 0 & bt$p_blended <= 1)),
+      as.numeric(all.equal(odds_to_prob(c(-110, +150)), c(110 / 210, 100 / 250), tolerance = 1e-12) == TRUE),
+      NA_real_,
+      as.numeric(sum(bt$timestamp_missing_eval %in% TRUE, na.rm = TRUE))
+    ),
+    detail = c(
+      sprintf("rows=%d", nrow(bt)),
+      "validated_formula=neg:abs(o)/(abs(o)+100); pos:100/(o+100)",
+      ifelse(any(!is.na(bt$market_prob_over %||% NA)), "market_prob_over_or_devig_from_odds", "devig_from_odds_or_missing"),
+      sprintf("stale_flag_available=%s", as.character(any(!is.na(bt$is_stale_eval))))
+    )
+  )
+
+  stale_metrics <- tibble()
+  if (any(!is.na(bt$is_stale_eval))) {
+    stale_metrics <- bind_rows(lapply(c(FALSE, TRUE), function(flag) {
+      d <- bt %>% filter(is_stale_eval %in% flag)
+      tibble(
+        section = "stale_split",
+        entity = ifelse(flag, "stale", "fresh"),
+        metric = c("n", "brier_model", "logloss_model", "ece_model"),
+        value = c(
+          nrow(d),
+          if (nrow(d) > 0) brier(d$p_model_cal, d$actual_over) else NA_real_,
+          if (nrow(d) > 0) logloss(d$p_model_cal, d$actual_over) else NA_real_,
+          if (nrow(d) > 0) ece(d$p_model_cal, d$actual_over) else NA_real_
+        ),
+        detail = sprintf("domain=%s", domain)
+      )
+    }))
+  } else {
+    stale_metrics <- tibble(
+      section = "stale_split",
+      entity = "overall",
+      metric = "unevaluable",
+      value = NA_real_,
+      detail = "missing_is_stale_flag_in_backtest_rows"
+    )
+  }
+
+  outlier_rows <- bt %>%
+    mutate(
+      abs_prob_delta = abs(p_model_cal - p_market),
+      model_miss = abs(p_model_cal - actual_over),
+      market_miss = abs(p_market - actual_over)
+    ) %>%
+    arrange(desc(abs_prob_delta)) %>%
+    slice_head(n = 10) %>%
+    transmute(
+      section = "outliers",
+      method = "model_vs_market_delta",
+      eval_key,
+      game_date = as.character(game_date),
+      eval_domain,
+      stat_type,
+      abs_prob_delta,
+      p_model = p_model_cal,
+      p_market,
+      actual_over,
+      is_stale_eval,
+      timestamp_missing_eval
+    )
+  model_miss_rows <- bt %>%
+    mutate(model_miss = abs(p_model_cal - actual_over)) %>%
+    arrange(desc(model_miss)) %>%
+    slice_head(n = 10) %>%
+    transmute(
+      section = "outliers",
+      method = "model_miss",
+      eval_key,
+      game_date = as.character(game_date),
+      eval_domain,
+      stat_type,
+      abs_prob_delta = model_miss,
+      p_model = p_model_cal,
+      p_market,
+      actual_over,
+      is_stale_eval,
+      timestamp_missing_eval
+    )
+  market_miss_rows <- bt %>%
+    mutate(market_miss = abs(p_market - actual_over)) %>%
+    arrange(desc(market_miss)) %>%
+    slice_head(n = 10) %>%
+    transmute(
+      section = "outliers",
+      method = "market_miss",
+      eval_key,
+      game_date = as.character(game_date),
+      eval_domain,
+      stat_type,
+      abs_prob_delta = market_miss,
+      p_model = p_model_cal,
+      p_market,
+      actual_over,
+      is_stale_eval,
+      timestamp_missing_eval
+    )
+
+  sample_warn <- tibble(
+    section = "sample_size_warnings",
+    entity = domain,
+    metric = c("n_total", "warn_total_n_lt_100", "n_distinct_dates"),
+    value = c(nrow(bt), as.numeric(nrow(bt) < 100L), length(unique(as.Date(bt$game_date)))),
+    detail = c(NA_character_, "threshold=100", NA_character_)
+  )
+
+  if (identical(domain, "overall")) {
+    by_domain_n <- bt %>% count(eval_domain, name = "n")
+    sample_warn <- bind_rows(
+      sample_warn,
+      by_domain_n %>% transmute(section = "sample_size_warnings", entity = as.character(eval_domain), metric = "n_rows", value = as.numeric(n), detail = "overall_domain_coverage")
+    )
+  }
+
   summary <- core %>%
-    pivot_longer(cols = c(n, brier, logloss, ece, calibration_slope, calibration_intercept, directional_accuracy, binomial_p_value), names_to = "metric", values_to = "value") %>%
+    pivot_longer(cols = c(n, brier, logloss, ece, auc, calibration_slope, calibration_intercept, directional_accuracy, binomial_p_value), names_to = "metric", values_to = "value") %>%
     rename(entity = method) %>%
     mutate(section = "core_metrics")
   summary <- bind_rows(
     summary,
-    paired %>% transmute(section = "paired_tests", entity = test, metric = "diff_a_minus_b", value = diff_a_minus_b, p_value = p_value),
+    delta_tbl,
+    paired %>% transmute(section = "paired_tests", entity = test, metric = "diff_a_minus_b", value = diff_a_minus_b, p_value = p_value, detail = NA_character_),
     ranking %>% transmute(section = "ranking", entity = method, metric = metric, value = value, detail = detail),
     perm %>% transmute(section = "permutation_tests", entity = method, metric = "edge_uplift_hi_vs_lo", value = observed_uplift, p_value = p_value, detail = sprintf("hi_n=%d;lo_n=%d;%s", hi_n, lo_n, detail)),
+    stale_metrics,
+    sample_warn,
+    integrity_checks,
     anova_diag %>% transmute(section = "anova_diagnostics", entity = "structure", metric = metric, value = value, detail = detail),
     tibble(section = "clv", entity = "overall", metric = "clv_delta", value = clv_val, detail = clv_detail)
   )
+  summary$domain <- domain
 
   stat_tests <- bind_rows(
-    paired %>% transmute(section = "paired_tests", test = test, metric = "logloss_diff", value = diff_a_minus_b, p_value = p_value, detail = NA_character_),
+    paired %>% transmute(section = "paired_tests", test = test, metric = "logloss_diff", value = diff_a_minus_b, p_value = p_value, detail = NA_character_, effect_size = NA_real_, ci_low = NA_real_, ci_high = NA_real_),
+    paired_secondary %>% transmute(section = "paired_tests_secondary", test = test, metric = metric, value = value, p_value = p_value, detail = detail, effect_size = effect_size, ci_low = ci_low, ci_high = ci_high),
     perm %>% transmute(section = "permutation_tests", test = paste0(method, "_edge_uplift_hi_vs_lo"), metric = "uplift", value = observed_uplift, p_value = p_value, detail = sprintf("hi_n=%d;lo_n=%d;%s", hi_n, lo_n, detail)),
-    boot %>% transmute(section = "bootstrap_ci", test = paste0(comparison, "_", metric), metric = metric, value = mean_diff, p_value = NA_real_, detail = sprintf("ci=[%.6f, %.6f];n=%d;boot=%d", ci_low, ci_high, n, n_boot)),
-    anova_diag %>% transmute(section = "anova_diagnostics", test = "structure_effect", metric = metric, value = value, p_value = ifelse(metric == "p_value", value, NA_real_), detail = detail)
+    boot %>% transmute(section = "bootstrap_ci", test = paste0(comparison, "_", metric), metric = metric, value = mean_diff, p_value = NA_real_, detail = sprintf("median=%.6f;ci=[%.6f, %.6f];win_rate_a_lt_b=%.4f;n=%d;boot=%d", median_diff, ci_low, ci_high, win_rate_a_lt_b, n, n_boot), effect_size = win_rate_a_lt_b, ci_low = ci_low, ci_high = ci_high),
+    anova_diag %>% transmute(section = "anova_diagnostics", test = "structure_effect", metric = metric, value = value, p_value = ifelse(metric == "p_value", value, NA_real_), detail = detail, effect_size = NA_real_, ci_low = NA_real_, ci_high = NA_real_)
+  )
+  stat_tests$domain <- domain
+
+  bucket <- bind_rows(
+    bucket %>% mutate(section = "edge_buckets", domain = domain, .before = 1L),
+    outlier_rows %>% mutate(domain = domain, .before = 1L),
+    model_miss_rows %>% mutate(domain = domain, .before = 1L),
+    market_miss_rows %>% mutate(domain = domain, .before = 1L)
   )
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)

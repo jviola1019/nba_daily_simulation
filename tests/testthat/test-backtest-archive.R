@@ -117,6 +117,124 @@ test_that("build_backtest_csv_from_snapshots writes resolved walk_forward CSV", 
   expect_equal(as.integer(out$actual_over[[1]]), 1L)
 })
 
+test_that("build_backtest_csv_from_snapshots resolves team market rows from snapshot team_market_probs", {
+  skip_if_not(exists("build_backtest_csv_from_snapshots", mode = "function"))
+  anchor_date <- as.Date("2026-02-21")
+  anchor_year <- as.integer(format(anchor_date, "%Y"))
+
+  old_safe_logs <- if (exists("safe_load_player_logs", inherits = TRUE)) {
+    get("safe_load_player_logs", envir = .GlobalEnv)
+  } else NULL
+  old_wd <- getwd()
+
+  td <- tempfile("bt_team_archive_")
+  td_snap <- file.path(td, "snapshots")
+  td_out <- file.path(td, "results")
+  dir.create(td_snap, recursive = TRUE, showWarnings = FALSE)
+  dir.create(td_out, recursive = TRUE, showWarnings = FALSE)
+
+  on.exit({
+    if (is.null(old_safe_logs)) {
+      if (exists("safe_load_player_logs", envir = .GlobalEnv, inherits = FALSE)) {
+        rm("safe_load_player_logs", envir = .GlobalEnv)
+      }
+    } else {
+      assign("safe_load_player_logs", old_safe_logs, envir = .GlobalEnv)
+    }
+    setwd(old_wd)
+    if (dir.exists(td)) unlink(td, recursive = TRUE, force = TRUE)
+  }, add = TRUE)
+
+  setwd(td)
+
+  team_probs <- tibble::tibble(
+    event_id = rep("gid_team_1", 8),
+    game_id = rep("gid_team_1", 8),
+    home_team = rep("BOS", 8),
+    away_team = rep("LAL", 8),
+    market_type = c("h2h", "h2h", "spreads", "spreads", "totals", "totals", "team_totals", "team_totals"),
+    side = c("home", "away", "home", "away", "over", "under", "home_over", "away_under"),
+    line = c(NA_real_, NA_real_, -5.5, 5.5, 205.5, 205.5, 107.5, 101.5),
+    odds = c(-140, 120, -110, -110, -110, -110, -110, -110),
+    raw_model_prob = c(0.60, 0.40, 0.58, 0.42, 0.57, 0.43, 0.62, 0.55),
+    model_prob = c(0.60, 0.40, 0.58, 0.42, 0.57, 0.43, 0.62, 0.55),
+    blended_prob = c(0.58, 0.42, 0.56, 0.44, 0.55, 0.45, 0.60, 0.53),
+    market_prob = c(0.57, 0.43, 0.52, 0.48, 0.51, 0.49, 0.50, 0.50),
+    ev = c(0.01, -0.01, 0.02, -0.02, 0.01, -0.01, 0.04, 0.02),
+    edge = c(0.01, -0.01, 0.04, -0.04, 0.04, -0.04, 0.10, 0.03),
+    stake = c(NA, NA, NA, NA, NA, NA, 0.01, 0.01),
+    stake_units = c(NA, NA, NA, NA, NA, NA, 1.0, 1.0),
+    stake_usd = c(NA, NA, NA, NA, NA, NA, 25, 25),
+    bookmaker = rep("DraftKings", 8),
+    last_update_utc = rep("2026-02-21T18:08:39Z", 8),
+    source = rep("espn_scoreboard_odds", 8),
+    is_stale = rep(FALSE, 8)
+  )
+
+  snap <- list(
+    list(
+      summaries = tibble::tibble(),
+      prop_probs = tibble::tibble(),
+      sim_list = list(),
+      team_market_probs = team_probs,
+      game_id = "gid_team_1",
+      home_team = "BOS",
+      away_team = "LAL",
+      commence_time_utc = "2026-02-21T23:00:00Z"
+    )
+  )
+  saveRDS(snap, file.path(td_snap, sprintf("simulation_results_%s.rds", format(anchor_date, "%Y-%m-%d"))))
+
+  assign("safe_load_player_logs", function(start_date, end_date, force_refresh = FALSE) {
+    tibble::tibble(
+      game_id = c("gid_team_1", "gid_team_1"),
+      game_date = c(anchor_date, anchor_date),
+      season = c(anchor_year, anchor_year),
+      player_id = c("home_1", "away_1"),
+      player_name = c("Home Scorer", "Away Scorer"),
+      team = c("BOS", "LAL"),
+      opponent = c("LAL", "BOS"),
+      is_home = c(TRUE, FALSE),
+      starter = c(TRUE, TRUE),
+      minutes = c(36, 36),
+      points = c(110, 100),
+      rebounds = c(10, 8),
+      assists = c(8, 7),
+      steals = c(1, 1),
+      blocks = c(1, 0),
+      turnovers = c(2, 2),
+      fg_made = c(40, 38),
+      fg_attempted = c(80, 78),
+      ft_made = c(20, 16),
+      fg3_made = c(10, 8)
+    )
+  }, envir = .GlobalEnv)
+
+  meta <- build_backtest_csv_from_snapshots(
+    snapshot_dir = td_snap,
+    out_dir = td_out,
+    start_date = anchor_date,
+    end_date = anchor_date,
+    min_rows = 1L
+  )
+
+  expect_true(file.exists(meta$file))
+  out <- utils::read.csv(meta$file, stringsAsFactors = FALSE)
+  tm <- dplyr::as_tibble(out) %>% dplyr::filter(projection_domain == "team_markets")
+  expect_equal(nrow(tm), 8L)
+  expect_equal(sum(!is.na(tm$actual_over)), 8L)
+
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "h2h" & tm$side == "home"][[1]]), 1L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "h2h" & tm$side == "away"][[1]]), 0L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "spreads" & tm$side == "home"][[1]]), 1L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "spreads" & tm$side == "away"][[1]]), 0L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "totals" & tm$side == "over"][[1]]), 1L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "totals" & tm$side == "under"][[1]]), 0L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "team_totals" & tm$side == "home_over"][[1]]), 1L)
+  expect_equal(as.integer(tm$actual_over[tm$market_type == "team_totals" & tm$side == "away_under"][[1]]), 1L)
+  expect_true(all(!is.na(tm$odds)))
+})
+
 test_that("backtest resolver matches by game_id, date-team-player, rollover, and blocks wrong-team joins", {
   skip_if_not(exists(".bt_resolve_actuals", mode = "function"))
 

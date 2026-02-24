@@ -648,6 +648,10 @@ safe_load_lines <- function(date = Sys.Date(),
                             live_mode = FALSE) {
   date <- as.Date(date)
   log_info("Loading prop lines for %s", date)
+  allow_empty_effective <- isTRUE(allow_empty) || (!is.na(date) && date > as.Date(Sys.Date()))
+  if (!identical(isTRUE(allow_empty), isTRUE(allow_empty_effective)) && !is.na(date) && date > as.Date(Sys.Date())) {
+    log_info("Future-date prop load (%s): allowing empty real-source result until markets are posted", date)
+  }
   primary_prop_source <- if (exists("PROP_LINE_SOURCES")) {
     src <- tolower(as.character(PROP_LINE_SOURCES))
     if (length(src) > 0) as.character(src[[1]]) else "odds_api"
@@ -766,7 +770,7 @@ safe_load_lines <- function(date = Sys.Date(),
         book = preferred_book,
         date = date,
         event_ids = event_ids,
-        allow_empty = allow_empty,
+        allow_empty = allow_empty_effective,
         force_refresh = force_refresh,
         live_mode = live_mode
       )
@@ -832,7 +836,7 @@ safe_load_lines <- function(date = Sys.Date(),
       return(cached)
     }
   }
-  if (isTRUE(allow_empty)) {
+  if (isTRUE(allow_empty_effective)) {
     empty_lines <- tibble()
     .refresh_prop_csv_artifacts(empty_lines, date = date, source_hint = "empty")
     return(empty_lines)
@@ -989,6 +993,13 @@ calc_player_rates <- function(logs, injuries = NULL) {
   rates <- rates %>% filter(projected_minutes >= MIN_PROJECTED_MINUTES)
 
   result <- rates %>%
+    mutate(
+      team = if (exists("nba_team_to_abbrev", mode = "function")) {
+        nba_team_to_abbrev(team)
+      } else {
+        toupper(trimws(as.character(team)))
+      }
+    ) %>%
     dplyr::select(player_id, player_name, team, n_games, projected_minutes,
            mu_pts, mu_reb, mu_ast, theta_pts, theta_reb, theta_ast,
            is_starter, injury_status, availability)

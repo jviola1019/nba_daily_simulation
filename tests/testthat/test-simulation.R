@@ -101,6 +101,29 @@ test_that("apply_calibration handles missing prob_over gracefully", {
   expect_false("prob_over_cal" %in% names(out))
 })
 
+test_that("calc_player_rates canonicalizes legacy team abbreviations from logs", {
+  skip_if_not(exists("calc_player_rates", mode = "function"))
+  skip_if_not(exists("nba_team_to_abbrev", mode = "function"))
+
+  logs <- data.frame(
+    player_id = c("p_gs_1", "p_gs_1", "p_no_1", "p_no_1"),
+    player_name = c("GS Player", "GS Player", "NO Player", "NO Player"),
+    team = c("GS", "GS", "NO", "NO"),
+    game_date = as.Date(c("2026-02-20", "2026-02-22", "2026-02-20", "2026-02-22")),
+    minutes = c(30, 31, 29, 30),
+    points = c(15, 18, 14, 16),
+    rebounds = c(5, 6, 7, 8),
+    assists = c(4, 5, 3, 4),
+    starter = c(TRUE, TRUE, TRUE, TRUE),
+    stringsAsFactors = FALSE
+  )
+
+  out <- calc_player_rates(logs, injuries = NULL)
+  expect_true(is.data.frame(out))
+  expect_true(all(c("GSW", "NOP") %in% out$team))
+  expect_false(any(out$team %in% c("GS", "NO")))
+})
+
 ## =============================================================================
 ## Utility tests
 ## =============================================================================

@@ -83,13 +83,50 @@ suppressPackageStartupMessages({
 }
 
 .bt_team_norm <- function(t) {
+  .alias_map <- c(
+    "ATL" = "ATL", "ATLANTA HAWKS" = "ATL", "HAWKS" = "ATL",
+    "BOS" = "BOS", "BOSTON CELTICS" = "BOS", "CELTICS" = "BOS",
+    "BKN" = "BKN", "BRK" = "BKN", "BROOKLYN NETS" = "BKN", "NETS" = "BKN",
+    "CHA" = "CHA", "CHO" = "CHA", "CHARLOTTE HORNETS" = "CHA", "HORNETS" = "CHA",
+    "CHI" = "CHI", "CHICAGO BULLS" = "CHI", "BULLS" = "CHI",
+    "CLE" = "CLE", "CLEVELAND CAVALIERS" = "CLE", "CAVALIERS" = "CLE", "CAVS" = "CLE",
+    "DAL" = "DAL", "DALLAS MAVERICKS" = "DAL", "MAVERICKS" = "DAL", "MAVS" = "DAL",
+    "DEN" = "DEN", "DENVER NUGGETS" = "DEN", "NUGGETS" = "DEN",
+    "DET" = "DET", "DETROIT PISTONS" = "DET", "PISTONS" = "DET",
+    "GSW" = "GSW", "GS" = "GSW", "GOLDEN STATE WARRIORS" = "GSW", "WARRIORS" = "GSW",
+    "HOU" = "HOU", "HOUSTON ROCKETS" = "HOU", "ROCKETS" = "HOU",
+    "IND" = "IND", "INDIANA PACERS" = "IND", "PACERS" = "IND",
+    "LAC" = "LAC", "LA CLIPPERS" = "LAC", "LOS ANGELES CLIPPERS" = "LAC", "CLIPPERS" = "LAC",
+    "LAL" = "LAL", "LA LAKERS" = "LAL", "LOS ANGELES LAKERS" = "LAL", "LAKERS" = "LAL",
+    "MEM" = "MEM", "MEMPHIS GRIZZLIES" = "MEM", "GRIZZLIES" = "MEM",
+    "MIA" = "MIA", "MIAMI HEAT" = "MIA", "HEAT" = "MIA",
+    "MIL" = "MIL", "MILWAUKEE BUCKS" = "MIL", "BUCKS" = "MIL",
+    "MIN" = "MIN", "MINNESOTA TIMBERWOLVES" = "MIN", "TIMBERWOLVES" = "MIN", "WOLVES" = "MIN",
+    "NOP" = "NOP", "NO" = "NOP", "NOR" = "NOP", "NEW ORLEANS PELICANS" = "NOP", "PELICANS" = "NOP",
+    "NYK" = "NYK", "NY" = "NYK", "NEW YORK KNICKS" = "NYK", "KNICKS" = "NYK",
+    "OKC" = "OKC", "OKLAHOMA CITY THUNDER" = "OKC", "THUNDER" = "OKC",
+    "ORL" = "ORL", "ORLANDO MAGIC" = "ORL", "MAGIC" = "ORL",
+    "PHI" = "PHI", "PHILADELPHIA 76ERS" = "PHI", "PHILADELPHIA SIXERS" = "PHI", "76ERS" = "PHI", "SIXERS" = "PHI",
+    "PHX" = "PHX", "PHO" = "PHX", "PHOENIX SUNS" = "PHX", "SUNS" = "PHX",
+    "POR" = "POR", "PORTLAND TRAIL BLAZERS" = "POR", "TRAIL BLAZERS" = "POR", "BLAZERS" = "POR",
+    "SAC" = "SAC", "SACRAMENTO KINGS" = "SAC", "KINGS" = "SAC",
+    "SAS" = "SAS", "SA" = "SAS", "SAN ANTONIO SPURS" = "SAS", "SPURS" = "SAS",
+    "TOR" = "TOR", "TORONTO RAPTORS" = "TOR", "RAPTORS" = "TOR",
+    "UTA" = "UTA", "UTAH JAZZ" = "UTA", "JAZZ" = "UTA",
+    "WAS" = "WAS", "WSH" = "WAS", "WASHINGTON WIZARDS" = "WAS", "WIZARDS" = "WAS"
+  )
   t <- as.character(t)
   if (exists("nba_team_to_abbrev", mode = "function")) {
-    t <- nba_team_to_abbrev(t)
+    t <- tryCatch(nba_team_to_abbrev(t), error = function(e) t)
   }
-  t <- toupper(trimws(as.character(t)))
-  t[!nzchar(t)] <- NA_character_
-  t
+  out <- toupper(trimws(as.character(t)))
+  key <- gsub("[^A-Z ]", " ", out)
+  key <- gsub("\\s+", " ", trimws(key))
+  hit <- which(!is.na(key) & nzchar(key) & key %in% names(.alias_map))
+  if (length(hit) > 0) out[hit] <- unname(.alias_map[key[hit]])
+  out <- toupper(trimws(out))
+  out[!nzchar(out)] <- NA_character_
+  out
 }
 
 .bt_team_pair_key <- function(home, away, directional = FALSE) {
@@ -144,7 +181,7 @@ suppressPackageStartupMessages({
     c("draftkings", "fanduel", "betmgm", "caesars", "espnbet", "synthetic")
   }
 
-  group_cols <- intersect(c("event_id", "game_id", "player_id", "player_name", "stat", "line"), names(out))
+  group_cols <- intersect(c("event_id", "game_id", "player_id", "player_name", "team", "stat", "market_type", "side", "line"), names(out))
   if (length(group_cols) == 0) return(out)
 
   out <- out %>%
@@ -202,6 +239,7 @@ suppressPackageStartupMessages({
     game_vals <- if ("game_id" %in% names(props)) as.character(props$game_id) else event_vals
 
     rows[[length(rows) + 1L]] <- tibble(
+      projection_domain = "player_props",
       game_date = as.Date(dt),
       game_id = as.character(game_vals),
       event_id = as.character(event_vals),
@@ -214,14 +252,27 @@ suppressPackageStartupMessages({
       line = suppressWarnings(as.numeric(props$line)),
       over_odds = suppressWarnings(as.numeric(props[[over_col]])),
       under_odds = suppressWarnings(as.numeric(props[[under_col]])),
+      odds = NA_real_,
+      market_type = NA_character_,
+      side = NA_character_,
       prob_over = if ("prob_over" %in% names(props)) suppressWarnings(as.numeric(props$prob_over)) else NA_real_,
       prob_over_cal = if ("prob_over_cal" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_cal)) else NA_real_,
       blended_prob_over = if ("blended_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$blended_prob_over)) else NA_real_,
       prob_over_recal = if ("prob_over_recal" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_recal)) else NA_real_,
       market_prob_over = if ("market_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$market_prob_over)) else NA_real_,
+      market_prob = if ("market_prob" %in% names(props)) suppressWarnings(as.numeric(props$market_prob)) else NA_real_,
+      raw_model_prob = if ("raw_model_prob" %in% names(props)) suppressWarnings(as.numeric(props$raw_model_prob)) else NA_real_,
+      model_prob = if ("model_prob" %in% names(props)) suppressWarnings(as.numeric(props$model_prob)) else NA_real_,
+      blended_prob = if ("blended_prob" %in% names(props)) suppressWarnings(as.numeric(props$blended_prob)) else NA_real_,
+      ev = if ("ev" %in% names(props)) suppressWarnings(as.numeric(props$ev)) else NA_real_,
+      edge = if ("edge" %in% names(props)) suppressWarnings(as.numeric(props$edge)) else NA_real_,
+      stake = if ("stake" %in% names(props)) suppressWarnings(as.numeric(props$stake)) else NA_real_,
+      stake_units = if ("stake_units" %in% names(props)) suppressWarnings(as.numeric(props$stake_units)) else NA_real_,
+      stake_usd = if ("stake_usd" %in% names(props)) suppressWarnings(as.numeric(props$stake_usd)) else NA_real_,
       bookmaker = if ("bookmaker" %in% names(props)) as.character(props$bookmaker) else if ("sportsbook" %in% names(props)) as.character(props$sportsbook) else "snapshot",
       commence_time_utc = if ("commence_time_utc" %in% names(props)) as.character(props$commence_time_utc) else if ("commence_time_utc" %in% names(g)) rep(as.character(g[["commence_time_utc"]]), n) else NA_character_,
       line_timestamp_utc = if ("last_update_utc" %in% names(props)) as.character(props$last_update_utc) else if ("last_update" %in% names(props)) as.character(props$last_update) else NA_character_,
+      is_stale = if ("is_stale" %in% names(props)) as.logical(props$is_stale) else NA,
       source = if ("source" %in% names(props)) as.character(props$source) else "snapshot_archive",
       snapshot_file = basename(file_path)
     )
@@ -265,6 +316,7 @@ suppressPackageStartupMessages({
   combined %>%
     mutate(
       market_key = paste(
+        "player_prop",
         as.character(game_id),
         ifelse(is.na(player_id) | !nzchar(player_id), .bt_norm_name(player_name), as.character(player_id)),
         as.character(stat),
@@ -275,6 +327,130 @@ suppressPackageStartupMessages({
       )
     ) %>%
     filter(!is.na(line), !is.na(over_odds), !is.na(under_odds), !is.na(stat), nzchar(stat), !is.na(player_name), nzchar(player_name)) %>%
+    distinct(market_key, .keep_all = TRUE) %>%
+    .bt_select_benchmark_rows()
+}
+
+.bt_pick_first_col <- function(df, candidates) {
+  hits <- candidates[candidates %in% names(df)]
+  if (length(hits) == 0) return(NA_character_)
+  hits[[1]]
+}
+
+.bt_extract_snapshot_team_market_rows <- function(file_path) {
+  if (!file.exists(file_path)) return(tibble())
+  dt_chr <- sub("^simulation_results_(\\d{4}-\\d{2}-\\d{2})\\.rds$", "\\1", basename(file_path))
+  dt <- as.Date(dt_chr)
+  if (is.na(dt)) return(tibble())
+
+  snap <- tryCatch(readRDS(file_path), error = function(e) NULL)
+  if (is.null(snap) || length(snap) == 0) return(tibble())
+
+  rows <- list()
+  for (g in snap) {
+    if (!is.list(g) || length(g) == 0) next
+    tm <- g[["team_market_probs"]] %||% g[["team_markets"]] %||% g[["team_market_table"]] %||% NULL
+    if (is.null(tm) || !is.data.frame(tm) || nrow(tm) == 0) next
+
+    if (!all(c("market_type", "side") %in% names(tm))) next
+    odds_col <- .bt_pick_first_col(tm, c("odds"))
+    if (is.na(odds_col)) next
+
+    market_prob_col <- .bt_pick_first_col(tm, c("market_prob", "final_market_prob", "no_vig_prob", "raw_implied_prob"))
+    raw_model_col <- .bt_pick_first_col(tm, c("raw_model_prob", "model_prob"))
+    model_col <- .bt_pick_first_col(tm, c("model_prob", "raw_model_prob"))
+    blended_col <- .bt_pick_first_col(tm, c("blended_prob", "model_prob", "raw_model_prob"))
+
+    n <- nrow(tm)
+    gid <- as.character(g[["game_id"]] %||% NA_character_)
+    home <- as.character(g[["home_team"]] %||% NA_character_)
+    away <- as.character(g[["away_team"]] %||% NA_character_)
+    event_vals <- if ("event_id" %in% names(tm)) as.character(tm$event_id) else rep(gid, n)
+    game_vals <- if ("game_id" %in% names(tm)) as.character(tm$game_id) else event_vals
+
+    rows[[length(rows) + 1L]] <- tibble(
+      projection_domain = "team_markets",
+      game_date = as.Date(dt),
+      game_id = as.character(game_vals),
+      event_id = as.character(event_vals),
+      home_team = if ("home_team" %in% names(tm)) as.character(tm$home_team) else rep(home, n),
+      away_team = if ("away_team" %in% names(tm)) as.character(tm$away_team) else rep(away, n),
+      player_id = rep(NA_character_, n),
+      player_name = rep(NA_character_, n),
+      team = rep(NA_character_, n),
+      stat = tolower(as.character(tm$market_type)),
+      market_type = tolower(as.character(tm$market_type)),
+      side = tolower(as.character(tm$side)),
+      line = if ("line" %in% names(tm)) suppressWarnings(as.numeric(tm$line)) else NA_real_,
+      over_odds = NA_real_,
+      under_odds = NA_real_,
+      odds = suppressWarnings(as.numeric(tm[[odds_col]])),
+      prob_over = if (!is.na(raw_model_col)) suppressWarnings(as.numeric(tm[[raw_model_col]])) else NA_real_,
+      prob_over_cal = if (!is.na(model_col)) suppressWarnings(as.numeric(tm[[model_col]])) else NA_real_,
+      blended_prob_over = if (!is.na(blended_col)) suppressWarnings(as.numeric(tm[[blended_col]])) else NA_real_,
+      prob_over_recal = if (!is.na(model_col)) suppressWarnings(as.numeric(tm[[model_col]])) else NA_real_,
+      market_prob_over = if (!is.na(market_prob_col)) suppressWarnings(as.numeric(tm[[market_prob_col]])) else NA_real_,
+      market_prob = if (!is.na(market_prob_col)) suppressWarnings(as.numeric(tm[[market_prob_col]])) else NA_real_,
+      raw_model_prob = if (!is.na(raw_model_col)) suppressWarnings(as.numeric(tm[[raw_model_col]])) else NA_real_,
+      model_prob = if (!is.na(model_col)) suppressWarnings(as.numeric(tm[[model_col]])) else NA_real_,
+      blended_prob = if (!is.na(blended_col)) suppressWarnings(as.numeric(tm[[blended_col]])) else NA_real_,
+      ev = if ("ev" %in% names(tm)) suppressWarnings(as.numeric(tm$ev)) else NA_real_,
+      edge = if ("edge" %in% names(tm)) suppressWarnings(as.numeric(tm$edge)) else NA_real_,
+      stake = if ("stake" %in% names(tm)) suppressWarnings(as.numeric(tm$stake)) else NA_real_,
+      stake_units = if ("stake_units" %in% names(tm)) suppressWarnings(as.numeric(tm$stake_units)) else NA_real_,
+      stake_usd = if ("stake_usd" %in% names(tm)) suppressWarnings(as.numeric(tm$stake_usd)) else NA_real_,
+      bookmaker = if ("bookmaker" %in% names(tm)) as.character(tm$bookmaker) else if ("sportsbook" %in% names(tm)) as.character(tm$sportsbook) else "snapshot",
+      commence_time_utc = if ("commence_time_utc" %in% names(tm)) as.character(tm$commence_time_utc) else if ("commence_time_utc" %in% names(g)) rep(as.character(g[["commence_time_utc"]]), n) else NA_character_,
+      line_timestamp_utc = if ("last_update_utc" %in% names(tm)) as.character(tm$last_update_utc) else if ("last_update" %in% names(tm)) as.character(tm$last_update) else NA_character_,
+      is_stale = if ("is_stale" %in% names(tm)) as.logical(tm$is_stale) else NA,
+      source = if ("source" %in% names(tm)) as.character(tm$source) else "snapshot_archive",
+      snapshot_file = basename(file_path)
+    )
+  }
+
+  if (length(rows) == 0) return(tibble())
+  combined <- bind_rows(rows)
+
+  if ("line_timestamp_utc" %in% names(combined)) {
+    has_ts <- !is.na(combined$line_timestamp_utc) & nzchar(combined$line_timestamp_utc)
+    if (any(has_ts)) {
+      combined <- combined %>%
+        mutate(.ts = suppressWarnings(as.POSIXct(line_timestamp_utc, tz = "UTC")))
+      ct_col <- if ("commence_time_utc" %in% names(combined)) "commence_time_utc" else if ("commence_time" %in% names(combined)) "commence_time" else NA_character_
+      if (!is.na(ct_col)) {
+        combined <- combined %>%
+          mutate(.ct = suppressWarnings(as.POSIXct(.data[[ct_col]], tz = "UTC"))) %>%
+          group_by(game_id, market_type, side, line, bookmaker) %>%
+          filter(is.na(.ts) | is.na(.ct) | .ts <= .ct) %>%
+          ungroup() %>%
+          dplyr::select(-dplyr::any_of(".ct"))
+      }
+      combined <- combined %>%
+        group_by(game_id, market_type, side, line, bookmaker) %>%
+        {if (".ts" %in% names(.)) arrange(., desc(.ts)) %>% slice(1L) else slice(., 1L)} %>%
+        ungroup() %>%
+        dplyr::select(-dplyr::any_of(".ts"))
+    }
+  }
+
+  combined %>%
+    mutate(
+      market_key = paste(
+        "team_market",
+        as.character(game_id),
+        as.character(market_type),
+        as.character(side),
+        format(suppressWarnings(as.numeric(line)), nsmall = 2, trim = TRUE),
+        tolower(as.character(bookmaker)),
+        as.character(line_timestamp_utc %||% ""),
+        sep = "|"
+      )
+    ) %>%
+    filter(
+      !is.na(market_type), nzchar(market_type),
+      !is.na(side), nzchar(side),
+      !is.na(odds)
+    ) %>%
     distinct(market_key, .keep_all = TRUE) %>%
     .bt_select_benchmark_rows()
 }
@@ -301,10 +477,36 @@ suppressPackageStartupMessages({
     group_by(game_id, game_date, team) %>%
     summarise(team_points = sum(points, na.rm = TRUE), .groups = "drop")
 
-  matchup <- base %>%
+  matchup_explicit <- base %>%
     filter(!is.na(opponent), nzchar(opponent)) %>%
     group_by(game_id, game_date, team) %>%
     summarise(opponent = first(opponent), .groups = "drop")
+
+  team_counts <- team_points %>%
+    group_by(game_id, game_date) %>%
+    summarise(.n_teams = dplyr::n_distinct(team), .groups = "drop")
+
+  matchup_inferred <- team_points %>%
+    inner_join(team_counts, by = c("game_id", "game_date")) %>%
+    filter(.n_teams == 2L) %>%
+    dplyr::select(game_id, game_date, team) %>%
+    inner_join(
+      team_points %>% dplyr::select(game_id, game_date, opponent = team),
+      by = c("game_id", "game_date"),
+      relationship = "many-to-many"
+    ) %>%
+    filter(team != opponent) %>%
+    distinct(game_id, game_date, team, opponent)
+
+  matchup <- bind_rows(matchup_explicit, matchup_inferred) %>%
+    group_by(game_id, game_date, team) %>%
+    summarise(
+      opponent = {
+        vals <- unique(as.character(opponent[!is.na(opponent) & nzchar(opponent)]))
+        if (length(vals) == 0) NA_character_ else vals[[1]]
+      },
+      .groups = "drop"
+    )
 
   out <- matchup %>%
     left_join(team_points, by = c("game_id", "game_date", "team")) %>%
@@ -471,6 +673,416 @@ suppressPackageStartupMessages({
   if (length(out_rows) == 0) return(tibble())
   bind_rows(out_rows) %>%
     filter(!is.na(game_date), !is.na(actual_value), !is.na(stat), nzchar(stat))
+}
+
+.bt_team_market_side_team <- function(side, home_team, away_team) {
+  s <- tolower(trimws(as.character(side %||% NA_character_)))
+  h <- .bt_team_norm(home_team)
+  a <- .bt_team_norm(away_team)
+  if (is.na(s) || !nzchar(s)) return(NA_character_)
+  if (grepl("^home($|_)", s)) return(h)
+  if (grepl("^away($|_)", s)) return(a)
+  if (!is.na(h) && grepl(tolower(h), s, fixed = TRUE)) return(h)
+  if (!is.na(a) && grepl(tolower(a), s, fixed = TRUE)) return(a)
+  base <- sub("_(over|under)$", "", s, perl = TRUE)
+  base_txt <- gsub("_", " ", base)
+  base_norm <- .bt_team_norm(base_txt)
+  if (!is.na(base_norm)) {
+    if (!is.na(h) && base_norm == h) return(h)
+    if (!is.na(a) && base_norm == a) return(a)
+  }
+  NA_character_
+}
+
+.bt_resolve_team_market_actuals <- function(bt_df, logs) {
+  if (is.null(bt_df) || nrow(bt_df) == 0) return(bt_df)
+
+  make_unresolved <- function(df) {
+    out <- as_tibble(df)
+    out$actual_value <- NA_real_
+    out$actual_push <- NA_integer_
+    out$actual_over <- NA_real_
+    out$resolution_method <- NA_character_
+    out$match_reason <- NA_character_
+    out$match_confidence <- NA_real_
+    out$match_mismatch_flags <- NA_character_
+    out$resolved_game_date <- as.Date(NA)
+    out
+  }
+
+  if (is.null(logs) || nrow(logs) == 0) return(make_unresolved(bt_df))
+
+  team_ctx <- tryCatch(.bt_build_team_context(logs), error = function(e) tibble())
+  if (is.null(team_ctx) || nrow(team_ctx) == 0) return(make_unresolved(bt_df))
+
+  ctx <- team_ctx %>%
+    mutate(
+      game_id = as.character(game_id),
+      game_date = as.Date(game_date),
+      team = .bt_team_norm(team),
+      opponent = .bt_team_norm(opponent),
+      team_points = suppressWarnings(as.numeric(context_team_points)),
+      opp_points = suppressWarnings(as.numeric(context_opp_points)),
+      total_points = suppressWarnings(as.numeric(context_total_points)),
+      point_diff = suppressWarnings(as.numeric(context_point_diff))
+    ) %>%
+    filter(!is.na(team), nzchar(team), !is.na(game_date)) %>%
+    distinct(game_id, game_date, team, .keep_all = TRUE)
+
+  if (nrow(ctx) == 0) return(make_unresolved(bt_df))
+
+  work <- as_tibble(bt_df) %>%
+    mutate(
+      projection_domain = as.character(projection_domain %||% "team_markets"),
+      game_date = as.Date(game_date),
+      game_id = as.character(game_id),
+      market_type = tolower(as.character(market_type %||% stat %||% NA_character_)),
+      side = tolower(as.character(side %||% NA_character_)),
+      line = suppressWarnings(as.numeric(line)),
+      home_team = as.character(home_team),
+      away_team = as.character(away_team),
+      .home_norm = .bt_team_norm(home_team),
+      .away_norm = .bt_team_norm(away_team),
+      .matchup_any = .bt_team_pair_key(.home_norm, .away_norm, directional = FALSE),
+      .commence_utc = .bt_parse_utc(if ("commence_time_utc" %in% names(bt_df)) commence_time_utc else NA_character_),
+      .commence_et_date = as.Date(format(.commence_utc, tz = "America/New_York", format = "%Y-%m-%d")),
+      .rollover_allowed = !is.na(.commence_et_date) & !is.na(game_date) &
+        abs(suppressWarnings(as.integer(.commence_et_date - game_date))) == 1L
+    )
+
+  exact_home <- ctx %>%
+    transmute(
+      game_id = as.character(game_id),
+      exact_game_date = as.Date(game_date),
+      .home_norm = as.character(team),
+      home_points_exact = suppressWarnings(as.numeric(team_points)),
+      home_opp_exact = as.character(opponent)
+    )
+  exact_away <- ctx %>%
+    transmute(
+      game_id = as.character(game_id),
+      .away_norm = as.character(team),
+      away_points_exact = suppressWarnings(as.numeric(team_points)),
+      away_opp_exact = as.character(opponent)
+    )
+
+  date_home <- ctx %>%
+    transmute(
+      game_date = as.Date(game_date),
+      .home_norm = as.character(team),
+      date_game_id_home = as.character(game_id),
+      home_points_date = suppressWarnings(as.numeric(team_points)),
+      home_opp_date = as.character(opponent)
+    )
+  date_away <- ctx %>%
+    transmute(
+      game_date = as.Date(game_date),
+      .away_norm = as.character(team),
+      date_game_id_away = as.character(game_id),
+      away_points_date = suppressWarnings(as.numeric(team_points)),
+      away_opp_date = as.character(opponent)
+    )
+
+  roll_home <- date_home %>%
+    transmute(
+      .commence_et_date = as.Date(game_date),
+      .home_norm = as.character(.home_norm),
+      roll_game_id_home = as.character(date_game_id_home),
+      home_points_roll = suppressWarnings(as.numeric(home_points_date)),
+      home_opp_roll = as.character(home_opp_date)
+    )
+  roll_away <- date_away %>%
+    transmute(
+      .commence_et_date = as.Date(game_date),
+      .away_norm = as.character(.away_norm),
+      roll_game_id_away = as.character(date_game_id_away),
+      away_points_roll = suppressWarnings(as.numeric(away_points_date)),
+      away_opp_roll = as.character(away_opp_date)
+    )
+
+  out <- work %>%
+    left_join(exact_home, by = c("game_id", ".home_norm")) %>%
+    left_join(exact_away, by = c("game_id", ".away_norm")) %>%
+    left_join(date_home, by = c("game_date", ".home_norm")) %>%
+    left_join(date_away, by = c("game_date", ".away_norm")) %>%
+    left_join(roll_home, by = c(".commence_et_date", ".home_norm")) %>%
+    left_join(roll_away, by = c(".commence_et_date", ".away_norm"))
+
+  valid_exact <- !is.na(out$home_points_exact) & !is.na(out$away_points_exact) &
+    (is.na(out$home_opp_exact) | out$home_opp_exact == out$.away_norm) &
+    (is.na(out$away_opp_exact) | out$away_opp_exact == out$.home_norm)
+  valid_date <- !is.na(out$home_points_date) & !is.na(out$away_points_date) &
+    (is.na(out$home_opp_date) | out$home_opp_date == out$.away_norm) &
+    (is.na(out$away_opp_date) | out$away_opp_date == out$.home_norm) &
+    (is.na(out$date_game_id_home) | is.na(out$date_game_id_away) | out$date_game_id_home == out$date_game_id_away)
+  valid_roll <- !is.na(out$home_points_roll) & !is.na(out$away_points_roll) &
+    (out$.rollover_allowed %in% TRUE) &
+    (is.na(out$home_opp_roll) | out$home_opp_roll == out$.away_norm) &
+    (is.na(out$away_opp_roll) | out$away_opp_roll == out$.home_norm) &
+    (is.na(out$roll_game_id_home) | is.na(out$roll_game_id_away) | out$roll_game_id_home == out$roll_game_id_away)
+
+  n <- nrow(out)
+  home_points <- rep(NA_real_, n)
+  away_points <- rep(NA_real_, n)
+  resolved_game_date <- as.Date(rep(NA_character_, n))
+  match_reason <- rep(NA_character_, n)
+
+  idx_exact <- which(valid_exact)
+  if (length(idx_exact) > 0) {
+    home_points[idx_exact] <- suppressWarnings(as.numeric(out$home_points_exact[idx_exact]))
+    away_points[idx_exact] <- suppressWarnings(as.numeric(out$away_points_exact[idx_exact]))
+    resolved_game_date[idx_exact] <- as.Date(out$exact_game_date[idx_exact])
+    match_reason[idx_exact] <- "game_id_team_market"
+  }
+
+  idx_date <- which(is.na(match_reason) & valid_date)
+  if (length(idx_date) > 0) {
+    home_points[idx_date] <- suppressWarnings(as.numeric(out$home_points_date[idx_date]))
+    away_points[idx_date] <- suppressWarnings(as.numeric(out$away_points_date[idx_date]))
+    resolved_game_date[idx_date] <- as.Date(out$game_date[idx_date])
+    match_reason[idx_date] <- "date_team_market"
+  }
+
+  idx_roll <- which(is.na(match_reason) & valid_roll)
+  if (length(idx_roll) > 0) {
+    home_points[idx_roll] <- suppressWarnings(as.numeric(out$home_points_roll[idx_roll]))
+    away_points[idx_roll] <- suppressWarnings(as.numeric(out$away_points_roll[idx_roll]))
+    resolved_game_date[idx_roll] <- as.Date(out$.commence_et_date[idx_roll])
+    match_reason[idx_roll] <- "rollover_date_team_market"
+  }
+
+  actual_value <- rep(NA_real_, n)
+  actual_push <- rep(NA_integer_, n)
+  actual_over <- rep(NA_real_, n)
+  context_team_points <- rep(NA_real_, n)
+  context_opp_points <- rep(NA_real_, n)
+  context_point_diff <- rep(NA_real_, n)
+  context_total_points <- rep(NA_real_, n)
+  mismatch_flags <- rep(NA_character_, n)
+
+  tol <- 1e-9
+  for (i in seq_len(n)) {
+    hp <- suppressWarnings(as.numeric(home_points[[i]]))
+    ap <- suppressWarnings(as.numeric(away_points[[i]]))
+    if (!is.finite(hp) || !is.finite(ap)) next
+
+    mkt <- tolower(as.character(out$market_type[[i]] %||% ""))
+    s <- tolower(as.character(out$side[[i]] %||% ""))
+    ln <- suppressWarnings(as.numeric(out$line[[i]]))
+    h <- as.character(out$.home_norm[[i]] %||% NA_character_)
+    a <- as.character(out$.away_norm[[i]] %||% NA_character_)
+    total_pts <- hp + ap
+    flags <- character(0)
+
+    selected_team <- .bt_team_market_side_team(s, h, a)
+    if (!is.na(selected_team)) {
+      if (!is.na(h) && selected_team == h) {
+        context_team_points[[i]] <- hp
+        context_opp_points[[i]] <- ap
+      } else if (!is.na(a) && selected_team == a) {
+        context_team_points[[i]] <- ap
+        context_opp_points[[i]] <- hp
+      }
+      if (is.finite(context_team_points[[i]]) && is.finite(context_opp_points[[i]])) {
+        context_point_diff[[i]] <- context_team_points[[i]] - context_opp_points[[i]]
+      }
+    }
+    context_total_points[[i]] <- total_pts
+
+    if (identical(mkt, "h2h")) {
+      if (identical(s, "home")) {
+        actual_value[[i]] <- hp - ap
+        actual_push[[i]] <- as.integer(abs(hp - ap) <= tol)
+        actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(hp > ap)
+      } else if (identical(s, "away")) {
+        actual_value[[i]] <- ap - hp
+        actual_push[[i]] <- as.integer(abs(hp - ap) <= tol)
+        actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(ap > hp)
+      } else {
+        flags <- c(flags, "h2h_side_unparsed")
+      }
+    } else if (identical(mkt, "spreads")) {
+      if (!is.finite(ln)) {
+        flags <- c(flags, "missing_line")
+      } else if (identical(s, "home")) {
+        side_margin <- hp - ap
+        actual_value[[i]] <- side_margin
+        z <- side_margin + ln
+        actual_push[[i]] <- as.integer(abs(z) <= tol)
+        actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(z > 0)
+      } else if (identical(s, "away")) {
+        side_margin <- ap - hp
+        actual_value[[i]] <- side_margin
+        z <- side_margin + ln
+        actual_push[[i]] <- as.integer(abs(z) <= tol)
+        actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(z > 0)
+      } else {
+        flags <- c(flags, "spread_side_unparsed")
+      }
+    } else if (identical(mkt, "totals")) {
+      actual_value[[i]] <- total_pts
+      if (!is.finite(ln)) {
+        flags <- c(flags, "missing_line")
+      } else if (grepl("over", s, fixed = TRUE)) {
+        actual_push[[i]] <- as.integer(abs(total_pts - ln) <= tol)
+        actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(total_pts > ln)
+      } else if (grepl("under", s, fixed = TRUE)) {
+        actual_push[[i]] <- as.integer(abs(total_pts - ln) <= tol)
+        actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(total_pts < ln)
+      } else {
+        flags <- c(flags, "total_side_unparsed")
+      }
+    } else if (identical(mkt, "team_totals")) {
+      if (!is.finite(ln)) {
+        flags <- c(flags, "missing_line")
+      }
+      if (is.na(selected_team)) {
+        flags <- c(flags, "team_total_side_unparsed")
+      } else {
+        team_pts <- if (!is.na(h) && selected_team == h) hp else if (!is.na(a) && selected_team == a) ap else NA_real_
+        opp_pts <- if (!is.na(h) && selected_team == h) ap else if (!is.na(a) && selected_team == a) hp else NA_real_
+        actual_value[[i]] <- team_pts
+        context_team_points[[i]] <- team_pts
+        context_opp_points[[i]] <- opp_pts
+        context_point_diff[[i]] <- ifelse(is.finite(team_pts) & is.finite(opp_pts), team_pts - opp_pts, NA_real_)
+        context_total_points[[i]] <- total_pts
+        if (is.finite(team_pts) && is.finite(ln)) {
+          if (grepl("over", s, fixed = TRUE)) {
+            actual_push[[i]] <- as.integer(abs(team_pts - ln) <= tol)
+            actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(team_pts > ln)
+          } else if (grepl("under", s, fixed = TRUE)) {
+            actual_push[[i]] <- as.integer(abs(team_pts - ln) <= tol)
+            actual_over[[i]] <- if (actual_push[[i]] == 1L) NA_real_ else as.numeric(team_pts < ln)
+          } else {
+            flags <- c(flags, "team_total_direction_unparsed")
+          }
+        }
+      }
+    } else {
+      flags <- c(flags, "unsupported_market_type")
+    }
+
+    if (length(flags) > 0) mismatch_flags[[i]] <- paste(unique(flags), collapse = ";")
+    if (is.na(actual_push[[i]]) && is.finite(actual_over[[i]])) actual_push[[i]] <- 0L
+  }
+
+  out$actual_value <- suppressWarnings(as.numeric(actual_value))
+  out$actual_push <- suppressWarnings(as.integer(actual_push))
+  out$actual_over <- suppressWarnings(as.numeric(actual_over))
+  out$context_team_points <- suppressWarnings(as.numeric(context_team_points))
+  out$context_opp_points <- suppressWarnings(as.numeric(context_opp_points))
+  out$context_point_diff <- suppressWarnings(as.numeric(context_point_diff))
+  out$context_total_points <- suppressWarnings(as.numeric(context_total_points))
+  out$context_blowout_flag <- ifelse(is.finite(out$context_point_diff), as.integer(abs(out$context_point_diff) >= 20), NA_integer_)
+  out$context_prior_blowout_rate <- NA_real_
+  out$context_rest_days <- NA_real_
+  out$context_minutes_recent_mean <- NA_real_
+  out$context_minutes_restriction_flag <- NA_integer_
+  out$resolved_game_date <- as.Date(resolved_game_date)
+  out$match_reason <- as.character(match_reason)
+  out$resolution_method <- as.character(match_reason)
+  out$match_confidence <- ifelse(
+    out$match_reason == "game_id_team_market", 1.00,
+    ifelse(out$match_reason == "date_team_market", 0.92,
+      ifelse(out$match_reason == "rollover_date_team_market", 0.75, NA_real_)
+    )
+  )
+  out$match_mismatch_flags <- mismatch_flags
+
+  required_date <- c("game_date", "resolved_game_date")
+  required_num <- c(
+    "line", "over_odds", "under_odds", "odds",
+    "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
+    "market_prob", "raw_model_prob", "model_prob", "blended_prob",
+    "ev", "edge", "stake", "stake_units", "stake_usd",
+    "actual_value", "actual_over", "match_confidence",
+    "context_team_points", "context_opp_points", "context_point_diff",
+    "context_total_points", "context_prior_blowout_rate", "context_rest_days",
+    "context_minutes_recent_mean"
+  )
+  required_int <- c("actual_push", "context_blowout_flag", "context_minutes_restriction_flag")
+  required_chr <- c(
+    "projection_domain", "game_id", "event_id", "home_team", "away_team",
+    "player_id", "player_name", "team", "stat", "market_type", "side", "bookmaker",
+    "commence_time_utc", "line_timestamp_utc", "market_key", "source", "snapshot_file",
+    "resolution_method", "match_reason", "match_mismatch_flags"
+  )
+  required_lgl <- c("is_stale")
+  for (nm in required_date) if (!nm %in% names(out)) out[[nm]] <- as.Date(NA)
+  for (nm in required_num) if (!nm %in% names(out)) out[[nm]] <- NA_real_
+  for (nm in required_int) if (!nm %in% names(out)) out[[nm]] <- NA_integer_
+  for (nm in required_chr) if (!nm %in% names(out)) out[[nm]] <- NA_character_
+  for (nm in required_lgl) if (!nm %in% names(out)) out[[nm]] <- NA
+
+  out %>%
+    mutate(
+      projection_domain = dplyr::coalesce(as.character(projection_domain), "team_markets"),
+      stat = dplyr::coalesce(as.character(stat), as.character(market_type))
+    ) %>%
+    dplyr::select(
+      projection_domain,
+      game_date, game_id, event_id, home_team, away_team,
+      player_id, player_name, team, stat, market_type, side,
+      line, over_odds, under_odds, odds,
+      prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
+      market_prob, raw_model_prob, model_prob, blended_prob,
+      ev, edge, stake, stake_units, stake_usd,
+      bookmaker, commence_time_utc, line_timestamp_utc, is_stale, market_key, source, snapshot_file,
+      context_team_points, context_opp_points, context_point_diff, context_total_points,
+      context_blowout_flag, context_prior_blowout_rate, context_rest_days,
+      context_minutes_recent_mean, context_minutes_restriction_flag,
+      actual_value, actual_push, actual_over,
+      resolution_method, match_reason, match_confidence, match_mismatch_flags, resolved_game_date,
+      -dplyr::any_of(c(
+        ".home_norm", ".away_norm", ".matchup_any", ".commence_utc", ".commence_et_date", ".rollover_allowed",
+        "exact_game_date", "home_points_exact", "home_opp_exact", "away_points_exact", "away_opp_exact",
+        "date_game_id_home", "home_points_date", "home_opp_date", "date_game_id_away", "away_points_date", "away_opp_date",
+        "roll_game_id_home", "home_points_roll", "home_opp_roll", "roll_game_id_away", "away_points_roll", "away_opp_roll"
+      ))
+    )
+}
+
+.bt_resolve_snapshot_actuals <- function(bt_df, logs) {
+  if (is.null(bt_df) || nrow(bt_df) == 0) return(bt_df)
+  bt <- as_tibble(bt_df)
+  domain_vec <- if ("projection_domain" %in% names(bt)) {
+    tolower(as.character(bt$projection_domain))
+  } else if ("market_type" %in% names(bt)) {
+    ifelse(!is.na(bt$market_type) & nzchar(as.character(bt$market_type)), "team_markets", "player_props")
+  } else {
+    rep("player_props", nrow(bt))
+  }
+
+  idx_team <- which(grepl("^team", domain_vec))
+  idx_player <- setdiff(seq_len(nrow(bt)), idx_team)
+  out_parts <- list()
+
+  if (length(idx_player) > 0) {
+    player_in <- bt[idx_player, , drop = FALSE]
+    player_out <- .bt_resolve_actuals(player_in, logs)
+    passthrough_cols <- intersect(
+      c("market_key", "projection_domain", "market_type", "side", "odds", "market_prob",
+        "raw_model_prob", "model_prob", "blended_prob", "ev", "edge", "stake", "stake_units", "stake_usd", "is_stale"),
+      names(player_in)
+    )
+    if (length(passthrough_cols) > 1L) {
+      keep <- player_in %>% dplyr::select(dplyr::any_of(passthrough_cols)) %>% distinct(market_key, .keep_all = TRUE)
+      dup_cols <- intersect(setdiff(names(keep), "market_key"), names(player_out))
+      if (length(dup_cols) > 0) keep <- keep %>% dplyr::select(-dplyr::any_of(dup_cols))
+      player_out <- player_out %>% left_join(keep, by = "market_key")
+    }
+    if (!"projection_domain" %in% names(player_out)) player_out$projection_domain <- "player_props"
+    out_parts[[length(out_parts) + 1L]] <- player_out
+  }
+
+  if (length(idx_team) > 0) {
+    team_in <- bt[idx_team, , drop = FALSE]
+    team_out <- .bt_resolve_team_market_actuals(team_in, logs)
+    out_parts[[length(out_parts) + 1L]] <- team_out
+  }
+
+  if (length(out_parts) == 0) return(bt[0, , drop = FALSE])
+  bind_rows(out_parts)
 }
 
 .bt_resolve_actuals <- function(bt_df, logs) {
@@ -858,7 +1470,12 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
       if (!is.na(end_date)) keep <- keep & (file_dates <= as.Date(end_date))
       files <- files[keep]
       if (length(files) > 0) {
-        bt_rows <- bind_rows(lapply(files, .bt_extract_snapshot_rows))
+        bt_rows <- bind_rows(lapply(files, function(f) {
+          bind_rows(
+            .bt_extract_snapshot_rows(f),
+            .bt_extract_snapshot_team_market_rows(f)
+          )
+        }))
       }
     }
   }
@@ -914,12 +1531,12 @@ build_backtest_csv_from_snapshots <- function(snapshot_dir = file.path("data", "
     return(.bt_meta(rows = 0L, stats_anchor_rows = nrow(stats_anchor_rows), stats_context_file = stats_context_file))
   }
 
-  bt_rows <- bt_rows %>% arrange(game_date, game_id, player_name, stat, line)
+  bt_rows <- bt_rows %>% arrange(game_date, game_id, projection_domain, player_name, market_type, side, stat, line)
   if (nrow(bt_rows) < min_rows) {
     return(.bt_meta(rows = nrow(bt_rows), stats_anchor_rows = nrow(stats_anchor_rows), stats_context_file = stats_context_file))
   }
 
-  bt_resolved <- .bt_resolve_actuals(bt_rows, logs)
+  bt_resolved <- .bt_resolve_snapshot_actuals(bt_rows, logs)
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   out_file <- file.path(

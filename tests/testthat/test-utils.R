@@ -11,6 +11,11 @@ test_that("nba_team_to_abbrev handles ESPN short aliases", {
   expect_equal(nba_team_to_abbrev("LA Lakers"), "LAL")
 })
 
+test_that("nba_team_to_abbrev canonicalizes legacy log abbreviations", {
+  expect_equal(nba_team_to_abbrev(c("GS", "NO", "NOR", "SA", "PHO", "WSH")),
+               c("GSW", "NOP", "NOP", "SAS", "PHX", "WAS"))
+})
+
 ## =============================================================================
 ## PROB_EPSILON constant
 ## =============================================================================

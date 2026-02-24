@@ -52,7 +52,17 @@
   "L.A. Lakers"             = "LAL",
   "N.Y. Knicks"             = "NYK",
   "S.A. Spurs"              = "SAS",
-  "OKC Thunder"             = "OKC"
+  "OKC Thunder"             = "OKC",
+  ## Legacy / alternate abbreviations seen in historical logs and some feeds.
+  "GS"                      = "GSW",
+  "NO"                      = "NOP",
+  "NOR"                     = "NOP",
+  "SA"                      = "SAS",
+  "PHO"                     = "PHX",
+  "BRK"                     = "BKN",
+  "WSH"                     = "WAS",
+  "UTA"                     = "UTA",
+  "UTAH"                    = "UTA"
 )
 
 ## Convert full team name to standard 3-letter abbreviation.
@@ -60,6 +70,8 @@
 nba_team_to_abbrev <- function(team) {
   vapply(team, function(t) {
     if (is.na(t)) return(NA_character_)
+    t <- trimws(as.character(t))
+    if (!nzchar(t)) return(NA_character_)
     ## Already an abbreviation?
     if (nchar(t) <= 3 && toupper(t) %in% .nba_team_abbrev) return(toupper(t))
     ## Common aliases first

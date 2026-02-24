@@ -19,7 +19,16 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
 }
 
 .pp_norm_book <- function(x) {
-  tolower(trimws(as.character(x %||% NA_character_)))
+  out <- tolower(trimws(as.character(x %||% NA_character_)))
+  out <- gsub("[^a-z0-9]+", "", out)
+  dplyr::case_when(
+    out %in% c("draftkings", "draftking", "dk") ~ "draftkings",
+    out %in% c("fanduel", "fd") ~ "fanduel",
+    out %in% c("betmgm", "mgm") ~ "betmgm",
+    out %in% c("caesars", "caesar", "czr") ~ "caesars",
+    out %in% c("espnbet", "espn") ~ "espnbet",
+    TRUE ~ out
+  )
 }
 
 .pp_pick_prob_col <- function(df) {

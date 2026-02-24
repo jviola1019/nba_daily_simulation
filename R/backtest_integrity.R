@@ -37,6 +37,79 @@ suppressPackageStartupMessages({
   NA_character_
 }
 
+.bti_expected_label_from_rows <- function(bt,
+                                          push_policy = if (exists("BACKTEST_PUSH_POLICY")) BACKTEST_PUSH_POLICY else "exclude") {
+  n <- if (is.null(bt)) 0L else nrow(bt)
+  out <- list(
+    actual_over = rep(NA_real_, n),
+    actual_push = rep(NA_integer_, n)
+  )
+  if (n == 0L) return(out)
+
+  actual_value <- if ("actual_value" %in% names(bt)) suppressWarnings(as.numeric(bt$actual_value)) else rep(NA_real_, n)
+  line <- if ("line" %in% names(bt)) suppressWarnings(as.numeric(bt$line)) else rep(NA_real_, n)
+  projection_domain <- if ("projection_domain" %in% names(bt)) tolower(trimws(as.character(bt$projection_domain))) else rep("player_props", n)
+  market_type <- if ("market_type" %in% names(bt)) tolower(trimws(as.character(bt$market_type))) else rep(NA_character_, n)
+  side <- if ("side" %in% names(bt)) tolower(trimws(as.character(bt$side))) else rep(NA_character_, n)
+
+  tol <- 1e-9
+
+  prop_mask <- is.na(projection_domain) | projection_domain != "team_markets"
+  if (any(prop_mask)) {
+    resolved <- resolve_prop_outcome(
+      actual_value = actual_value[prop_mask],
+      line = line[prop_mask],
+      push_policy = push_policy
+    )
+    out$actual_over[prop_mask] <- suppressWarnings(as.numeric(resolved$actual_over))
+    out$actual_push[prop_mask] <- suppressWarnings(as.integer(resolved$actual_push))
+  }
+
+  team_mask <- projection_domain == "team_markets"
+  if (any(team_mask)) {
+    idx <- which(team_mask)
+    mkt <- market_type[idx]
+    s <- side[idx]
+    av <- actual_value[idx]
+    ln <- line[idx]
+
+    spread_mask <- !is.na(mkt) & mkt == "spreads" & is.finite(av) & is.finite(ln)
+    if (any(spread_mask)) {
+      z <- av[spread_mask] + ln[spread_mask]
+      push <- as.integer(abs(z) <= tol)
+      out$actual_push[idx[spread_mask]] <- push
+      out$actual_over[idx[spread_mask]] <- ifelse(push == 1L, NA_real_, as.numeric(z > 0))
+    }
+
+    h2h_mask <- !is.na(mkt) & mkt == "h2h" & is.finite(av)
+    if (any(h2h_mask)) {
+      push <- as.integer(abs(av[h2h_mask]) <= tol)
+      out$actual_push[idx[h2h_mask]] <- push
+      out$actual_over[idx[h2h_mask]] <- ifelse(push == 1L, NA_real_, as.numeric(av[h2h_mask] > 0))
+    }
+
+    total_mask <- !is.na(mkt) & mkt %in% c("totals", "team_totals") & is.finite(av) & is.finite(ln)
+    if (any(total_mask)) {
+      total_idx <- idx[total_mask]
+      total_side <- s[total_mask]
+      total_av <- av[total_mask]
+      total_ln <- ln[total_mask]
+      push <- as.integer(abs(total_av - total_ln) <= tol)
+      out$actual_push[total_idx] <- push
+
+      is_over_side <- grepl("over", total_side, fixed = TRUE)
+      is_under_side <- grepl("under", total_side, fixed = TRUE)
+      expected <- rep(NA_real_, length(total_idx))
+      expected[is_over_side] <- as.numeric(total_av[is_over_side] > total_ln[is_over_side])
+      expected[is_under_side] <- as.numeric(total_av[is_under_side] < total_ln[is_under_side])
+      expected[push == 1L] <- NA_real_
+      out$actual_over[total_idx] <- expected
+    }
+  }
+
+  out
+}
+
 resolve_prop_outcome <- function(actual_value,
                                  line,
                                  push_policy = if (exists("BACKTEST_PUSH_POLICY")) BACKTEST_PUSH_POLICY else "exclude") {
@@ -169,11 +242,7 @@ audit_backtest_integrity <- function(backtest_df = NULL,
   ## Step 0B: Label alignment + push handling
   ## ---------------------------------------------------------------------------
   if (all(c("actual_value", "line", "actual_over") %in% names(bt))) {
-    resolved <- resolve_prop_outcome(
-      actual_value = bt$actual_value,
-      line = bt$line,
-      push_policy = push_policy
-    )
+    resolved <- .bti_expected_label_from_rows(bt, push_policy = push_policy)
     expected <- suppressWarnings(as.numeric(resolved$actual_over))
     actual <- suppressWarnings(as.numeric(bt$actual_over))
     push <- suppressWarnings(as.integer(resolved$actual_push))
@@ -216,11 +285,20 @@ audit_backtest_integrity <- function(backtest_df = NULL,
     cand <- bt %>%
       mutate(
         game_date = as.Date(game_date),
+        projection_domain = tolower(as.character(projection_domain %||% "player_props")),
         stat = tolower(as.character(stat)),
         line = suppressWarnings(as.numeric(line)),
         .name_norm = .bti_norm_name(player_name)
       ) %>%
-      filter(!is.na(game_date), !is.na(line), !is.na(stat), nzchar(stat))
+      filter(
+        projection_domain != "team_markets",
+        !is.na(game_date),
+        !is.na(line),
+        !is.na(stat),
+        nzchar(stat),
+        !is.na(.name_norm),
+        nzchar(.name_norm)
+      )
 
     if (nrow(cand) > 0) {
       n_take <- min(nrow(cand), as.integer(sample_n))

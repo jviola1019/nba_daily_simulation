@@ -2,6 +2,13 @@ context("Institutional publish policy")
 
 library(testthat)
 
+test_that(".pp_norm_book canonicalizes bookmaker aliases used by live feeds", {
+  skip_if_not(exists(".pp_norm_book", mode = "function"))
+  expect_equal(.pp_norm_book(c("Draft Kings", "DraftKings", "draft-kings", " DK ")),
+               rep("draftkings", 4))
+  expect_equal(.pp_norm_book(c("Fan Duel", "FanDuel")), rep("fanduel", 2))
+})
+
 test_run_date <- if (exists("TEST_RUN_DATE", inherits = TRUE)) {
   as.Date(get("TEST_RUN_DATE", inherits = TRUE))
 } else {

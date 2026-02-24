@@ -303,6 +303,33 @@ predict_gating_calibrator <- function(calibrator, pred) {
   c(mean = m, lo = m - z * se, hi = m + z * se, n = n)
 }
 
+.gcal_should_use_identity <- function(gain,
+                                      min_logloss_improvement,
+                                      identity_slope = NA_real_,
+                                      best_calibrated_slope = NA_real_,
+                                      slope_min = if (exists("PUBLISH_CALIBRATION_SLOPE_MIN")) suppressWarnings(as.numeric(PUBLISH_CALIBRATION_SLOPE_MIN)) else 0.75,
+                                      slope_max = if (exists("PUBLISH_CALIBRATION_SLOPE_MAX")) suppressWarnings(as.numeric(PUBLISH_CALIBRATION_SLOPE_MAX)) else 1.25) {
+  if (!is.finite(min_logloss_improvement) || min_logloss_improvement < 0) {
+    min_logloss_improvement <- 0.003
+  }
+  use_identity <- (!is.finite(gain) || gain < min_logloss_improvement)
+  if (!isTRUE(use_identity)) return(FALSE)
+
+  if (!is.finite(slope_min)) slope_min <- 0.75
+  if (!is.finite(slope_max)) slope_max <- 1.25
+
+  id_slope <- suppressWarnings(as.numeric(identity_slope))
+  best_slope <- suppressWarnings(as.numeric(best_calibrated_slope))
+  id_in_band <- is.finite(id_slope) && id_slope >= slope_min && id_slope <= slope_max
+  best_in_band <- is.finite(best_slope) && best_slope >= slope_min && best_slope <= slope_max
+  id_dist <- if (is.finite(id_slope)) abs(id_slope - 1) else Inf
+  best_dist <- if (is.finite(best_slope)) abs(best_slope - 1) else Inf
+  best_is_better_cal <- (best_in_band && !id_in_band) || (is.finite(best_dist) && best_dist + 1e-9 < id_dist)
+
+  if (isTRUE(best_is_better_cal)) return(FALSE)
+  TRUE
+}
+
 fit_gating_calibration_models <- function(predictions_df,
                                           output_dir = if (exists("GATING_CALIBRATION_MODEL_DIR")) GATING_CALIBRATION_MODEL_DIR else file.path("calibration", "calibration_models", "gating"),
                                           stat_col = "stat_type",
@@ -453,9 +480,12 @@ fit_gating_calibration_models <- function(predictions_df,
     use_identity <- FALSE
     if (nrow(identity_row) > 0 && is.finite(identity_row$cv_logloss[[1]])) {
       gain <- identity_row$cv_logloss[[1]] - best_calibrated$cv_logloss[[1]]
-      if (!is.finite(gain) || gain < min_logloss_improvement) {
-        use_identity <- TRUE
-      }
+      use_identity <- .gcal_should_use_identity(
+        gain = gain,
+        min_logloss_improvement = min_logloss_improvement,
+        identity_slope = suppressWarnings(as.numeric(identity_row$cv_cal_slope[[1]])),
+        best_calibrated_slope = suppressWarnings(as.numeric(best_calibrated$cv_cal_slope[[1]]))
+      )
     }
 
     if (use_identity) {

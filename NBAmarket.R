@@ -115,12 +115,35 @@ local({
   out
 }
 
+.ui_header_raw_allowlist <- c(
+  "n"
+)
+
+.humanize_col_header <- function(col_name) {
+  nm <- as.character(col_name %||% "")
+  nm <- gsub("^[._]+", "", nm)
+  nm <- gsub("[._]+", " ", nm)
+  nm <- gsub("\\s+", " ", nm)
+  nm <- trimws(nm)
+  if (!nzchar(nm)) return("column")
+  parts <- strsplit(nm, "\\s+", perl = TRUE)[[1]]
+  acronyms <- c("id", "ev", "utc", "roi", "auc", "ece", "mce", "df", "qa", "k")
+  parts <- vapply(parts, function(part) {
+    if (!nzchar(part)) return("")
+    if (tolower(part) %in% acronyms) return(toupper(part))
+    if (grepl("^[0-9.]+$", part)) return(part)
+    paste0(toupper(substr(part, 1, 1)), substr(part, 2, nchar(part)))
+  }, character(1))
+  trimws(paste(parts[nzchar(parts)], collapse = " "))
+}
+
 .display_name_for_col <- function(col_name) {
   nm <- as.character(col_name %||% "")
   if (!nzchar(trimws(nm)) || toupper(trimws(nm)) %in% c("NA", "NULL")) return("column")
   hit <- .col_display_names[nm]
   if (length(hit) == 0 || is.na(hit[[1]]) || !nzchar(hit[[1]])) {
-    return(nm)
+    if (tolower(nm) %in% .ui_header_raw_allowlist) return(nm)
+    return(.humanize_col_header(nm))
   }
   as.character(hit[[1]])
 }
@@ -838,13 +861,36 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   }
 }
 
-.freshness_summary <- function(df, col = "last_update_utc") {
-  if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) return(list(min = NA_real_, median = NA_real_, max = NA_real_, n = 0L))
+.freshness_summary <- function(df, col = "last_update_utc", ref_time = Sys.time()) {
+  if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) {
+    return(list(
+      min = NA_real_, median = NA_real_, max = NA_real_, n = 0L,
+      rows_total = 0L, stale_rows = 0L, timestamp_missing_rows = 0L
+    ))
+  }
   ts <- .parse_utc_timestamp(df[[col]])
-  ages <- suppressWarnings(as.numeric(difftime(Sys.time(), ts, units = "mins")))
+  stale <- if ("is_stale" %in% names(df)) as.logical(df$is_stale) else rep(NA, length(ts))
+  stale[is.na(stale)] <- FALSE
+  ts_missing <- if ("timestamp_missing" %in% names(df)) as.logical(df$timestamp_missing) else rep(FALSE, length(ts))
+  ts_missing[is.na(ts_missing)] <- FALSE
+  ts_missing <- ts_missing | is.na(ts)
+  stale <- stale | is.na(ts)
+  ages <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
   ages <- ages[is.finite(ages)]
-  if (length(ages) == 0) return(list(min = NA_real_, median = NA_real_, max = NA_real_, n = 0L))
-  list(min = min(ages), median = median(ages), max = max(ages), n = length(ages))
+  if (length(ages) == 0) {
+    return(list(
+      min = NA_real_, median = NA_real_, max = NA_real_, n = 0L,
+      rows_total = as.integer(nrow(df)),
+      stale_rows = as.integer(sum(stale, na.rm = TRUE)),
+      timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE))
+    ))
+  }
+  list(
+    min = min(ages), median = median(ages), max = max(ages), n = length(ages),
+    rows_total = as.integer(nrow(df)),
+    stale_rows = as.integer(sum(stale, na.rm = TRUE)),
+    timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE))
+  )
 }
 
 validate_outputs <- function(props_df,
@@ -1004,16 +1050,16 @@ validate_outputs <- function(props_df,
   player_name = "Player", team = "Team", opponent = "Opponent",
   stat_type = "Stat", line = "Line",
   odds_over = "Over Odds", odds_under = "Under Odds",
-  prob_over = "Model P(Over)", prob_over_cal = "Cal P(Over)",
+  prob_over = "Raw P(Over)", prob_over_cal = "Cal P(Over)",
   market_prob_over = "Market P(Over)",
-  blended_prob_over = "Blended P(Over)", ev_over = "EV Over",
+  blended_prob_over = "Blended P(Over)", prob_over_recal = "Recal P(Over)", ev_over = "EV Over",
   stake_units_over = "Stake (U)", stake_usd_over = "Stake ($)",
   raw_implied_prob_over = "Raw Implied P(Over)",
   no_vig_prob_over = "No-Vig P(Over)",
   final_market_prob_over = "Final Market P(Over)",
-  prob_under = "Model P(Under)",
+  prob_under = "Raw P(Under)",
   market_prob_under = "Market P(Under)",
-  blended_prob_under = "Blended P(Under)", ev_under = "EV Under",
+  blended_prob_under = "Blended P(Under)", prob_under_recal = "Recal P(Under)", ev_under = "EV Under",
   raw_implied_prob_under = "Raw Implied P(Under)",
   no_vig_prob_under = "No-Vig P(Under)",
   final_market_prob_under = "Final Market P(Under)",
@@ -1060,6 +1106,29 @@ validate_outputs <- function(props_df,
   logloss_p = "LogLoss p-val", brier_p = "Brier p-val",
   a_better_logloss = "A Better (LL)", a_better_brier = "A Better (Brier)",
   precision = "Precision", n_selected = "N Selected",
+  resolved_rows = "Resolved Rows",
+  coverage_p10_p90 = "Coverage P10-P90",
+  brier_over = "Brier Over",
+  logloss_over = "LogLoss Over",
+  low_accuracy_flag = "Low Accuracy Flag",
+  min_age_min = "Min Age (Min)",
+  median_age_min = "Median Age (Min)",
+  max_age_min = "Max Age (Min)",
+  rows_with_timestamp = "Rows With Timestamp",
+  rows_total = "Rows Total",
+  stale_rows = "Stale Rows",
+  timestamp_missing_rows = "Timestamp Missing Rows",
+  df_model = "DF Model",
+  df_resid = "DF Resid",
+  f_stat = "F Stat",
+  p_value = "P Value",
+  significant_05 = "Significant 0.05",
+  group_a = "Group A",
+  group_b = "Group B",
+  mean_a = "Mean A",
+  mean_b = "Mean B",
+  diff_a_minus_b = "Diff A-B",
+  t_stat = "T Stat",
   edge_mean = "Avg Edge", roi = "ROI", decile = "Decile"
 )
 
@@ -1429,8 +1498,8 @@ render_nba_latest_html <- function(results,
     hard_fail = validation_hard_fail
   )
 
-  props_fresh <- .freshness_summary(player_table, "last_update_utc")
-  teams_fresh <- .freshness_summary(team_table, "last_update_utc")
+  props_fresh <- .freshness_summary(player_table, "last_update_utc", ref_time = render_ref_time)
+  teams_fresh <- .freshness_summary(team_table, "last_update_utc", ref_time = render_ref_time)
 
   run_ts <- format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
   run_ts_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
@@ -1464,12 +1533,18 @@ render_nba_latest_html <- function(results,
     )
   )
 
+  props_fresh_ui <- .freshness_summary(player_table_display, "last_update_utc", ref_time = render_ref_time)
+  teams_fresh_ui <- .freshness_summary(team_table_display, "last_update_utc", ref_time = render_ref_time)
+
   freshness_tbl <- tibble(
     source = c("Player props", "Team markets"),
-    min_age_min = c(props_fresh$min, teams_fresh$min),
-    median_age_min = c(props_fresh$median, teams_fresh$median),
-    max_age_min = c(props_fresh$max, teams_fresh$max),
-    rows_with_timestamp = c(props_fresh$n, teams_fresh$n)
+    min_age_min = c(props_fresh_ui$min, teams_fresh_ui$min),
+    median_age_min = c(props_fresh_ui$median, teams_fresh_ui$median),
+    max_age_min = c(props_fresh_ui$max, teams_fresh_ui$max),
+    rows_with_timestamp = c(props_fresh_ui$n, teams_fresh_ui$n),
+    rows_total = c(props_fresh_ui$rows_total, teams_fresh_ui$rows_total),
+    stale_rows = c(props_fresh_ui$stale_rows, teams_fresh_ui$stale_rows),
+    timestamp_missing_rows = c(props_fresh_ui$timestamp_missing_rows, teams_fresh_ui$timestamp_missing_rows)
   )
 
   prop_fresh_input <- results$prop_freshness %||% list()
@@ -1572,7 +1647,7 @@ render_nba_latest_html <- function(results,
   postgame_pk_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(postgame_payload$precision_at_k %||% tibble())))
 
   postgame_html <- paste0(
-    "<div class=\"panel-head\"><div class=\"panel-title\">Postgame Accuracy Status</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search postgame summary\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
+    "<div class=\"panel-head\"><div class=\"panel-title\">Overall Accuracy Status</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search postgame summary\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
     sprintf(
       "<div class=\"empty-state\">Status: %s | Run date: %s | Low accuracy: %s%s</div>",
       .escape_html(postgame_status),
@@ -1580,7 +1655,7 @@ render_nba_latest_html <- function(results,
       ifelse(postgame_low_accuracy, "true", "false"),
       ifelse(nzchar(postgame_message), paste0(" | ", .escape_html(postgame_message)), "")
     ),
-    .render_df_table_html(postgame_summary_tbl, "postgame-summary-table", "Postgame Accuracy Summary (ECE, MCE, Calibration, Sharpness)"),
+    .render_df_table_html(postgame_summary_tbl, "postgame-summary-table", "Overall Accuracy Summary (ECE, MCE, Calibration, Sharpness)"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Multi-Model Comparison</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search models\" oninput=\"filterScopedRows('postgame-model-comp-table', this.value)\"></div>",
     if (nrow(postgame_model_comp_tbl) > 0) {
       .render_df_table_html(postgame_model_comp_tbl, "postgame-model-comp-table", "Raw vs Calibrated vs Blended vs Market")
@@ -1650,7 +1725,7 @@ render_nba_latest_html <- function(results,
     "*{box-sizing:border-box;}body{margin:0;background:var(--bg);color:var(--text);font-family:'Segoe UI',Tahoma,Arial,sans-serif;}",
     ".shell{max-width:1500px;margin:0 auto;padding:16px;} .header{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;}",
     ".title{margin:0;font-size:24px;font-weight:700;} .meta{color:var(--muted);font-size:13px;margin-top:6px;}",
-    ".kpis{display:grid;grid-template-columns:repeat(5,minmax(120px,1fr));gap:10px;margin-top:14px;} .kpi{background:var(--accent-soft);border:1px solid var(--line);border-radius:10px;padding:10px;}",
+    ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:14px;} .kpi{background:var(--accent-soft);border:1px solid var(--line);border-radius:10px;padding:10px;}",
     ".k{font-size:12px;color:var(--muted);} .v{font-size:19px;font-weight:700;margin-top:2px;}",
     ".tabs{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;} .tab{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 12px;cursor:pointer;color:var(--muted);} .tab.active{background:var(--accent);color:#fff;border-color:var(--accent);}",
     ".panel{display:none;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:12px;} .panel.active{display:block;}",
@@ -1677,13 +1752,13 @@ render_nba_latest_html <- function(results,
     "<div class=\"kpi\"><div class=\"k\">Execution</div><div class=\"v\">", ifelse(execution_enabled, "ON", "OFF"), "</div></div>",
     "</div></section>",
     "<nav class=\"tabs\">",
-    "<button class=\"tab active\" data-panel=\"player-props\" onclick=\"switchTab(event)\">Player Props</button>",
-    "<button class=\"tab\" data-panel=\"team-markets\" onclick=\"switchTab(event)\">Team Markets</button>",
-    "<button class=\"tab\" data-panel=\"live-ingame\" onclick=\"switchTab(event)\">Live In-Game</button>",
-    "<button class=\"tab\" data-panel=\"postgame-accuracy\" onclick=\"switchTab(event)\">Postgame Accuracy</button>",
-    "<button class=\"tab\" data-panel=\"data-quality\" onclick=\"switchTab(event)\">Data Quality</button>",
-    "<button class=\"tab\" data-panel=\"statistics\" onclick=\"switchTab(event)\">Statistics</button>",
-    "<button class=\"tab\" data-panel=\"methodology\" onclick=\"switchTab(event)\">Methodology</button>",
+    "<button type=\"button\" class=\"tab active\" data-panel=\"player-props\" onclick=\"switchTab(this,event)\">Player Props</button>",
+    "<button type=\"button\" class=\"tab\" data-panel=\"team-markets\" onclick=\"switchTab(this,event)\">Team Markets</button>",
+    "<button type=\"button\" class=\"tab\" data-panel=\"live-ingame\" onclick=\"switchTab(this,event)\">Live In-Game</button>",
+    "<button type=\"button\" class=\"tab\" data-panel=\"postgame-accuracy\" onclick=\"switchTab(this,event)\">Overall Accuracy</button>",
+    "<button type=\"button\" class=\"tab\" data-panel=\"data-quality\" onclick=\"switchTab(this,event)\">Data Quality</button>",
+    "<button type=\"button\" class=\"tab\" data-panel=\"statistics\" onclick=\"switchTab(this,event)\">Statistics</button>",
+    "<button type=\"button\" class=\"tab\" data-panel=\"methodology\" onclick=\"switchTab(this,event)\">Methodology</button>",
     "</nav>",
 
     "<section id=\"player-props\" class=\"panel active\">",
@@ -1740,7 +1815,8 @@ render_nba_latest_html <- function(results,
     "<div class=\"foot\">Research output only. Betting carries risk and model uncertainty.</div>",
     "</div>",
     "<script>",
-    "function switchTab(evt){document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active');});document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});evt.currentTarget.classList.add('active');var id=evt.currentTarget.getAttribute('data-panel');document.getElementById(id).classList.add('active');}",
+    "function activatePanelById(id){if(!id) return false;var panel=document.getElementById(id);if(!panel) return false;var btn=document.querySelector('.tab[data-panel=\"'+id+'\"]');document.querySelectorAll('.tab[data-panel]').forEach(function(t){t.classList.remove('active');});document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});if(btn){btn.classList.add('active');}panel.classList.add('active');return true;}",
+    "function switchTab(btnOrEvt,evt){var btn=(btnOrEvt&&btnOrEvt.getAttribute)?btnOrEvt:((btnOrEvt&&btnOrEvt.currentTarget)?btnOrEvt.currentTarget:((evt&&evt.currentTarget)?evt.currentTarget:null));if(evt&&evt.preventDefault) evt.preventDefault();if(!btn) return false;var id=btn.getAttribute('data-panel');if(!activatePanelById(id)) return false;try{if(id&&window.location&&window.location.hash!==('#'+id)){history.replaceState(null,'','#'+id);}}catch(e){}return false;}",
     "function filterScopedRows(tableId, query){var q=(query||'').toLowerCase();var table=document.getElementById(tableId);if(!table) return;var rows=table.querySelectorAll('tbody tr');rows.forEach(function(r){var txt=r.textContent.toLowerCase();r.style.display=(txt.indexOf(q)>=0)?'':'none';});}",
     ## ISSUE 9: Persist sort direction per column (data-sort-dir stays on that th)
     "var sortState={};",
@@ -1764,6 +1840,7 @@ render_nba_latest_html <- function(results,
     "var sa=va.toString().toLowerCase();var sb=vb.toString().toLowerCase();",
     "if(sa<sb) return next==='asc'?-1:1;if(sa>sb) return next==='asc'?1:-1;return 0;",
     "});rows.forEach(function(r){tbody.appendChild(r);});}",
+    "document.addEventListener('DOMContentLoaded',function(){var h=(window.location&&window.location.hash)?window.location.hash.replace(/^#/,''):'';if(h){activatePanelById(h);}});",
     "</script></body></html>"
   )
 
