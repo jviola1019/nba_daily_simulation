@@ -133,6 +133,15 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
 
 .pp_collect_live <- function(results) {
   live <- results$live_market_table %||% tibble()
+  if (exists(".collect_live_table", mode = "function")) {
+    live <- tryCatch(
+      .collect_live_table(results),
+      error = function(e) {
+        log_warn("Falling back to raw live market table for policy validation: %s", conditionMessage(e))
+        results$live_market_table %||% tibble()
+      }
+    )
+  }
   if (is.null(live) || nrow(live) == 0) return(tibble())
   as_tibble(live)
 }

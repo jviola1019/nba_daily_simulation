@@ -311,6 +311,11 @@ test_that("Navigation tabs map to existing panels and Overall Accuracy panel is 
 test_that("EV consistency: displayed EV recomputes from displayed probabilities and odds", {
   fx <- .read_latest_html_fixture()
   doc <- fx$doc
+  mm <- .metadata_map(doc)
+  player_rows_meta <- suppressWarnings(as.integer(unlist(mm["Player props rows"]) %||% NA_character_))
+  team_rows_meta <- suppressWarnings(as.integer(unlist(mm["Team markets rows"]) %||% NA_character_))
+  player_table_required <- is.finite(player_rows_meta) && player_rows_meta > 0L
+  team_table_required <- is.finite(team_rows_meta) && team_rows_meta > 0L
 
   check_ev_table <- function(table_id, prob_header, odds_header, ev_header, required = TRUE) {
     tbl <- .table_by_id(doc, table_id)
@@ -341,9 +346,9 @@ test_that("EV consistency: displayed EV recomputes from displayed probabilities 
   }
 
   check_ev_table("best-recs-table", "Model Prob", "Odds", "EV", required = FALSE)
-  check_ev_table("team-markets-table", "Blended", "Odds", "EV", required = FALSE)
-  check_ev_table("player-props-table", "Model P(Over)", "Over Odds", "EV Over")
-  check_ev_table("player-props-table", "Model P(Under)", "Under Odds", "EV Under")
+  check_ev_table("team-markets-table", "Blended", "Odds", "EV", required = team_table_required)
+  check_ev_table("player-props-table", "Model P(Over)", "Over Odds", "EV Over", required = player_table_required)
+  check_ev_table("player-props-table", "Model P(Under)", "Under Odds", "EV Under", required = player_table_required)
 })
 
 test_that("Freshness summary matches row-level flags and missing timestamps imply stale", {
@@ -352,6 +357,9 @@ test_that("Freshness summary matches row-level flags and missing timestamps impl
   doc <- fx$doc
   freshness_rows <- .freshness_row_map(doc)
   expect_true(length(freshness_rows) >= 1)
+  mm <- .metadata_map(doc)
+  player_rows_meta <- suppressWarnings(as.integer(unlist(mm["Player props rows"]) %||% NA_character_))
+  team_rows_meta <- suppressWarnings(as.integer(unlist(mm["Team markets rows"]) %||% NA_character_))
 
   check_domain <- function(source_label, table_id, required = TRUE) {
     tbl <- .table_by_id(doc, table_id)
@@ -418,8 +426,8 @@ test_that("Freshness summary matches row-level flags and missing timestamps impl
     }
   }
 
-  check_domain("Player props", "player-props-table")
-  check_domain("Team markets", "team-markets-table", required = FALSE)
+  check_domain("Player props", "player-props-table", required = is.finite(player_rows_meta) && player_rows_meta > 0L)
+  check_domain("Team markets", "team-markets-table", required = is.finite(team_rows_meta) && team_rows_meta > 0L)
 })
 
 test_that("Run metadata has a single Run timestamp row and no duplicate metric labels", {
@@ -501,6 +509,22 @@ test_that("Overall Accuracy daily trend includes profit/loss columns with cumula
   if (sum(ok) >= 1L) {
     expect_equal(tail(cum_profit[ok], 1L), sum(profit[is.finite(profit)], na.rm = TRUE), tolerance = 1e-6)
   }
+})
+
+test_that("Overall Accuracy exposes evaluation freshness stamp and metadata rows", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  postgame_panel <- xml2::xml_find_first(fx$doc, "//section[@id='postgame-accuracy']")
+  expect_false(inherits(postgame_panel, "xml_missing"))
+  if (!inherits(postgame_panel, "xml_missing")) {
+    panel_html <- as.character(postgame_panel)
+    expect_true(grepl("Evaluation refresh:", panel_html, fixed = TRUE))
+  }
+
+  mm <- .metadata_map(fx$doc)
+  expect_true("Evaluation refreshed UTC" %in% names(mm))
+  expect_true("Evaluation window" %in% names(mm))
+  expect_true("Evaluation latest resolved archive date" %in% names(mm))
 })
 
 test_that("Latest HTML contains no warning-classified quality notes or embedded error markers", {

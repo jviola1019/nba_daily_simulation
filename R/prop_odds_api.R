@@ -1201,6 +1201,11 @@ espn_load_team_markets <- function(date = Sys.Date(), event_ids = NULL) {
     return(tibble())
   }
 
+  .first_list_or_empty <- function(x) {
+    if (is.null(x) || length(x) < 1) return(list())
+    x[[1]] %||% list()
+  }
+
   date_yyyymmdd <- format(date, "%Y%m%d")
   url <- sprintf(
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s",
@@ -1215,8 +1220,8 @@ espn_load_team_markets <- function(date = Sys.Date(), event_ids = NULL) {
   rows <- list()
 
   for (ev in events) {
-    comp <- (ev$competitions %||% list())[[1]] %||% list()
-    odds <- (comp$odds %||% list())[[1]] %||% list()
+    comp <- .first_list_or_empty(ev$competitions %||% list())
+    odds <- .first_list_or_empty(comp$odds %||% list())
     if (length(odds) == 0) next
 
     competitors <- comp$competitors %||% list()

@@ -170,6 +170,60 @@ test_that("postgame_cumulative_from_backtest computes daily profit accounting fr
   )
 })
 
+test_that("postgame_cumulative_from_backtest appends pending as-of row without altering cumulative metrics", {
+  skip_if_not(exists("postgame_cumulative_from_backtest", mode = "function"))
+
+  td <- tempfile("cum_pending_row_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  bt <- tibble::tibble(
+    game_date = c(rep("2026-02-23", 4), rep("2026-02-24", 4)),
+    player_name = paste("P", 1:8),
+    stat = rep(c("points", "rebounds"), 4),
+    line = rep(c(20.5, 8.5), 4),
+    prob_over = c(0.55, 0.45, 0.58, 0.42, 0.60, 0.40, 0.52, 0.48),
+    prob_over_cal = c(0.56, 0.44, 0.59, 0.41, 0.61, 0.39, 0.53, 0.47),
+    blended_prob_over = c(0.57, 0.43, 0.60, 0.40, 0.62, 0.38, 0.54, 0.46),
+    prob_over_recal = c(0.58, 0.42, 0.61, 0.39, 0.63, 0.37, 0.55, 0.45),
+    market_prob_over = rep(c(0.52, 0.48), 4),
+    over_odds = rep(-110, 8),
+    under_odds = rep(-110, 8),
+    actual_value = c(22, 7, 24, 6, 19, 9, 18, 8),
+    actual_over = c(1L, 0L, 1L, 0L, 0L, 1L, 0L, 0L),
+    actual_push = rep(0L, 8),
+    stake_units = rep(0.5, 8),
+    source = "snapshot_archive"
+  )
+  bt_file <- file.path(td, "walk_forward_test.csv")
+  utils::write.csv(bt, bt_file, row.names = FALSE)
+
+  out <- postgame_cumulative_from_backtest(
+    backtest_file = bt_file,
+    min_resolved = 4L,
+    as_of_date = as.Date("2026-02-25")
+  )
+
+  expect_equal(out$status, "cumulative")
+  expect_true(isTRUE(out$as_of_pending_row_appended))
+  expect_equal(as.character(out$resolved_through_date), "2026-02-24")
+  expect_equal(as.character(out$as_of_date), "2026-02-25")
+
+  trend <- out$per_date_summary
+  expect_true("date_status" %in% names(trend))
+  expect_equal(as.character(tail(trend$game_date, 1)), "2026-02-25")
+  expect_equal(as.character(tail(trend$date_status, 1)), "pending_unsettled")
+  expect_equal(tail(trend$n_props, 1), 0L)
+  expect_true(is.na(tail(trend$hit_rate, 1)))
+
+  prev <- trend[nrow(trend) - 1L, , drop = FALSE]
+  last <- trend[nrow(trend), , drop = FALSE]
+  expect_equal(last$cum_props, prev$cum_props)
+  expect_equal(last$cum_correct, prev$cum_correct)
+  expect_equal(last$cum_accuracy, prev$cum_accuracy)
+  expect_equal(last$`cumulative_profit_$`, prev$`cumulative_profit_$`)
+})
+
 test_that("postgame_cumulative_from_backtest emits resolved-only side monitor and team market quality panels", {
   skip_if_not(exists("postgame_cumulative_from_backtest", mode = "function"))
 

@@ -1466,6 +1466,9 @@ validate_outputs <- function(props_df,
 
 .live_empty_state_message <- function(results, max_games = 3L) {
   sched <- as_tibble(results$schedule %||% tibble())
+  if (nrow(sched) == 0) {
+    sched <- as_tibble(results$schedule_all %||% tibble())
+  }
   if (nrow(sched) == 0) return("No live games detected. No scheduled games are currently available.")
   if (!"commence_time_utc" %in% names(sched)) sched$commence_time_utc <- NA_character_
   if (!"game_status" %in% names(sched)) sched$game_status <- NA_character_

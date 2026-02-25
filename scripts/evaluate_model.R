@@ -1,10 +1,10 @@
 #!/usr/bin/env Rscript
 
-suppressPackageStartupMessages({
+suppressWarnings(suppressPackageStartupMessages({
   library(dplyr)
   library(tibble)
   library(tidyr)
-})
+}))
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 

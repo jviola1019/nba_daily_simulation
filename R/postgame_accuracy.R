@@ -2,12 +2,12 @@
 ## Postgame Accuracy Pipeline
 ## =============================================================================
 
-suppressPackageStartupMessages({
+suppressWarnings(suppressPackageStartupMessages({
   library(dplyr)
   library(tidyr)
   library(tibble)
   library(purrr)
-})
+}))
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
@@ -1131,14 +1131,20 @@ postgame_load_latest_accuracy_bundle <- function(output_dir = "output") {
 
 postgame_cumulative_from_backtest <- function(backtest_file = NULL,
                                               backtest_dir = NULL,
+                                              as_of_date = NULL,
                                               min_resolved = 20L,
                                               max_detail_rows = 500L,
                                               side_slice_min_n = 20L) {
+  as_of_date <- suppressWarnings(as.Date(as_of_date))
+  if (length(as_of_date) != 1L) as_of_date <- as.Date(NA)
   empty_result <- list(
     status = "no_data",
     total_rows = 0L,
     resolved_rows = 0L,
     date_range = c(NA_character_, NA_character_),
+    resolved_through_date = NA_character_,
+    as_of_date = as.character(as_of_date %||% as.Date(NA)),
+    as_of_pending_row_appended = FALSE,
     profit_side_assumption = "published_side_or_prob_threshold",
     dollars_per_unit = suppressWarnings(as.numeric(if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 1)),
     cumulative_summary = tibble(),
@@ -1335,6 +1341,7 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
       cum_props = cumsum(n_props),
       cum_correct = cumsum(n_correct),
       cum_accuracy = round(cum_correct / cum_props, 4),
+      date_status = "resolved",
       `profit_$` = ifelse(is.finite(profit_units), profit_units * dollars_per_unit, NA_real_),
       `cumulative_profit_$` = cumsum(dplyr::coalesce(`profit_$`, 0)),
       cumulative_units_wagered = cumsum(dplyr::coalesce(total_units_wagered, 0)),
@@ -1342,11 +1349,39 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
       cumulative_roi = ifelse(cumulative_units_wagered > 0, cumulative_profit_units / cumulative_units_wagered, NA_real_)
     ) %>%
     dplyr::select(
-      game_date, n_props, n_correct, hit_rate, cum_props, cum_correct, cum_accuracy,
+      game_date, date_status, n_props, n_correct, hit_rate, cum_props, cum_correct, cum_accuracy,
       profit_rows_covered, stake_coverage_pct,
       total_units_wagered, profit_units, roi_units,
       `profit_$`, `cumulative_profit_$`, cumulative_roi
     )
+
+  pending_row_appended <- FALSE
+  if (!is.na(as_of_date) && nrow(per_date_summary) > 0L) {
+    max_resolved_date <- suppressWarnings(max(as.Date(per_date_summary$game_date), na.rm = TRUE))
+    if (!is.na(max_resolved_date) && as_of_date > max_resolved_date) {
+      last_row <- per_date_summary[nrow(per_date_summary), , drop = FALSE]
+      pending_row <- tibble(
+        game_date = as.Date(as_of_date),
+        date_status = "pending_unsettled",
+        n_props = 0L,
+        n_correct = 0L,
+        hit_rate = NA_real_,
+        cum_props = suppressWarnings(as.integer(last_row$cum_props[[1]] %||% 0L)),
+        cum_correct = suppressWarnings(as.integer(last_row$cum_correct[[1]] %||% 0L)),
+        cum_accuracy = suppressWarnings(as.numeric(last_row$cum_accuracy[[1]] %||% NA_real_)),
+        profit_rows_covered = 0L,
+        stake_coverage_pct = NA_real_,
+        total_units_wagered = NA_real_,
+        profit_units = NA_real_,
+        roi_units = NA_real_,
+        `profit_$` = NA_real_,
+        `cumulative_profit_$` = suppressWarnings(as.numeric(last_row$`cumulative_profit_$`[[1]] %||% NA_real_)),
+        cumulative_roi = suppressWarnings(as.numeric(last_row$cumulative_roi[[1]] %||% NA_real_))
+      )
+      per_date_summary <- bind_rows(per_date_summary, pending_row) %>% arrange(game_date)
+      pending_row_appended <- TRUE
+    }
+  }
 
   ## --- Side balance monitor (player props only; resolved rows only) ---
   side_balance_monitor <- tibble()
@@ -1568,6 +1603,9 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     total_rows = as.integer(nrow(bt)),
     resolved_rows = as.integer(nrow(resolved)),
     date_range = date_range,
+    resolved_through_date = as.character(date_range[[2]] %||% NA_character_),
+    as_of_date = as.character(as_of_date %||% as.Date(NA)),
+    as_of_pending_row_appended = isTRUE(pending_row_appended),
     profit_side_assumption = "Use explicit side column when available; otherwise side := (published model_prob_over >= 0.5 ? over : under).",
     dollars_per_unit = dollars_per_unit,
     cumulative_summary = cumulative_summary,

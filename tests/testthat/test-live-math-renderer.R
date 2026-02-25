@@ -35,6 +35,219 @@ test_that("live_seconds_remaining converts period+clock correctly", {
   expect_error(live_seconds_remaining(seconds_remaining = -1), "non-negative")
 })
 
+test_that("live in-game enablement defaults on for standard runs and can be disabled", {
+  skip_if_not(exists(".live_in_game_enabled", mode = "function"))
+
+  old_flag <- if (exists("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", inherits = TRUE)) get("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", envir = .GlobalEnv) else TRUE
+  on.exit(assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", old_flag, envir = .GlobalEnv), add = TRUE)
+
+  assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", TRUE, envir = .GlobalEnv)
+  expect_true(isTRUE(.live_in_game_enabled(live_mode = FALSE)))
+  expect_true(isTRUE(.live_in_game_enabled(live_mode = TRUE)))
+
+  assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", FALSE, envir = .GlobalEnv)
+  expect_false(isTRUE(.live_in_game_enabled(live_mode = FALSE)))
+  expect_true(isTRUE(.live_in_game_enabled(live_mode = TRUE)))
+})
+
+test_that("late live prop refresh overlays only live-event rows deterministically", {
+  skip_if_not(exists(".refresh_live_event_prop_lines_late", mode = "function"))
+
+  old_safe <- if (exists("safe_load_lines", envir = .GlobalEnv, inherits = FALSE)) get("safe_load_lines", envir = .GlobalEnv) else NULL
+  old_live_flag <- if (exists("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", inherits = TRUE)) get("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", envir = .GlobalEnv) else TRUE
+  old_refresh_flag <- if (exists("LIVE_IN_GAME_REFRESH_PROPS_LATE", inherits = TRUE)) get("LIVE_IN_GAME_REFRESH_PROPS_LATE", envir = .GlobalEnv) else TRUE
+  on.exit({
+    if (is.null(old_safe)) {
+      if (exists("safe_load_lines", envir = .GlobalEnv, inherits = FALSE)) rm("safe_load_lines", envir = .GlobalEnv)
+    } else {
+      assign("safe_load_lines", old_safe, envir = .GlobalEnv)
+    }
+    assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", old_live_flag, envir = .GlobalEnv)
+    assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", old_refresh_flag, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", TRUE, envir = .GlobalEnv)
+  assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", TRUE, envir = .GlobalEnv)
+
+  calls <- list()
+  assign("safe_load_lines", function(date, force_refresh = FALSE, event_ids = NULL, allow_empty = FALSE, live_mode = FALSE) {
+    calls <<- append(calls, list(list(date = as.Date(date), force_refresh = force_refresh, event_ids = as.character(event_ids), allow_empty = allow_empty, live_mode = live_mode)))
+    tibble::tibble(
+      event_id = "g_live",
+      game_id = "g_live",
+      player_id = "p1",
+      player_name = "Live P1",
+      stat = "points",
+      line = 24.5,
+      over_odds = -110,
+      under_odds = -110,
+      source = "mock_live_refresh"
+    )
+  }, envir = .GlobalEnv)
+
+  base_props <- tibble::tibble(
+    event_id = c("g_live", "g_pregame"),
+    game_id = c("g_live", "g_pregame"),
+    player_id = c("p_old", "p2"),
+    player_name = c("Old Live Row", "Pregame Row"),
+    stat = c("points", "points"),
+    line = c(20.5, 19.5),
+    over_odds = c(-120, -110),
+    under_odds = c(100, -110)
+  )
+  sched <- tibble::tibble(
+    game_id = c("g_live", "g_pregame"),
+    is_live = c(TRUE, FALSE)
+  )
+
+  out <- .refresh_live_event_prop_lines_late(
+    prop_lines = base_props,
+    schedule = sched,
+    schedule_date_used = as.Date("2026-02-24"),
+    force_refresh = FALSE,
+    live_mode = FALSE
+  )
+
+  expect_true(isTRUE(out$attempted))
+  expect_equal(as.integer(out$refreshed_rows), 1L)
+  expect_true(any(out$prop_lines$game_id == "g_pregame"))
+  expect_true(any(out$prop_lines$game_id == "g_live"))
+  expect_false(any(out$prop_lines$player_name == "Old Live Row"))
+  expect_equal(sum(out$prop_lines$game_id == "g_live"), 1L)
+  expect_equal(length(calls), 1L)
+  expect_true(isTRUE(calls[[1]]$force_refresh))
+  expect_true(isTRUE(calls[[1]]$live_mode))
+  expect_equal(calls[[1]]$event_ids, "g_live")
+})
+
+test_that("late live prop refresh skips overlay when refreshed rows do not align to live event IDs", {
+  skip_if_not(exists(".refresh_live_event_prop_lines_late", mode = "function"))
+
+  old_safe <- if (exists("safe_load_lines", envir = .GlobalEnv, inherits = FALSE)) get("safe_load_lines", envir = .GlobalEnv) else NULL
+  old_live_flag <- if (exists("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", inherits = TRUE)) get("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", envir = .GlobalEnv) else TRUE
+  old_refresh_flag <- if (exists("LIVE_IN_GAME_REFRESH_PROPS_LATE", inherits = TRUE)) get("LIVE_IN_GAME_REFRESH_PROPS_LATE", envir = .GlobalEnv) else TRUE
+  on.exit({
+    if (is.null(old_safe)) {
+      if (exists("safe_load_lines", envir = .GlobalEnv, inherits = FALSE)) rm("safe_load_lines", envir = .GlobalEnv)
+    } else {
+      assign("safe_load_lines", old_safe, envir = .GlobalEnv)
+    }
+    assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", old_live_flag, envir = .GlobalEnv)
+    assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", old_refresh_flag, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", TRUE, envir = .GlobalEnv)
+  assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", TRUE, envir = .GlobalEnv)
+
+  assign("safe_load_lines", function(...) {
+    tibble::tibble(
+      event_id = c("unknown_1", "unknown_2"),
+      game_id = c("unknown_1", "unknown_2"),
+      player_id = c("p1", "p2"),
+      player_name = c("A", "B"),
+      stat = c("points", "rebounds"),
+      line = c(20.5, 8.5),
+      over_odds = c(-110, -110),
+      under_odds = c(-110, -110)
+    )
+  }, envir = .GlobalEnv)
+
+  base_props <- tibble::tibble(
+    event_id = c("g_live", "g_pregame"),
+    game_id = c("g_live", "g_pregame"),
+    player_id = c("p_old", "p2"),
+    player_name = c("Old Live Row", "Pregame Row"),
+    stat = c("points", "points"),
+    line = c(20.5, 19.5),
+    over_odds = c(-120, -110),
+    under_odds = c(100, -110)
+  )
+  sched <- tibble::tibble(game_id = c("g_live", "g_pregame"), is_live = c(TRUE, FALSE))
+
+  out <- .refresh_live_event_prop_lines_late(
+    prop_lines = base_props,
+    schedule = sched,
+    schedule_date_used = as.Date("2026-02-24"),
+    live_mode = FALSE
+  )
+
+  expect_true(isTRUE(out$attempted))
+  expect_equal(nrow(out$prop_lines), nrow(base_props))
+  expect_equal(out$prop_lines$player_name, base_props$player_name)
+  expect_match(out$message, "overlay skipped", fixed = TRUE)
+})
+
+test_that("late live prop refresh aligns by schedule team keys when source IDs differ", {
+  skip_if_not(exists(".refresh_live_event_prop_lines_late", mode = "function"))
+
+  old_safe <- if (exists("safe_load_lines", envir = .GlobalEnv, inherits = FALSE)) get("safe_load_lines", envir = .GlobalEnv) else NULL
+  old_live_flag <- if (exists("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", inherits = TRUE)) get("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", envir = .GlobalEnv) else TRUE
+  old_refresh_flag <- if (exists("LIVE_IN_GAME_REFRESH_PROPS_LATE", inherits = TRUE)) get("LIVE_IN_GAME_REFRESH_PROPS_LATE", envir = .GlobalEnv) else TRUE
+  on.exit({
+    if (is.null(old_safe)) {
+      if (exists("safe_load_lines", envir = .GlobalEnv, inherits = FALSE)) rm("safe_load_lines", envir = .GlobalEnv)
+    } else {
+      assign("safe_load_lines", old_safe, envir = .GlobalEnv)
+    }
+    assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", old_live_flag, envir = .GlobalEnv)
+    assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", old_refresh_flag, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("LIVE_IN_GAME_ENABLE_STANDARD_RUNS", TRUE, envir = .GlobalEnv)
+  assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", TRUE, envir = .GlobalEnv)
+
+  assign("safe_load_lines", function(...) {
+    tibble::tibble(
+      event_id = "bp_evt_1",
+      game_id = "bp_evt_1",
+      home_team = "BOS",
+      away_team = "LAL",
+      player_id = "p1",
+      player_name = "Live P1",
+      stat = "points",
+      line = 24.5,
+      over_odds = 115,
+      under_odds = -140,
+      source = "mock_live_refresh"
+    )
+  }, envir = .GlobalEnv)
+
+  base_props <- tibble::tibble(
+    event_id = c("g_live", "g_pregame"),
+    game_id = c("g_live", "g_pregame"),
+    home_team = c("BOS", "NYK"),
+    away_team = c("LAL", "MIA"),
+    player_id = c("p_old", "p2"),
+    player_name = c("Old Live Row", "Pregame Row"),
+    stat = c("points", "points"),
+    line = c(20.5, 19.5),
+    over_odds = c(-120, -110),
+    under_odds = c(100, -110)
+  )
+  sched <- tibble::tibble(
+    game_id = c("g_live", "g_pregame"),
+    home_team = c("BOS", "NYK"),
+    away_team = c("LAL", "MIA"),
+    is_live = c(TRUE, FALSE)
+  )
+
+  out <- .refresh_live_event_prop_lines_late(
+    prop_lines = base_props,
+    schedule = sched,
+    schedule_date_used = as.Date("2026-02-24"),
+    live_mode = FALSE
+  )
+
+  expect_true(isTRUE(out$attempted))
+  expect_true(any(out$prop_lines$game_id == "g_live"))
+  expect_true(any(out$prop_lines$player_name == "Live P1"))
+  expect_false(any(out$prop_lines$player_name == "Old Live Row"))
+  live_rows <- subset(out$prop_lines, game_id == "g_live")
+  expect_true(all(as.character(live_rows$event_id) == "g_live"))
+  expect_true(any("source_event_id" %in% names(out$prop_lines)))
+  expect_match(out$message, "replaced rows", fixed = TRUE)
+})
+
 test_that("simulate_live_game_state enforces monotonic over when already above line", {
   skip_if_not(exists("simulate_live_game_state", mode = "function"))
 
@@ -95,6 +308,192 @@ test_that("simulate_live_game_state enforces monotonic over when already above l
   expect_true(nrow(out$live_prop_probs) == 1)
   expect_equal(out$live_prop_probs$prob_over[[1]], 1.0, tolerance = 1e-12)
   expect_true(out$live_player_summary$expected_final[[1]] >= out$live_player_summary$current_value[[1]])
+})
+
+test_that("simulate_live_game_state applies team context asymmetrically by score state", {
+  skip_if_not(exists("simulate_live_game_state", mode = "function"))
+
+  set.seed(42)
+  player_rates <- data.frame(
+    player_id = c("h1", "a1"),
+    player_name = c("Home Guy", "Away Guy"),
+    team = c("BOS", "LAL"),
+    projected_minutes = c(34, 34),
+    mu_pts = c(24, 24),
+    mu_reb = c(7, 7),
+    mu_ast = c(5, 5),
+    theta_pts = c(8, 8),
+    theta_reb = c(6, 6),
+    theta_ast = c(5, 5),
+    stringsAsFactors = FALSE
+  )
+  game_state <- data.frame(
+    game_id = "g_ctx",
+    home_team = "BOS",
+    away_team = "LAL",
+    home_score = 104,
+    away_score = 94,
+    period = 4,
+    clock_display = "06:00",
+    seconds_remaining = NA,
+    stringsAsFactors = FALSE
+  )
+
+  out <- simulate_live_game_state(
+    player_rates = player_rates,
+    home_team = "BOS",
+    away_team = "LAL",
+    game_state = game_state,
+    player_state = NULL,
+    prop_lines = NULL,
+    n_sim = 4000L
+  )
+
+  pts <- out$live_player_summary
+  pts <- pts[pts$stat_type == "points", , drop = FALSE]
+  expect_equal(nrow(pts), 2L)
+  home_exp <- pts$expected_final[pts$player_id == "h1"][1]
+  away_exp <- pts$expected_final[pts$player_id == "a1"][1]
+  expect_true(is.finite(home_exp))
+  expect_true(is.finite(away_exp))
+  expect_gt(away_exp, home_exp)
+})
+
+test_that("live empty-state message is explicit when live games exist but no live rows were generated", {
+  skip_if_not(exists(".live_empty_state_message", mode = "function"))
+
+  results <- list(
+    schedule = tibble::tibble(
+      game_id = "g1",
+      home_team = "BOS",
+      away_team = "LAL",
+      commence_time_utc = sprintf("%sT00:00:00Z", format(test_run_date, "%Y-%m-%d")),
+      game_status = "in_progress",
+      is_live = TRUE,
+      is_finished = FALSE
+    ),
+    live_market_table = tibble::tibble(),
+    live_ingame_meta = list(late_prop_refresh_message = "Late live prop refresh returned 0 rows for 1 live event(s)."),
+    team_market_health = list(status = "auth_401_degraded", detail = "primary_status=401; espn=0;odds_api=0")
+  )
+
+  msg <- .live_empty_state_message(results)
+  expect_match(msg, "Live games detected \\(1 in progress\\)")
+  expect_match(msg, "Late prop refresh", fixed = TRUE)
+  expect_match(msg, "Team feed:", fixed = TRUE)
+})
+
+test_that("live empty-state uses schedule_all fallback to report upcoming starts when no games are live yet", {
+  skip_if_not(exists(".live_empty_state_message", mode = "function"))
+
+  results <- list(
+    schedule = tibble::tibble(),
+    schedule_all = tibble::tibble(
+      game_id = c("g1", "g2"),
+      home_team = c("BOS", "DEN"),
+      away_team = c("LAL", "OKC"),
+      commence_time_utc = c(
+        sprintf("%sT23:00:00Z", format(test_run_date, "%Y-%m-%d")),
+        sprintf("%sT01:30:00Z", format(test_run_date + 1, "%Y-%m-%d"))
+      ),
+      game_status = c("scheduled", "unknown"),
+      is_live = c(FALSE, FALSE),
+      is_finished = c(FALSE, FALSE)
+    ),
+    live_market_table = tibble::tibble()
+  )
+
+  msg <- .live_empty_state_message(results, max_games = 2L)
+  expect_match(msg, "No live games detected\\. Next starts:", perl = TRUE)
+  expect_false(grepl("No scheduled games are currently available", msg, fixed = TRUE))
+  expect_true(grepl("LAL @ BOS", msg, fixed = TRUE))
+})
+
+test_that("display helpers exclude live games from pregame tables", {
+  skip_if_not(exists(".live_game_ids_from_schedule", mode = "function"))
+  skip_if_not(exists(".exclude_live_games_from_table", mode = "function"))
+
+  results <- list(
+    schedule = tibble::tibble(
+      game_id = c("g_live", "g_sched", "g_final"),
+      game_status = c("in_progress", "scheduled", "final"),
+      is_live = c(TRUE, FALSE, FALSE)
+    )
+  )
+  ids <- .live_game_ids_from_schedule(results)
+  expect_equal(ids, "g_live")
+
+  props <- tibble::tibble(
+    game_id = c("g_live", "g_sched", "g_final"),
+    player_id = c("p1", "p2", "p3"),
+    stat_type = c("points", "points", "rebounds")
+  )
+  teams <- tibble::tibble(
+    event_id = c("g_live", "g_sched"),
+    game_id = c("g_live", "g_sched"),
+    market_type = c("h2h", "totals")
+  )
+
+  props_out <- .exclude_live_games_from_table(props, ids)
+  teams_out <- .exclude_live_games_from_table(teams, ids)
+  expect_false(any(props_out$game_id == "g_live"))
+  expect_false(any(teams_out$game_id == "g_live"))
+  expect_true(any(props_out$game_id == "g_sched"))
+  expect_true(any(props_out$game_id == "g_final"))
+})
+
+test_that("collect_live_table dedupes duplicate live rows by best odds across books", {
+  skip_if_not(exists(".collect_live_table", mode = "function"))
+
+  live_props <- tibble::tibble(
+    player_id = c("p1", "p1"),
+    player_name = c("Live Tester", "Live Tester"),
+    stat = c("points", "points"),
+    line = c(24.5, 24.5),
+    over_odds = c(-110, 105),
+    under_odds = c(-110, -130),
+    market_prob_over = c(0.52, 0.48),
+    market_prob_under = c(0.48, 0.52),
+    blended_prob_over = c(0.55, 0.56),
+    blended_prob_under = c(0.45, 0.44),
+    ev_over = c(0.02, 0.03),
+    ev_under = c(-0.02, -0.03),
+    edge_over = c(0.03, 0.08),
+    edge_under = c(-0.03, -0.08),
+    stake_units_over = c(0.5, 0.8),
+    stake_units_under = c(0, 0),
+    stake_usd_over = c(12.5, 20),
+    stake_usd_under = c(0, 0),
+    bookmaker = c("BookA", "BookB"),
+    last_update_utc = c("2026-02-24T20:00:00Z", "2026-02-24T20:01:00Z"),
+    is_stale = c(FALSE, FALSE),
+    current_value = c(18, 18),
+    period = c(4L, 4L),
+    seconds_remaining = c(180, 180),
+    score_state = c("LAL 90 - 95 BOS", "LAL 90 - 95 BOS"),
+    clock_state = c("P4 | 180 sec", "P4 | 180 sec"),
+    home_score_current = c(95, 95),
+    away_score_current = c(90, 90),
+    live_type = c("player_prop_live", "player_prop_live")
+  )
+  results <- list(
+    results = list(
+      g1 = list(
+        game_id = "g1",
+        home_team = "BOS",
+        away_team = "LAL",
+        status_updated_utc = "2026-02-24T20:02:00Z",
+        live_prop_probs = live_props,
+        live_team_market_probs = tibble::tibble()
+      )
+    )
+  )
+
+  out <- .collect_live_table(results)
+  key_rows <- subset(out, live_type == "player_prop_live" & player_id == "p1" & stat_type == "points" & side == "over" & line == 24.5)
+  expect_equal(nrow(key_rows), 1L)
+  expect_equal(as.character(key_rows$bookmaker[[1]]), "BookB")
+  expect_equal(as.numeric(key_rows$odds[[1]]), 105)
 })
 
 test_that("render_nba_latest_html writes one overwrite file with required sections", {
