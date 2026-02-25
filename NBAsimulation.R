@@ -14,7 +14,7 @@
 ##   NBAmetrics.R
 ## =============================================================================
 
-suppressPackageStartupMessages({
+suppressWarnings(suppressPackageStartupMessages({
   library(dplyr)
   library(tidyr)
   library(purrr)
@@ -22,7 +22,7 @@ suppressPackageStartupMessages({
   library(lubridate)
   library(MASS)
   library(mvtnorm)
-})
+}))
 
 ## Source support modules
 `%||%` <- function(x, y) if (!is.null(x)) x else y
@@ -1825,6 +1825,171 @@ live_seconds_remaining <- function(period = NA_integer_,
     )
 }
 
+.live_in_game_enabled <- function(live_mode = FALSE) {
+  if (isTRUE(live_mode)) return(TRUE)
+  if (exists("LIVE_IN_GAME_ENABLE_STANDARD_RUNS")) return(isTRUE(LIVE_IN_GAME_ENABLE_STANDARD_RUNS))
+  FALSE
+}
+
+.overlay_event_rows_by_id <- function(base_df, refresh_df, event_ids) {
+  base_df <- base_df %||% tibble()
+  refresh_df <- refresh_df %||% tibble()
+  event_ids <- unique(as.character(event_ids %||% character()))
+  event_ids <- event_ids[nzchar(event_ids)]
+  if (length(event_ids) == 0L || nrow(refresh_df) == 0L) return(base_df)
+
+  has_event_col <- "event_id" %in% names(base_df)
+  has_game_col <- "game_id" %in% names(base_df)
+  if (nrow(base_df) == 0L || (!has_event_col && !has_game_col)) {
+    return(bind_rows(base_df, refresh_df))
+  }
+
+  keep_mask <- rep(TRUE, nrow(base_df))
+  if (has_event_col) keep_mask <- keep_mask & !(as.character(base_df$event_id) %in% event_ids)
+  if (has_game_col) keep_mask <- keep_mask & !(as.character(base_df$game_id) %in% event_ids)
+  bind_rows(base_df[keep_mask, , drop = FALSE], refresh_df)
+}
+
+.refresh_live_event_prop_lines_late <- function(prop_lines,
+                                                schedule,
+                                                schedule_date_used,
+                                                force_refresh = FALSE,
+                                                live_mode = FALSE) {
+  out <- list(
+    prop_lines = prop_lines %||% tibble(),
+    attempted = FALSE,
+    refreshed_rows = 0L,
+    live_event_ids = character(),
+    message = "Late live prop refresh not attempted."
+  )
+  if (!.live_in_game_enabled(live_mode = live_mode)) {
+    out$message <- "Live in-game simulation disabled."
+    return(out)
+  }
+  if (!exists("LIVE_IN_GAME_REFRESH_PROPS_LATE") || !isTRUE(LIVE_IN_GAME_REFRESH_PROPS_LATE)) {
+    out$message <- "LIVE_IN_GAME_REFRESH_PROPS_LATE=FALSE"
+    return(out)
+  }
+  sched <- suppressWarnings(as_tibble(schedule %||% tibble()))
+  if (nrow(sched) == 0L || !"is_live" %in% names(sched)) {
+    out$message <- "No schedule rows with live status available."
+    return(out)
+  }
+  live_mask <- suppressWarnings(as.logical(sched$is_live))
+  live_mask[is.na(live_mask)] <- FALSE
+  live_ids <- unique(as.character(sched$game_id[live_mask]))
+  live_ids <- live_ids[nzchar(live_ids)]
+  if (length(live_ids) == 0L) {
+    out$message <- "No in-progress games on current slate."
+    return(out)
+  }
+  out$attempted <- TRUE
+  out$live_event_ids <- live_ids
+  if (!exists("safe_load_lines", mode = "function")) {
+    out$message <- "safe_load_lines unavailable."
+    return(out)
+  }
+
+  refreshed <- tryCatch(
+    safe_load_lines(
+      date = as.Date(schedule_date_used),
+      force_refresh = TRUE,
+      event_ids = live_ids,
+      allow_empty = TRUE,
+      live_mode = TRUE
+    ),
+    error = function(e) {
+      log_warn("Late live prop refresh failed: %s", conditionMessage(e))
+      tibble()
+    }
+  )
+  if (is.null(refreshed)) refreshed <- tibble()
+  out$refreshed_rows <- as.integer(nrow(refreshed))
+
+  if (nrow(refreshed) == 0L) {
+    out$message <- sprintf("Late live prop refresh returned 0 rows for %d live event(s).", length(live_ids))
+    return(out)
+  }
+
+  .norm_live_team <- function(x) {
+    vals <- as.character(x %||% NA_character_)
+    vals[!nzchar(trimws(vals))] <- NA_character_
+    if (exists("nba_team_to_abbrev", mode = "function")) {
+      vals <- vapply(vals, function(v) {
+        if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
+        v_trim <- toupper(trimws(v))
+        if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
+        out_abbr <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
+        if (is.na(out_abbr) || !nzchar(trimws(out_abbr))) NA_character_ else toupper(trimws(out_abbr))
+      }, character(1))
+    } else {
+      vals <- toupper(trimws(vals))
+    }
+    vals[!nzchar(vals)] <- NA_character_
+    vals
+  }
+  .team_key_dir <- function(home, away) {
+    h <- .norm_live_team(home)
+    a <- .norm_live_team(away)
+    ifelse(is.na(h) | is.na(a), NA_character_, paste0(h, "|", a))
+  }
+
+  matched_refresh <- refreshed
+  has_event_col <- "event_id" %in% names(matched_refresh)
+  has_game_col <- "game_id" %in% names(matched_refresh)
+  if (has_event_col || has_game_col) {
+    keep <- rep(FALSE, nrow(matched_refresh))
+    if (has_event_col) keep <- keep | (as.character(matched_refresh$event_id) %in% live_ids)
+    if (has_game_col) keep <- keep | (as.character(matched_refresh$game_id) %in% live_ids)
+    matched_refresh <- matched_refresh[keep, , drop = FALSE]
+  } else {
+    matched_refresh <- tibble()
+  }
+
+  if (nrow(matched_refresh) == 0L &&
+      all(c("home_team", "away_team") %in% names(refreshed)) &&
+      all(c("home_team", "away_team", "game_id") %in% names(sched))) {
+    live_sched <- sched[live_mask, , drop = FALSE] %>%
+      mutate(
+        .sched_gid = as.character(game_id),
+        .team_key_dir = .team_key_dir(home_team, away_team)
+      ) %>%
+      filter(!is.na(.team_key_dir), nzchar(.sched_gid)) %>%
+      distinct(.team_key_dir, .sched_gid, .keep_all = TRUE)
+
+    if (nrow(live_sched) > 0) {
+      matched_refresh <- as_tibble(refreshed) %>%
+        mutate(
+          .team_key_dir = .team_key_dir(home_team, away_team)
+        ) %>%
+        left_join(live_sched %>% dplyr::select(.team_key_dir, .sched_gid), by = ".team_key_dir") %>%
+        filter(!is.na(.sched_gid)) %>%
+        mutate(
+          source_event_id = if ("event_id" %in% names(.)) as.character(event_id) else NA_character_,
+          source_game_id = if ("game_id" %in% names(.)) as.character(game_id) else NA_character_,
+          event_id = .sched_gid,
+          game_id = .sched_gid
+        ) %>%
+        dplyr::select(-.team_key_dir, -.sched_gid)
+    }
+  }
+
+  if (nrow(matched_refresh) == 0L) {
+    out$message <- sprintf(
+      "Late live prop refresh returned %d row(s) but none aligned to live event IDs or schedule team keys; overlay skipped to avoid duplication.",
+      nrow(refreshed)
+    )
+    return(out)
+  }
+
+  out$prop_lines <- .overlay_event_rows_by_id(prop_lines, matched_refresh, event_ids = live_ids)
+  out$message <- sprintf(
+    "Late live prop refresh replaced rows for %d live event(s); refreshed_rows=%d (matched=%d)",
+    length(live_ids), nrow(refreshed), nrow(matched_refresh)
+  )
+  out
+}
+
 simulate_live_game_state <- function(player_rates,
                                      home_team,
                                      away_team,
@@ -1897,8 +2062,8 @@ simulate_live_game_state <- function(player_rates,
       mu_rem_reb = (1 - obs_weight) * pre_mu_rem_reb + obs_weight * obs_mu_rem_reb,
       mu_rem_ast = (1 - obs_weight) * pre_mu_rem_ast + obs_weight * obs_mu_rem_ast,
       team_adj = case_when(
-        identical(team, home_team) ~ home_context * foul_adj_home,
-        identical(team, away_team) ~ away_context * foul_adj_away,
+        !is.na(team) & team == home_team ~ home_context * foul_adj_home,
+        !is.na(team) & team == away_team ~ away_context * foul_adj_away,
         TRUE ~ 1
       ),
       mu_rem_pts = pmax(mu_rem_pts * pace_factor * team_adj, 0),
@@ -2030,6 +2195,10 @@ simulate_live_game_state <- function(player_rates,
         stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
         stake_usd_over = compute_stake_usd(stake_units_over, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
         stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
+        home_score_current = home_score,
+        away_score_current = away_score,
+        score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
+        clock_state = sprintf("P%s | %s sec", as.character(period), format(round(sec_rem, 0), trim = TRUE, scientific = FALSE)),
         live_type = "player_prop_live"
       ) %>%
       dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair)
@@ -2072,6 +2241,8 @@ simulate_live_game_state <- function(player_rates,
       mutate(
         home_score_current = home_score,
         away_score_current = away_score,
+        score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
+        clock_state = sprintf("P%s | %s sec", as.character(period), format(round(sec_rem, 0), trim = TRUE, scientific = FALSE)),
         period = period,
         seconds_remaining = sec_rem,
         live_type = "team_market_live"
@@ -2582,8 +2753,19 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
     schedule_all = schedule_all,
     player_rates = tibble(),
     team_market_table = tibble(),
+    live_market_table = tibble(),
     team_markets_raw = team_markets_raw,
     team_market_health = team_market_health,
+    live_ingame_meta = list(
+      enabled = FALSE,
+      live_mode = FALSE,
+      live_games_on_schedule = 0L,
+      live_games_simulated = 0L,
+      live_rows = 0L,
+      late_prop_refresh_attempted = FALSE,
+      late_prop_refresh_rows = 0L,
+      late_prop_refresh_message = "No games available."
+    ),
     prop_excluded_rows = if (exists("get_odds_api_prop_exclusions", mode = "function")) get_odds_api_prop_exclusions() else tibble(),
     prop_freshness = if (exists("get_odds_api_prop_freshness", mode = "function")) get_odds_api_prop_freshness() else list(),
     status_counts = status_counts,
@@ -2668,14 +2850,36 @@ score_games_today <- function(date = Sys.Date(),
                               n_sim = SIMULATION_COUNT,
                               force_refresh = FALSE,
                               live_mode = FALSE,
-                              hide_finished = if (exists("LIVE_HIDE_FINISHED_GAMES")) LIVE_HIDE_FINISHED_GAMES else TRUE) {
+                              hide_finished = if (exists("LIVE_HIDE_FINISHED_GAMES")) LIVE_HIDE_FINISHED_GAMES else TRUE,
+                              only_live_games = FALSE,
+                              allow_rollover = TRUE,
+                              runtime_context_cache = NULL,
+                              runtime_context_cache_ttl_sec = NULL) {
   date <- as.Date(date)
   log_info("=== Scoring NBA games for %s ===", date)
+  live_ingame_enabled <- .live_in_game_enabled(live_mode = live_mode)
+  live_ingame_meta <- list(
+    enabled = isTRUE(live_ingame_enabled),
+    live_mode = isTRUE(live_mode),
+    live_games_on_schedule = 0L,
+    live_games_simulated = 0L,
+    live_rows = 0L,
+    late_prop_refresh_attempted = FALSE,
+    late_prop_refresh_rows = 0L,
+    late_prop_refresh_message = "Not evaluated."
+  )
 
   ## Set seed for reproducibility
   set.seed(SEED)
   lookahead_days <- .resolve_lookahead_days()
   preloaded_prop_lines <- NULL
+  runtime_context_meta <- list(
+    enabled = is.environment(runtime_context_cache),
+    hit = FALSE,
+    key = NA_character_,
+    age_sec = NA_real_,
+    ttl_sec = NA_real_
+  )
 
   .log_status_counts <- function(counts) {
     if (is.null(counts) || nrow(counts) == 0) return(invisible(NULL))
@@ -2696,7 +2900,7 @@ score_games_today <- function(date = Sys.Date(),
     )
     schedule_all <- safe_load_schedule(schedule_date_used, force_refresh = force_refresh)
   }
-  if (nrow(schedule_all) == 0) {
+  if (isTRUE(allow_rollover) && nrow(schedule_all) == 0) {
     next_sched <- .find_next_schedule_with_games(
       requested_date = date,
       force_refresh = force_refresh,
@@ -2733,7 +2937,31 @@ score_games_today <- function(date = Sys.Date(),
   status_counts <- .status_counts_from_schedule(schedule_all)
   .log_status_counts(status_counts)
 
-  if (nrow(schedule) == 0) {
+  if (isTRUE(live_mode) && isTRUE(only_live_games)) {
+    if ("is_live" %in% names(schedule)) {
+      schedule <- schedule %>% dplyr::filter(!is.na(is_live) & as.logical(is_live))
+    } else if ("game_status" %in% names(schedule)) {
+      schedule <- schedule %>% dplyr::filter(tolower(as.character(game_status)) %in% c("in_progress", "live"))
+    }
+    if (nrow(schedule) == 0) {
+      reason <- sprintf(
+        "No in-progress games on requested=%s (schedule date=%s) for live-only scoring.",
+        as.character(date), as.character(schedule_date_used)
+      )
+      log_info(reason)
+      return(.empty_score_result(
+        schedule = schedule,
+        schedule_all = schedule_all,
+        team_markets_raw = tibble(),
+        status_counts = status_counts,
+        requested_date = date,
+        schedule_date_used = schedule_date_used,
+        availability_reason = reason
+      ))
+    }
+  }
+
+  if (nrow(schedule) == 0 && isTRUE(allow_rollover)) {
     scan_start <- if (!is.na(schedule_date_used) && schedule_date_used > date) schedule_date_used else date
     next_playable <- .find_next_playable_slate(
       start_date = scan_start,
@@ -2774,6 +3002,25 @@ score_games_today <- function(date = Sys.Date(),
 
   log_info("Found %d active game(s) for requested=%s (schedule date=%s)", nrow(schedule), date, schedule_date_used)
   active_event_ids <- unique(as.character(schedule$game_id))
+  if ("is_live" %in% names(schedule)) {
+    live_ingame_meta$live_games_on_schedule <- as.integer(sum(as.logical(schedule$is_live), na.rm = TRUE))
+  }
+  if (nrow(schedule) == 0 && !isTRUE(allow_rollover)) {
+    reason <- sprintf(
+      "No active games remain for requested=%s and allow_rollover=FALSE.",
+      as.character(date)
+    )
+    log_info(reason)
+    return(.empty_score_result(
+      schedule = schedule,
+      schedule_all = schedule_all,
+      team_markets_raw = tibble(),
+      status_counts = status_counts,
+      requested_date = date,
+      schedule_date_used = schedule_date_used,
+      availability_reason = reason
+    ))
+  }
 
   ## 2) Load props only for active events.
   prop_lines <- preloaded_prop_lines %||% safe_load_lines(
@@ -2785,7 +3032,7 @@ score_games_today <- function(date = Sys.Date(),
   )
   if (is.null(prop_lines)) prop_lines <- tibble()
 
-  if (!isTRUE(live_mode) && nrow(prop_lines) == 0) {
+  if (!isTRUE(live_mode) && nrow(prop_lines) == 0 && isTRUE(allow_rollover)) {
     line_scan_start <- schedule_date_used
     next_playable <- .find_next_playable_slate(
       start_date = line_scan_start,
@@ -2824,7 +3071,213 @@ score_games_today <- function(date = Sys.Date(),
     }
   }
 
-  ## 2b) Load team markets only for active events (best effort).
+  ## Team markets load later (after logs/injuries/rates) to reduce feed age at final render.
+  ## Props stay earlier because they participate in playable-slate selection and market-anchored fallbacks.
+  team_markets <- tibble()
+  team_market_health <- list()
+
+  ## 3-6a) Heavy historical context (logs/injuries/rates/correlation/opp adjustments)
+  season <- nba_season_from_date(schedule_date_used)
+  season_start <- as.Date(sprintf("%d-10-01", season - 1))
+  logs <- tibble()
+  injuries <- tibble(player_id = character(), injury_status = character(), availability = numeric())
+  player_rates <- tibble()
+  corr_matrix <- diag(3)
+  opp_adjustments <- NULL
+  data_source <- "unknown"
+  attempt_summary <- "none"
+  require_logs <- if (exists("REQUIRE_HISTORICAL_LOGS")) isTRUE(REQUIRE_HISTORICAL_LOGS) else TRUE
+
+  cache_ttl <- suppressWarnings(as.numeric(
+    runtime_context_cache_ttl_sec %||%
+      if (exists("LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS")) LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS else 900
+  ))
+  if (!is.finite(cache_ttl) || cache_ttl < 0) cache_ttl <- 900
+  runtime_context_meta$ttl_sec <- cache_ttl
+
+  cache_key <- sprintf("live_heavy_ctx_%s", as.character(schedule_date_used))
+  runtime_context_meta$key <- cache_key
+  cached_ctx <- NULL
+  if (isTRUE(live_mode) && is.environment(runtime_context_cache) && exists(cache_key, envir = runtime_context_cache, inherits = FALSE)) {
+    candidate <- get(cache_key, envir = runtime_context_cache, inherits = FALSE)
+    if (is.list(candidate) && isTRUE(all(c("created_at", "schedule_date_used", "season", "logs", "injuries", "player_rates", "corr_matrix") %in% names(candidate)))) {
+      age_sec <- as.numeric(difftime(Sys.time(), candidate$created_at, units = "secs"))
+      runtime_context_meta$age_sec <- age_sec
+      if (is.finite(age_sec) && age_sec <= cache_ttl &&
+          identical(as.Date(candidate$schedule_date_used), as.Date(schedule_date_used)) &&
+          identical(as.integer(candidate$season), as.integer(season))) {
+        cached_ctx <- candidate
+        runtime_context_meta$hit <- TRUE
+      }
+    }
+  }
+  if (!isTRUE(live_mode) && nrow(prop_lines) == 0 && !isTRUE(allow_rollover)) {
+    reason <- sprintf(
+      "No game lines available for requested=%s (schedule date=%s) and allow_rollover=FALSE.",
+      as.character(date),
+      as.character(schedule_date_used)
+    )
+    log_info(reason)
+    return(.empty_score_result(
+      schedule = schedule,
+      schedule_all = schedule_all,
+      team_markets_raw = tibble(),
+      status_counts = status_counts,
+      requested_date = date,
+      schedule_date_used = schedule_date_used,
+      availability_reason = reason
+    ))
+  }
+
+  if (!is.null(cached_ctx)) {
+    logs <- cached_ctx$logs %||% tibble()
+    injuries <- cached_ctx$injuries %||% tibble(player_id = character(), injury_status = character(), availability = numeric())
+    player_rates <- cached_ctx$player_rates %||% tibble()
+    corr_matrix <- cached_ctx$corr_matrix %||% diag(3)
+    opp_adjustments <- cached_ctx$opp_adjustments %||% NULL
+    data_source <- as.character(cached_ctx$data_source %||% "historical logs (live cache)")
+    attempt_summary <- as.character(cached_ctx$attempt_summary %||% "cached")
+    log_info(
+      "Using cached live heavy context for %s (age=%.1fs, ttl=%.1fs)",
+      schedule_date_used,
+      suppressWarnings(as.numeric(runtime_context_meta$age_sec %||% NA_real_)),
+      suppressWarnings(as.numeric(runtime_context_meta$ttl_sec %||% NA_real_))
+    )
+  } else {
+    logs <- safe_load_player_logs(season_start, schedule_date_used - 1, force_refresh)
+
+    ## 4) Load injuries (Sleeper -> cache -> empty)
+    injuries <- safe_load_injuries(schedule_date_used, force_refresh)
+
+    ## 5) Compute player rates
+    log_attempts <- attr(logs, "provider_attempts")
+    if (is.data.frame(log_attempts) && nrow(log_attempts) > 0) {
+      attempt_summary <- log_attempts %>%
+        mutate(
+          provider = as.character(provider),
+          status = as.character(status),
+          rows = suppressWarnings(as.integer(rows))
+        ) %>%
+        transmute(
+          part = if_else(
+            is.na(rows),
+            sprintf("%s:%s", provider, status),
+            sprintf("%s:%s(%d)", provider, status, rows)
+          )
+        ) %>%
+        pull(part) %>%
+        unique() %>%
+        paste(collapse = ", ")
+      if (!nzchar(attempt_summary)) attempt_summary <- "none"
+    }
+
+    if (nrow(logs) > 0) {
+      player_rates <- calc_player_rates(logs, injuries)
+      data_source <- "historical logs"
+    } else if (isTRUE(require_logs)) {
+      reason <- sprintf(
+        "Historical logs unavailable after provider attempts (%s). No games available.",
+        attempt_summary
+      )
+      log_error(reason)
+      return(.empty_score_result(
+        schedule = schedule,
+        schedule_all = schedule_all,
+        team_markets_raw = team_markets,
+        status_counts = status_counts,
+        requested_date = date,
+        schedule_date_used = schedule_date_used,
+        availability_reason = reason
+      ))
+    } else if (nrow(prop_lines) > 0) {
+      log_warn("No historical logs - using market-anchored rates from prop lines")
+      player_rates <- build_market_anchored_rates(prop_lines)
+      ## Enrich team info from Sleeper injuries (which include team abbreviation)
+      if (nrow(injuries) > 0 && "team" %in% names(injuries) &&
+          "player_name" %in% names(injuries)) {
+        inj_teams <- injuries %>%
+          dplyr::select(player_name, inj_team = team) %>%
+          filter(!is.na(inj_team), nzchar(inj_team)) %>%
+          distinct(player_name, .keep_all = TRUE)
+        player_rates <- player_rates %>%
+          left_join(inj_teams, by = "player_name") %>%
+          mutate(team = coalesce(inj_team, team)) %>%
+          dplyr::select(-inj_team)
+        log_info("Enriched %d/%d players with team from Sleeper",
+                 sum(!is.na(player_rates$team)), nrow(player_rates))
+      }
+      data_source <- "market-anchored (Odds API)"
+    } else {
+      log_error("No data available: no historical logs AND no prop lines for requested=%s (schedule date=%s)", date, schedule_date_used)
+      return(.empty_score_result(
+        schedule = schedule,
+        schedule_all = schedule_all,
+        team_markets_raw = team_markets,
+        status_counts = status_counts,
+        requested_date = date,
+        schedule_date_used = schedule_date_used,
+        availability_reason = "No games available. No playable game lines were returned."
+      ))
+    }
+
+    ## 6) Estimate global correlation matrix
+    corr_matrix <- estimate_correlation_matrix(logs)
+
+    ## 6a) Compute opponent defensive adjustments (B4)
+    opp_adjustments <- if (nrow(logs) > 0 && exists("compute_opponent_adjustments", mode = "function")) {
+      tryCatch(compute_opponent_adjustments(logs), error = function(e) {
+        log_warn("Opponent adjustment failed: %s", conditionMessage(e))
+        NULL
+      })
+    }
+
+    if (isTRUE(live_mode) && is.environment(runtime_context_cache)) {
+      assign(cache_key, list(
+        created_at = Sys.time(),
+        schedule_date_used = as.Date(schedule_date_used),
+        season = as.integer(season),
+        logs = logs,
+        injuries = injuries,
+        player_rates = player_rates,
+        corr_matrix = corr_matrix,
+        opp_adjustments = opp_adjustments,
+        data_source = data_source,
+        attempt_summary = attempt_summary
+      ), envir = runtime_context_cache)
+      runtime_context_meta$age_sec <- 0
+      runtime_context_meta$hit <- FALSE
+    }
+  }
+
+  ## 6b) Detect back-to-backs (B4)
+  b2b_info <- if (exists("detect_back_to_backs", mode = "function")) {
+    tryCatch(detect_back_to_backs(schedule), error = function(e) NULL)
+  }
+
+  ## 7) Print data coverage report
+  print_data_coverage(schedule, prop_lines, player_rates, schedule_date_used, data_source)
+
+  ## 7a) Refresh prop lines for in-progress games as late as possible (live panel latency reduction)
+  if (isTRUE(live_ingame_enabled) && "is_live" %in% names(schedule) && any(as.logical(schedule$is_live), na.rm = TRUE)) {
+    late_refresh <- .refresh_live_event_prop_lines_late(
+      prop_lines = prop_lines,
+      schedule = schedule,
+      schedule_date_used = schedule_date_used,
+      force_refresh = force_refresh,
+      live_mode = live_mode
+    )
+    prop_lines <- late_refresh$prop_lines %||% prop_lines
+    live_ingame_meta$late_prop_refresh_attempted <- isTRUE(late_refresh$attempted)
+    live_ingame_meta$late_prop_refresh_rows <- as.integer(late_refresh$refreshed_rows %||% 0L)
+    live_ingame_meta$late_prop_refresh_message <- as.character(late_refresh$message %||% "")
+    if (isTRUE(late_refresh$attempted)) {
+      log_info("Live prop refresh (late): %s", as.character(late_refresh$message %||% ""))
+    }
+  } else {
+    live_ingame_meta$late_prop_refresh_message <- "No in-progress games for late refresh."
+  }
+
+  ## 7b) Load team markets as late as possible before simulation to minimize feed-age at render.
   team_markets <- if (exists("load_team_markets_multi_source", mode = "function")) {
     tryCatch(
       load_team_markets_multi_source(
@@ -2862,107 +3315,6 @@ score_games_today <- function(date = Sys.Date(),
     team_market_health <- tryCatch(get_team_markets_health(), error = function(e) list())
   }
   if (is.null(team_market_health)) team_market_health <- list()
-
-  ## 3) Load historical logs (multi-provider chain; may hard-stop if required)
-  season <- nba_season_from_date(schedule_date_used)
-  season_start <- as.Date(sprintf("%d-10-01", season - 1))
-  logs <- safe_load_player_logs(season_start, schedule_date_used - 1, force_refresh)
-
-  ## 4) Load injuries (Sleeper -> cache -> empty)
-  injuries <- safe_load_injuries(schedule_date_used, force_refresh)
-
-  ## 5) Compute player rates
-  data_source <- "unknown"
-  require_logs <- if (exists("REQUIRE_HISTORICAL_LOGS")) isTRUE(REQUIRE_HISTORICAL_LOGS) else TRUE
-  log_attempts <- attr(logs, "provider_attempts")
-  attempt_summary <- "none"
-  if (is.data.frame(log_attempts) && nrow(log_attempts) > 0) {
-    attempt_summary <- log_attempts %>%
-      mutate(
-        provider = as.character(provider),
-        status = as.character(status),
-        rows = suppressWarnings(as.integer(rows))
-      ) %>%
-      transmute(
-        part = if_else(
-          is.na(rows),
-          sprintf("%s:%s", provider, status),
-          sprintf("%s:%s(%d)", provider, status, rows)
-        )
-      ) %>%
-      pull(part) %>%
-      unique() %>%
-      paste(collapse = ", ")
-    if (!nzchar(attempt_summary)) attempt_summary <- "none"
-  }
-
-  if (nrow(logs) > 0) {
-    player_rates <- calc_player_rates(logs, injuries)
-    data_source <- "historical logs"
-  } else if (isTRUE(require_logs)) {
-    reason <- sprintf(
-      "Historical logs unavailable after provider attempts (%s). No games available.",
-      attempt_summary
-    )
-    log_error(reason)
-    return(.empty_score_result(
-      schedule = schedule,
-      schedule_all = schedule_all,
-      team_markets_raw = team_markets,
-      status_counts = status_counts,
-      requested_date = date,
-      schedule_date_used = schedule_date_used,
-      availability_reason = reason
-    ))
-  } else if (nrow(prop_lines) > 0) {
-    log_warn("No historical logs - using market-anchored rates from prop lines")
-    player_rates <- build_market_anchored_rates(prop_lines)
-    ## Enrich team info from Sleeper injuries (which include team abbreviation)
-    if (nrow(injuries) > 0 && "team" %in% names(injuries) &&
-        "player_name" %in% names(injuries)) {
-      inj_teams <- injuries %>%
-        dplyr::select(player_name, inj_team = team) %>%
-        filter(!is.na(inj_team), nzchar(inj_team)) %>%
-        distinct(player_name, .keep_all = TRUE)
-      player_rates <- player_rates %>%
-        left_join(inj_teams, by = "player_name") %>%
-        mutate(team = coalesce(inj_team, team)) %>%
-        dplyr::select(-inj_team)
-      log_info("Enriched %d/%d players with team from Sleeper",
-               sum(!is.na(player_rates$team)), nrow(player_rates))
-    }
-    data_source <- "market-anchored (Odds API)"
-  } else {
-    log_error("No data available: no historical logs AND no prop lines for requested=%s (schedule date=%s)", date, schedule_date_used)
-    return(.empty_score_result(
-      schedule = schedule,
-      schedule_all = schedule_all,
-      team_markets_raw = team_markets,
-      status_counts = status_counts,
-      requested_date = date,
-      schedule_date_used = schedule_date_used,
-      availability_reason = "No games available. No playable game lines were returned."
-    ))
-  }
-
-  ## 6) Estimate global correlation matrix
-  corr_matrix <- estimate_correlation_matrix(logs)
-
-  ## 6a) Compute opponent defensive adjustments (B4)
-  opp_adjustments <- if (nrow(logs) > 0 && exists("compute_opponent_adjustments", mode = "function")) {
-    tryCatch(compute_opponent_adjustments(logs), error = function(e) {
-      log_warn("Opponent adjustment failed: %s", conditionMessage(e))
-      NULL
-    })
-  }
-
-  ## 6b) Detect back-to-backs (B4)
-  b2b_info <- if (exists("detect_back_to_backs", mode = "function")) {
-    tryCatch(detect_back_to_backs(schedule), error = function(e) NULL)
-  }
-
-  ## 7) Print data coverage report
-  print_data_coverage(schedule, prop_lines, player_rates, schedule_date_used, data_source)
 
   ## 8) Simulate each game
   results <- list()
@@ -3102,7 +3454,8 @@ score_games_today <- function(date = Sys.Date(),
       away_team = away
     )
 
-    if (isTRUE(live_mode) && "is_live" %in% names(schedule) && isTRUE(schedule$is_live[g])) {
+    if (isTRUE(live_ingame_enabled) && "is_live" %in% names(schedule) && isTRUE(schedule$is_live[g])) {
+      live_ingame_meta$live_games_simulated <- as.integer(live_ingame_meta$live_games_simulated %||% 0L) + 1L
       live_game_state <- tibble(
         game_id = gid,
         home_team = home,
@@ -3177,6 +3530,7 @@ score_games_today <- function(date = Sys.Date(),
     if (!is.null(g$live_team_market_probs) && nrow(g$live_team_market_probs) > 0) rows[[length(rows) + 1]] <- g$live_team_market_probs
     if (length(rows) > 0) bind_rows(rows)
   }))
+  live_ingame_meta$live_rows <- as.integer(nrow(live_market_table))
 
   list(
     results = results,
@@ -3185,6 +3539,7 @@ score_games_today <- function(date = Sys.Date(),
     player_rates = player_rates,
     team_market_table = team_market_table,
     live_market_table = live_market_table,
+    live_ingame_meta = live_ingame_meta,
     team_markets_raw = team_markets,
     team_market_health = team_market_health,
     prop_excluded_rows = if (exists("get_odds_api_prop_exclusions", mode = "function")) get_odds_api_prop_exclusions() else tibble(),
@@ -3192,7 +3547,8 @@ score_games_today <- function(date = Sys.Date(),
     status_counts = status_counts,
     requested_date = date,
     schedule_date_used = schedule_date_used,
-    availability_reason = NA_character_
+    availability_reason = NA_character_,
+    runtime_context_cache = runtime_context_meta
   )
 }
 

@@ -9,6 +9,7 @@
 #   Rscript run_day.R <YYYY-MM-DD> --unit_value_usd=50 --bankroll_units=200
 #   Rscript run_day.R <YYYY-MM-DD> --watch --poll_seconds=120 --max_cycles=0
 #   Rscript run_day.R <YYYY-MM-DD> --watch --live_game_state=live_games.csv --live_player_state=live_players.csv
+#   Rscript run_day.R <YYYY-MM-DD> --no_rollover   # strict historical date (no forward slate rollover)
 #
 # Output:
 #   HTML report in output/nba_latest.html (overwritten each run)
@@ -48,8 +49,13 @@ cli_poll_seconds <- .flag_value("poll_seconds")
 cli_max_cycles <- .flag_value("max_cycles")
 cli_live_game_state <- .flag_value("live_game_state")
 cli_live_player_state <- .flag_value("live_player_state")
+cli_no_rollover <- .has_flag("no_rollover")
+cli_allow_rollover <- .has_flag("allow_rollover")
 watch_mode <- .has_flag("watch")
 run_day_source_only <- tolower(Sys.getenv("RUN_DAY_SOURCE_ONLY", "false")) %in% c("1", "true", "yes")
+if (isTRUE(cli_no_rollover) && isTRUE(cli_allow_rollover)) {
+  stop("Cannot use both --no_rollover and --allow_rollover.")
+}
 
 source("config.R")
 
@@ -81,6 +87,10 @@ tryCatch(source("R/backtest_integrity.R"), error = function(e) {
 ## Source postgame accuracy pipeline
 tryCatch(source("R/postgame_accuracy.R"), error = function(e) {
   message("Note: Could not source postgame_accuracy.R: ", conditionMessage(e))
+})
+## Source daily evaluation contract (writes output/eval_latest.json)
+tryCatch(source("R/daily_eval_contract.R"), error = function(e) {
+  message("Note: Could not source daily_eval_contract.R: ", conditionMessage(e))
 })
 
 ## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
@@ -199,6 +209,26 @@ if (!isTRUE(run_day_source_only)) {
   source("NBAmarket.R")
 }
 
+allow_rollover_run <- TRUE
+allow_rollover_reason <- "default"
+if (isTRUE(cli_no_rollover)) {
+  allow_rollover_run <- FALSE
+  allow_rollover_reason <- "cli_no_rollover"
+} else if (isTRUE(cli_allow_rollover)) {
+  allow_rollover_run <- TRUE
+  allow_rollover_reason <- "cli_allow_rollover"
+} else if (isTRUE(user_supplied_date) && !isTRUE(watch_mode)) {
+  today_local <- as.Date(Sys.Date())
+  if (!is.na(run_date) && !is.na(today_local) && run_date < today_local) {
+    allow_rollover_run <- FALSE
+    allow_rollover_reason <- "auto_historical_date"
+    message(sprintf(
+      "Strict historical mode enabled automatically for %s (allow_rollover=FALSE). Use --allow_rollover to override.",
+      as.character(run_date)
+    ))
+  }
+}
+
 run_start <- proc.time()
 
 count_total_props <- function(results) {
@@ -224,7 +254,12 @@ latest_backtest_file <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESU
   files[order(finfo$mtime, decreasing = TRUE)][1]
 }
 
-.last_successful_cal_info <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+.last_successful_cal_info <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv"),
+                                      as_of_date = NULL) {
+  as_of_date <- suppressWarnings(as.Date(as_of_date))
+  if (length(as_of_date) != 1L || is.na(as_of_date)) {
+    as_of_date <- as.Date(Sys.time(), tz = "UTC")
+  }
   out <- list(
     has_success = FALSE,
     last_success_date = as.Date(NA),
@@ -261,7 +296,7 @@ latest_backtest_file <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESU
 
   out$has_success <- TRUE
   out$last_success_date <- row_date
-  out$days_since_last_success <- if (!is.na(row_date)) as.integer(as.Date(Sys.time(), tz = "UTC") - row_date) else NA_integer_
+  out$days_since_last_success <- if (!is.na(row_date)) as.integer(as_of_date - row_date) else NA_integer_
   out$resolved_rows_at_success <- if ("resolved_rows" %in% names(row)) suppressWarnings(as.integer(row$resolved_rows[[1]])) else NA_integer_
   out$train_rows_at_success <- if ("train_rows" %in% names(row)) suppressWarnings(as.integer(row$train_rows[[1]])) else NA_integer_
   out$timestamp_utc <- if ("timestamp_utc" %in% names(row)) as.character(row$timestamp_utc[[1]] %||% NA_character_) else NA_character_
@@ -271,10 +306,16 @@ latest_backtest_file <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESU
 
 should_trigger_proactive_recal <- function(backtest_meta,
                                            reactive_retrain_succeeded = FALSE,
-                                           log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+                                           log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv"),
+                                           as_of_date = NULL) {
+  as_of_date <- suppressWarnings(as.Date(as_of_date))
+  if (length(as_of_date) != 1L || is.na(as_of_date)) {
+    as_of_date <- as.Date(Sys.time(), tz = "UTC")
+  }
   out <- list(
     trigger = FALSE,
     reason = "Proactive recalibration disabled.",
+    as_of_date = as_of_date,
     current_resolved_rows = as.integer(NA),
     min_total_resolved = as.integer(if (exists("PROACTIVE_RECAL_MIN_TOTAL_RESOLVED")) PROACTIVE_RECAL_MIN_TOTAL_RESOLVED else 200L),
     min_new_resolved = as.integer(if (exists("PROACTIVE_RECAL_MIN_NEW_RESOLVED")) PROACTIVE_RECAL_MIN_NEW_RESOLVED else 50L),
@@ -312,7 +353,7 @@ should_trigger_proactive_recal <- function(backtest_meta,
     return(out)
   }
 
-  last_ok <- .last_successful_cal_info(log_file = log_file)
+  last_ok <- .last_successful_cal_info(log_file = log_file, as_of_date = as_of_date)
   out$last_success_date <- as.Date(last_ok$last_success_date %||% as.Date(NA))
   out$days_since_last_success <- suppressWarnings(as.integer(last_ok$days_since_last_success %||% NA_integer_))
   last_resolved <- suppressWarnings(as.integer(last_ok$resolved_rows_at_success %||% NA_integer_))
@@ -341,7 +382,8 @@ should_trigger_proactive_recal <- function(backtest_meta,
   }
 
   out$reason <- sprintf(
-    "No proactive trigger: days_since_last_success=%s (< %d) and new_resolved_since_last=%s (< %d)",
+    "No proactive trigger (as_of=%s): days_since_last_success=%s (< %d) and new_resolved_since_last=%s (< %d)",
+    as.character(as_of_date),
     ifelse(is.na(out$days_since_last_success), "NA", as.character(out$days_since_last_success)),
     stale_days,
     ifelse(is.na(out$new_resolved_since_last), "NA", as.character(out$new_resolved_since_last)),
@@ -965,7 +1007,8 @@ attempt_backfill_snapshots <- function(end_date,
         n_sim = as.integer(sims),
         force_refresh = FALSE,
         live_mode = FALSE,
-        hide_finished = FALSE
+        hide_finished = FALSE,
+        allow_rollover = FALSE
       ),
       error = function(e) NULL
     )
@@ -1162,6 +1205,12 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       as.integer(cycle_idx),
       ifelse(isTRUE(force_refresh_cycle), "force_refresh", "cache_allowed")
     )
+    log_info(
+      "Cycle %d rollover mode: allow_rollover=%s (%s)",
+      as.integer(cycle_idx),
+      as.character(isTRUE(allow_rollover_run)),
+      as.character(allow_rollover_reason %||% "unspecified")
+    )
   }
 
   results <- score_games_today(
@@ -1169,7 +1218,8 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     n_sim = SIMULATION_COUNT,
     force_refresh = isTRUE(force_refresh_cycle),
     live_mode = live_mode,
-    hide_finished = LIVE_HIDE_FINISHED_GAMES
+    hide_finished = LIVE_HIDE_FINISHED_GAMES,
+    allow_rollover = isTRUE(allow_rollover_run)
   )
   score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
@@ -1385,7 +1435,8 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       n_sim = SIMULATION_COUNT,
       force_refresh = isTRUE(force_refresh_cycle),
       live_mode = live_mode,
-      hide_finished = LIVE_HIDE_FINISHED_GAMES
+      hide_finished = LIVE_HIDE_FINISHED_GAMES,
+      allow_rollover = isTRUE(allow_rollover_run)
     )
     score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
     if (nrow(live_games_input) > 0) {
@@ -1441,7 +1492,8 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     proactive_retrain_info$previous_calibration_resolved_rows <- suppressWarnings(as.integer(proactive_prev_cal$resolved_rows_at_success %||% NA_integer_))
     proactive_decision <- should_trigger_proactive_recal(
       backtest_meta = backtest_meta,
-      reactive_retrain_succeeded = isTRUE(retrain_info$attempted) && isTRUE(retrain_info$success)
+      reactive_retrain_succeeded = isTRUE(retrain_info$attempted) && isTRUE(retrain_info$success),
+      as_of_date = as.Date(schedule_date_used %||% run_date)
     )
     proactive_retrain_info$reason <- as.character(proactive_decision$reason %||% "")
     if (isTRUE(proactive_decision$trigger)) {
@@ -1504,7 +1556,8 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
           n_sim = SIMULATION_COUNT,
           force_refresh = isTRUE(force_refresh_cycle),
           live_mode = live_mode,
-          hide_finished = LIVE_HIDE_FINISHED_GAMES
+          hide_finished = LIVE_HIDE_FINISHED_GAMES,
+          allow_rollover = isTRUE(allow_rollover_run)
         )
         score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
         if (nrow(live_games_input) > 0) {
@@ -1539,7 +1592,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
         message(sprintf("Proactive recalibration failed: %s", proactive_retrain_info$message))
       }
     } else {
-      message(sprintf("Proactive recalibration not triggered: %s", proactive_retrain_info$reason))
+      message(sprintf("Proactive recalibration check (info): not triggered. %s", proactive_retrain_info$reason))
     }
   } else {
     proactive_retrain_info$reason <- "No games available."
@@ -1597,11 +1650,35 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   tryCatch({
     if (exists("postgame_cumulative_from_backtest", mode = "function")) {
       results$cumulative_accuracy <- postgame_cumulative_from_backtest(
-        backtest_file = backtest_meta$file %||% latest_backtest_file()
+        backtest_file = backtest_meta$file %||% latest_backtest_file(),
+        as_of_date = as.Date(results$requested_date %||% run_date)
       )
     }
   }, error = function(e) {
     message(sprintf("Cumulative accuracy computation failed: %s", conditionMessage(e)))
+  })
+
+  ## Daily evaluation/statistics contract (must refresh regardless of today's slate).
+  eval_stamp <- NULL
+  tryCatch({
+    if (exists("daily_stats_update", mode = "function")) {
+      keep_history <- tolower(Sys.getenv("EVAL_KEEP_HISTORY", unset = "false")) %in% c("1", "true", "yes")
+      hist_ret <- suppressWarnings(as.integer(Sys.getenv("EVAL_HISTORY_RETENTION", unset = "200")))
+      if (is.na(hist_ret) || hist_ret < 1L) hist_ret <- 200L
+      eval_stamp <- daily_stats_update(
+        run_date = as.Date(schedule_date_used %||% run_date),
+        output_dir = OUTPUT_DIR,
+        backtest_file = backtest_meta$file %||% latest_backtest_file(),
+        backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+        refresh_backtest = isTRUE(no_games_available) || is.na(backtest_meta$file %||% NA_character_),
+        keep_history = keep_history,
+        history_retention = hist_ret,
+        log_fn = function(msg) message(msg)
+      )
+      results$eval_latest_meta <- eval_stamp
+    }
+  }, error = function(e) {
+    message(sprintf("Daily evaluation refresh failed: %s", conditionMessage(e)))
   })
 
   run_ts_now <- Sys.time()
@@ -1626,6 +1703,12 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     backtest_rows = as.integer(backtest_meta$rows %||% 0L),
     backtest_resolved_rows = as.integer(backtest_meta$resolved_rows %||% 0L),
     backtest_resolved_non_push = as.integer(backtest_meta$resolved_non_push %||% backtest_meta$resolved_rows %||% 0L),
+    evaluation_generated_utc = as.character((eval_stamp %||% list())$generated_utc %||% NA_character_),
+    evaluation_window_start = as.character((eval_stamp %||% list())$eval_window_start %||% NA_character_),
+    evaluation_window_end = as.character((eval_stamp %||% list())$eval_window_end %||% NA_character_),
+    evaluation_latest_resolved_archive_date = as.character((eval_stamp %||% list())$latest_resolved_archive_date %||% NA_character_),
+    evaluation_lag_vs_latest_resolved_days = suppressWarnings(as.integer((eval_stamp %||% list())$lag_vs_latest_resolved_days %||% NA_integer_)),
+    evaluation_no_new_resolved_rows_reason = as.character((eval_stamp %||% list())$no_new_resolved_rows_reason %||% ""),
     proactive_recal_ran = isTRUE(proactive_retrain_info$attempted) && isTRUE(proactive_retrain_info$success),
     proactive_recal_triggered = isTRUE(proactive_retrain_info$triggered),
     proactive_recal_reason = as.character(proactive_retrain_info$reason %||% ""),
@@ -1636,6 +1719,8 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     proactive_recal_artifact_index = as.character(proactive_retrain_info$artifact_index_file %||% NA_character_),
     proactive_recal_artifact_hash = as.character(proactive_retrain_info$artifact_index_hash %||% NA_character_),
     proactive_recal_rescored = isTRUE(proactive_retrain_info$rescored_with_updated_calibration),
+    allow_rollover = isTRUE(allow_rollover_run),
+    allow_rollover_reason = as.character(allow_rollover_reason %||% ""),
     meta_status = "ok",
     meta_note = ""
   )

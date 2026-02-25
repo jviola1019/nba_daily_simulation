@@ -243,6 +243,13 @@ ODDS_STALENESS_TTL_MINUTES <- 15
 PROP_MISSING_TIMESTAMP_FORCE_STALE <- TRUE
 ## Hide completed/final games from active report tables
 LIVE_HIDE_FINISHED_GAMES <- TRUE
+## Compute Live In-Game simulations even in non-watch runs when games are in progress.
+## This does not change watch-loop behavior; it only enables the live completion model
+## during normal scheduled runs so the website stays current on active slates.
+LIVE_IN_GAME_ENABLE_STANDARD_RUNS <- TRUE
+## Refresh prop lines for currently live events as late as possible (after logs/rates)
+## to reduce line-age in the Live In-Game panel without affecting slate discovery logic.
+LIVE_IN_GAME_REFRESH_PROPS_LATE <- TRUE
 
 ## NBA player prop market keys for The Odds API
 ODDS_API_MARKETS <- c("player_points", "player_rebounds", "player_assists")
@@ -538,6 +545,11 @@ SYNTHETIC_HISTORICAL_MIN_GAMES <- 5L
 ## Watch mode defaults
 WATCH_POLL_SECONDS_DEFAULT <- 120
 WATCH_MAX_CYCLES_DEFAULT <- 0   # 0 = run until no active games remain
+LIVE_REFRESH_SECONDS <- 60L
+LIVE_LOOP_MAX_CYCLES_DEFAULT <- 0L
+## In-process heavy-context cache (logs/rates/correlation) for lightweight live loop.
+## Live markets/lines are still fetched fresh each cycle.
+LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS <- 900L
 
 ## Always-on site: injury cache refresh interval (minutes).
 ## In serve mode, force injury re-fetch after this many minutes even if
@@ -583,6 +595,7 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
 .validate_config <- function() {
   errors <- character(0)
   warnings <- character(0)
+  infos <- character(0)
 
   if (!is.numeric(SIMULATION_COUNT) || SIMULATION_COUNT < 1000) {
     errors <- c(errors, sprintf("SIMULATION_COUNT=%s is too low. Minimum 1000.", SIMULATION_COUNT))
@@ -699,11 +712,26 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.logical(LIVE_HIDE_FINISHED_GAMES) || length(LIVE_HIDE_FINISHED_GAMES) != 1) {
     errors <- c(errors, sprintf("LIVE_HIDE_FINISHED_GAMES=%s is invalid. Must be TRUE/FALSE.", LIVE_HIDE_FINISHED_GAMES))
   }
+  if (!is.logical(LIVE_IN_GAME_ENABLE_STANDARD_RUNS) || length(LIVE_IN_GAME_ENABLE_STANDARD_RUNS) != 1) {
+    errors <- c(errors, sprintf("LIVE_IN_GAME_ENABLE_STANDARD_RUNS=%s is invalid. Must be TRUE/FALSE.", LIVE_IN_GAME_ENABLE_STANDARD_RUNS))
+  }
+  if (!is.logical(LIVE_IN_GAME_REFRESH_PROPS_LATE) || length(LIVE_IN_GAME_REFRESH_PROPS_LATE) != 1) {
+    errors <- c(errors, sprintf("LIVE_IN_GAME_REFRESH_PROPS_LATE=%s is invalid. Must be TRUE/FALSE.", LIVE_IN_GAME_REFRESH_PROPS_LATE))
+  }
   if (!is.numeric(WATCH_POLL_SECONDS_DEFAULT) || WATCH_POLL_SECONDS_DEFAULT < 15) {
     warnings <- c(warnings, sprintf("WATCH_POLL_SECONDS_DEFAULT=%s is low. Recommend >= 15 to avoid request churn.", WATCH_POLL_SECONDS_DEFAULT))
   }
   if (!is.numeric(WATCH_MAX_CYCLES_DEFAULT) || WATCH_MAX_CYCLES_DEFAULT < 0) {
     errors <- c(errors, sprintf("WATCH_MAX_CYCLES_DEFAULT=%s is invalid. Must be >= 0.", WATCH_MAX_CYCLES_DEFAULT))
+  }
+  if (!is.numeric(LIVE_REFRESH_SECONDS) || LIVE_REFRESH_SECONDS < 15) {
+    warnings <- c(warnings, sprintf("LIVE_REFRESH_SECONDS=%s is low. Recommend >= 15 to avoid request churn.", LIVE_REFRESH_SECONDS))
+  }
+  if (!is.numeric(LIVE_LOOP_MAX_CYCLES_DEFAULT) || LIVE_LOOP_MAX_CYCLES_DEFAULT < 0) {
+    errors <- c(errors, sprintf("LIVE_LOOP_MAX_CYCLES_DEFAULT=%s is invalid. Must be >= 0.", LIVE_LOOP_MAX_CYCLES_DEFAULT))
+  }
+  if (!is.numeric(LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS) || LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS < 0) {
+    errors <- c(errors, sprintf("LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS=%s is invalid. Must be >= 0.", LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS))
   }
   if (!is.numeric(LIVE_BASE_PPM) || LIVE_BASE_PPM <= 0) {
     errors <- c(errors, sprintf("LIVE_BASE_PPM=%s is invalid. Must be > 0.", LIVE_BASE_PPM))
@@ -970,11 +998,14 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
                                     ENSEMBLE_CALIBRATION_FILE))
   }
   if (!nzchar(ODDS_API_KEY)) {
-    warnings <- c(warnings,
+    infos <- c(infos,
       "ODDS_API_KEY not set. Set via .env file or ODDS_API_KEY env var.",
       "Sign up free at https://the-odds-api.com (500 requests/month)")
   }
 
+  if (length(infos) > 0) {
+    for (i in infos) message("CONFIG INFO: ", i)
+  }
   if (length(warnings) > 0) {
     for (w in warnings) warning(w, call. = FALSE)
   }
@@ -1007,5 +1038,6 @@ if (interactive() || getOption("nba_sim.show_config", default = FALSE)) {
   cat(sprintf("  Publish gate:    %s\n", ifelse(PUBLISH_REQUIRE_COMPLETE_DATA, "TRUE", "FALSE")))
   cat(sprintf("  Live hide final: %s\n", ifelse(LIVE_HIDE_FINISHED_GAMES, "TRUE", "FALSE")))
   cat(sprintf("  Watch poll sec:  %d\n", WATCH_POLL_SECONDS_DEFAULT))
+  cat(sprintf("  Live refresh sec:%d\n", as.integer(LIVE_REFRESH_SECONDS)))
   cat("============================================\n\n")
 }

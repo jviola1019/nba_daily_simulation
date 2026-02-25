@@ -91,6 +91,69 @@ test_that("should_trigger_proactive_recal fires on stale successful calibration"
   expect_match(tolower(out$reason), "stale")
 })
 
+test_that("should_trigger_proactive_recal uses as_of_date (not wall clock) for staleness", {
+  state <- .source_run_day_source_only_for_tests()
+  on.exit(.restore_run_day_source_only_for_tests(state), add = TRUE)
+  skip_if_not(exists("should_trigger_proactive_recal", mode = "function"))
+
+  td <- tempfile("pro_recal_asof_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  log_file <- file.path(td, "retraining_log.csv")
+
+  .write_retrain_log_fixture(log_file, list(
+    timestamp_utc = "2026-02-20T12:00:00Z",
+    backtest_file = "backtest/results/walk_forward_test.csv",
+    success = TRUE,
+    models = 3L,
+    train_rows = 500L,
+    resolved_rows = 240L,
+    push_rows = 20L,
+    push_rate = 0.08,
+    rolling_from = "2026-01-01",
+    span_days = 45L,
+    is_skip = FALSE,
+    skip_reason = NA_character_,
+    pending_due_span = FALSE,
+    event_type = "retrain_attempt",
+    message = "Retraining completed: 3 gating calibration model(s) fit."
+  ))
+
+  old_vals <- list(
+    enabled = PROACTIVE_RECAL_ENABLED,
+    min_new = PROACTIVE_RECAL_MIN_NEW_RESOLVED,
+    min_total = PROACTIVE_RECAL_MIN_TOTAL_RESOLVED,
+    stale_days = PROACTIVE_RECAL_STALE_DAYS
+  )
+  on.exit({
+    assign("PROACTIVE_RECAL_ENABLED", old_vals$enabled, envir = .GlobalEnv)
+    assign("PROACTIVE_RECAL_MIN_NEW_RESOLVED", old_vals$min_new, envir = .GlobalEnv)
+    assign("PROACTIVE_RECAL_MIN_TOTAL_RESOLVED", old_vals$min_total, envir = .GlobalEnv)
+    assign("PROACTIVE_RECAL_STALE_DAYS", old_vals$stale_days, envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("PROACTIVE_RECAL_ENABLED", TRUE, envir = .GlobalEnv)
+  assign("PROACTIVE_RECAL_MIN_NEW_RESOLVED", 999L, envir = .GlobalEnv)
+  assign("PROACTIVE_RECAL_MIN_TOTAL_RESOLVED", 200L, envir = .GlobalEnv)
+  assign("PROACTIVE_RECAL_STALE_DAYS", 3L, envir = .GlobalEnv)
+
+  out_recent <- should_trigger_proactive_recal(
+    backtest_meta = list(resolved_non_push = 300L),
+    log_file = log_file,
+    as_of_date = as.Date("2026-02-21")
+  )
+  expect_false(isTRUE(out_recent$trigger))
+  expect_equal(as.integer(out_recent$days_since_last_success %||% NA_integer_), 1L)
+  expect_match(out_recent$reason, "as_of=2026-02-21", fixed = TRUE)
+
+  out_stale <- should_trigger_proactive_recal(
+    backtest_meta = list(resolved_non_push = 300L),
+    log_file = log_file,
+    as_of_date = as.Date("2026-02-24")
+  )
+  expect_true(isTRUE(out_stale$trigger))
+  expect_equal(as.integer(out_stale$days_since_last_success %||% NA_integer_), 4L)
+})
+
 test_that("should_trigger_proactive_recal fires on new resolved rows since last success", {
   state <- .source_run_day_source_only_for_tests()
   on.exit(.restore_run_day_source_only_for_tests(state), add = TRUE)
