@@ -912,6 +912,7 @@ test_that("load_team_markets_multi_source combines and honors include_all toggle
   old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
   old_sources <- if (exists("GAME_LINE_SOURCES", inherits = TRUE)) get("GAME_LINE_SOURCES", envir = .GlobalEnv) else c("odds_api", "espn")
   old_books <- if (exists("ODDS_API_BOOKMAKERS", inherits = TRUE)) get("ODDS_API_BOOKMAKERS", envir = .GlobalEnv) else c("draftkings", "fanduel")
+  old_stop_first <- if (exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", inherits = TRUE)) get("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", envir = .GlobalEnv) else FALSE
 
   on.exit({
     assign("theodds_load_team_markets", old_odds, envir = .GlobalEnv)
@@ -919,10 +920,12 @@ test_that("load_team_markets_multi_source combines and honors include_all toggle
     assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
     assign("GAME_LINE_SOURCES", old_sources, envir = .GlobalEnv)
     assign("ODDS_API_BOOKMAKERS", old_books, envir = .GlobalEnv)
+    assign("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", old_stop_first, envir = .GlobalEnv)
   }, add = TRUE)
 
   assign("GAME_LINE_SOURCES", c("odds_api", "espn"), envir = .GlobalEnv)
   assign("ODDS_API_BOOKMAKERS", c("draftkings", "fanduel"), envir = .GlobalEnv)
+  assign("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", FALSE, envir = .GlobalEnv)
 
   assign("theodds_load_team_markets", function(...) {
     tibble::tibble(
@@ -953,6 +956,67 @@ test_that("load_team_markets_multi_source combines and honors include_all toggle
   out_best <- load_team_markets_multi_source(date = as.Date("2099-12-25"))
   expect_true(nrow(out_best) == 1)
   expect_equal(tolower(out_best$source[[1]]), "odds_api")
+})
+
+test_that("load_team_markets_multi_source can stop after first successful source to avoid paid API fallback call", {
+  skip_if_not(exists("load_team_markets_multi_source", mode = "function"))
+  skip_if_not(exists("theodds_load_team_markets", mode = "function"))
+  skip_if_not(exists("espn_load_team_markets", mode = "function"))
+
+  old_odds <- get("theodds_load_team_markets", mode = "function")
+  old_espn <- get("espn_load_team_markets", mode = "function")
+  old_sources <- if (exists("GAME_LINE_SOURCES", inherits = TRUE)) get("GAME_LINE_SOURCES", envir = .GlobalEnv) else c("espn", "odds_api")
+  old_keep <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES", inherits = TRUE)) get("INCLUDE_ALL_BOOKMAKER_LINES", envir = .GlobalEnv) else TRUE
+  old_stop_first <- if (exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", inherits = TRUE)) get("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", envir = .GlobalEnv) else FALSE
+
+  on.exit({
+    assign("theodds_load_team_markets", old_odds, envir = .GlobalEnv)
+    assign("espn_load_team_markets", old_espn, envir = .GlobalEnv)
+    assign("GAME_LINE_SOURCES", old_sources, envir = .GlobalEnv)
+    assign("INCLUDE_ALL_BOOKMAKER_LINES", old_keep, envir = .GlobalEnv)
+    assign("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", old_stop_first, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  calls <- new.env(parent = emptyenv())
+  calls$espn <- 0L
+  calls$odds <- 0L
+
+  assign("GAME_LINE_SOURCES", c("espn", "odds_api"), envir = .GlobalEnv)
+  assign("INCLUDE_ALL_BOOKMAKER_LINES", TRUE, envir = .GlobalEnv)
+  assign("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS", TRUE, envir = .GlobalEnv)
+
+  assign("espn_load_team_markets", function(...) {
+    calls$espn <- calls$espn + 1L
+    tibble::tibble(
+      event_id = "evt1", game_id = "evt1",
+      commence_time_utc = "2099-12-25T00:00:00Z",
+      home_team = "BOS", away_team = "MIA",
+      market_type = "h2h", side = "home", line = NA_real_, odds = -120,
+      bookmaker = "Draft Kings", last_update_utc = "2099-12-25T00:00:00Z", source = "espn_scoreboard_odds"
+    )
+  }, envir = .GlobalEnv)
+  assign("theodds_load_team_markets", function(...) {
+    calls$odds <- calls$odds + 1L
+    tibble::tibble(
+      event_id = "evt1", game_id = "evt1",
+      commence_time_utc = "2099-12-25T00:00:00Z",
+      home_team = "BOS", away_team = "MIA",
+      market_type = "h2h", side = "home", line = NA_real_, odds = -118,
+      bookmaker = "draftkings", last_update_utc = "2099-12-25T00:00:00Z", source = "odds_api"
+    )
+  }, envir = .GlobalEnv)
+
+  out <- load_team_markets_multi_source(date = as.Date("2099-12-25"))
+  expect_equal(calls$espn, 1L)
+  expect_equal(calls$odds, 0L)
+  expect_equal(nrow(out), 1L)
+  expect_equal(tolower(as.character(out$source[[1]])), "espn_scoreboard_odds")
+
+  health <- attr(out, "team_market_health")
+  expect_true(is.list(health))
+  expect_equal(as.character(health$primary_source), "espn")
+  expect_equal(as.character(health$selected_source), "espn")
+  expect_true(grepl("skipped_after_success=odds_api", as.character(health$detail), fixed = TRUE))
 })
 
 test_that("load_team_markets_multi_source aligns ESPN IDs to active schedule IDs", {

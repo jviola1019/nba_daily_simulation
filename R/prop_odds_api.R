@@ -1430,7 +1430,14 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
 
   batches <- list()
   source_rows <- setNames(rep(0L, length(src_order)), src_order)
+  stop_on_first_success <- if (exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS")) {
+    isTRUE(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS)
+  } else {
+    FALSE
+  }
+  attempted_sources <- character(0)
   for (src in src_order) {
+    attempted_sources <- c(attempted_sources, src)
     dat <- switch(
       src,
       odds_api = tryCatch(
@@ -1457,14 +1464,31 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
     )
     dat <- .align_market_ids(dat, schedule = schedule, event_ids = event_ids)
     source_rows[[src]] <- if (!is.null(dat)) nrow(dat) else 0L
-    if (!is.null(dat) && nrow(dat) > 0) batches[[length(batches) + 1L]] <- dat
+    if (!is.null(dat) && nrow(dat) > 0) {
+      batches[[length(batches) + 1L]] <- dat
+      if (isTRUE(stop_on_first_success)) {
+        break
+      }
+    }
   }
 
   primary_src <- as.character(src_order[[1]])
   hit_idx <- which(source_rows > 0)
   selected_src <- if (length(hit_idx) > 0) as.character(names(source_rows)[hit_idx[[1]]]) else NA_character_
   rows_detail <- paste(sprintf("%s=%d", names(source_rows), as.integer(source_rows)), collapse = ";")
-  team_status <- suppressWarnings(as.integer(get_odds_api_last_team_status() %||% NA_integer_))
+  if (length(attempted_sources) < length(src_order)) {
+    skipped <- setdiff(src_order, attempted_sources)
+    rows_detail <- paste0(
+      rows_detail,
+      sprintf("; attempted=%s", paste(attempted_sources, collapse = ",")),
+      sprintf("; skipped_after_success=%s", paste(skipped, collapse = ","))
+    )
+  }
+  team_status <- if ("odds_api" %in% attempted_sources) {
+    suppressWarnings(as.integer(get_odds_api_last_team_status() %||% NA_integer_))
+  } else {
+    NA_integer_
+  }
   auth_401 <- !is.na(team_status) && team_status == 401L
 
   if (length(batches) == 0) {

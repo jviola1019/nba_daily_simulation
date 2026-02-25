@@ -319,6 +319,11 @@ MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
 ## TEAM MARKET MODEL
 ## =============================================================================
 
+## Team-market ingestion behavior: stop after first successful configured
+## source (config defaults to ESPN first) to avoid unnecessary paid-API calls
+## and reduce live-run latency. Set FALSE only when explicitly auditing merges.
+TEAM_MARKETS_STOP_ON_FIRST_SUCCESS <- TRUE
+
 ## Standard deviation for Normal team total simulation
 TEAM_TOTAL_SD <- 12.0
 
@@ -681,6 +686,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
     if (length(bad_sources) > 0) {
       errors <- c(errors, sprintf("GAME_LINE_SOURCES has unsupported source(s): %s", paste(bad_sources, collapse = ", ")))
     }
+  }
+  if (!is.logical(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS) || length(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS) != 1) {
+    errors <- c(errors, sprintf("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS=%s is invalid. Must be TRUE/FALSE.", TEAM_MARKETS_STOP_ON_FIRST_SUCCESS))
   }
   if (!is.logical(REQUIRE_HISTORICAL_LOGS) || length(REQUIRE_HISTORICAL_LOGS) != 1) {
     errors <- c(errors, sprintf("REQUIRE_HISTORICAL_LOGS=%s is invalid. Must be TRUE/FALSE.", REQUIRE_HISTORICAL_LOGS))
