@@ -179,3 +179,115 @@ test_that("score_team_markets generates rows for team markets", {
   expect_true(nrow(out) >= 4)
   expect_true(all(c("market_prob", "model_prob", "blended_prob", "ev", "stake_units", "stake_usd") %in% names(out)))
 })
+
+test_that("score_team_markets normalizes team points when projected minutes exceed 240", {
+  skip_if_not(exists("score_team_markets", mode = "function"))
+
+  n_sim <- 100L
+  game_result <- list(
+    sim_list = list(
+      h1 = cbind(points = rep(120, n_sim)),
+      a1 = cbind(points = rep(120, n_sim))
+    )
+  )
+  game_players <- data.frame(
+    player_id = c("h1", "a1"),
+    team = c("BOS", "LAL"),
+    projected_minutes = c(300, 300),
+    stringsAsFactors = FALSE
+  )
+  team_markets <- data.frame(
+    event_id = rep("evt_norm", 2),
+    game_id = rep("evt_norm", 2),
+    home_team = rep("BOS", 2),
+    away_team = rep("LAL", 2),
+    market_type = c("totals", "totals"),
+    side = c("over", "under"),
+    line = c(210.5, 210.5),
+    odds = c(-110, -110),
+    bookmaker = "draftkings",
+    last_update_utc = sprintf("%sT18:00:00Z", format(as.Date(Sys.Date() - 1), "%Y-%m-%d")),
+    source = "odds_api",
+    stringsAsFactors = FALSE
+  )
+
+  out <- score_team_markets(
+    game_result = game_result,
+    game_players = game_players,
+    team_markets = team_markets,
+    home_team = "BOS",
+    away_team = "LAL"
+  )
+
+  over_row <- subset(out, market_type == "totals" & side == "over")
+  under_row <- subset(out, market_type == "totals" & side == "under")
+  expect_equal(nrow(over_row), 1L)
+  expect_equal(nrow(under_row), 1L)
+  ## Raw total would be 240 > 210.5, but normalized by 240/300 per team gives 192 < 210.5.
+  expect_lt(as.numeric(over_row$raw_model_prob[[1]]), 0.01)
+  expect_gt(as.numeric(under_row$raw_model_prob[[1]]), 0.99)
+})
+
+test_that("injury roster reconciliation updates registry and runtime team labels", {
+  skip_if_not(exists(".reconcile_injury_registry", mode = "function"))
+  skip_if_not(exists(".override_teams_from_injuries", mode = "function"))
+  skip_if_not(exists("load_player_registry", mode = "function"))
+
+  tmp_dir <- tempfile("registry_injury_reconcile_")
+  dir.create(tmp_dir, recursive = TRUE)
+  old_players <- get(".registry_players_path", envir = .GlobalEnv)
+  old_teams <- get(".registry_teams_path", envir = .GlobalEnv)
+  assign(".registry_players_path", file.path(tmp_dir, "registry_players.csv"), envir = .GlobalEnv)
+  assign(".registry_teams_path", file.path(tmp_dir, "registry_teams.csv"), envir = .GlobalEnv)
+  on.exit({
+    assign(".registry_players_path", old_players, envir = .GlobalEnv)
+    assign(".registry_teams_path", old_teams, envir = .GlobalEnv)
+    unlink(tmp_dir, recursive = TRUE, force = TRUE)
+  }, add = TRUE)
+
+  ## Seed registry with an older team assignment for the same source player id.
+  seed <- tibble::tibble(
+    player_id = "9001",
+    player_name = "Move Guy",
+    player_name_norm = "move guy",
+    team = "BOS",
+    source_player_id = "9001",
+    id_source = "upstream_source_id",
+    first_seen_utc = "2026-02-01T00:00:00Z",
+    last_seen_utc = "2026-02-01T00:00:00Z"
+  )
+  save_player_registry(seed)
+
+  injuries <- tibble::tibble(
+    player_id = "9001",
+    player_name = "Move Guy",
+    team = "LAL",
+    injury_status = "Active",
+    availability = 1.0
+  )
+  inj_out <- .reconcile_injury_registry(injuries)
+  reg_out <- load_player_registry()
+
+  expect_equal(as.character(inj_out$team[[1]]), "LAL")
+  expect_true(any(as.character(reg_out$player_id) == "9001"))
+  expect_equal(as.character(reg_out$team[match("9001", reg_out$player_id)]), "LAL")
+
+  prop_lines <- tibble::tibble(
+    player_id = "9001",
+    player_name = "Move Guy",
+    team = "BOS",
+    stat = "points",
+    line = 20.5
+  )
+  player_rates <- tibble::tibble(
+    player_id = "9001",
+    player_name = "Move Guy",
+    team = "BOS",
+    projected_minutes = 30
+  )
+
+  prop_out <- .override_teams_from_injuries(prop_lines, inj_out, df_label = "prop_lines")
+  rates_out <- .override_teams_from_injuries(player_rates, inj_out, df_label = "player_rates")
+  expect_equal(as.character(prop_out$team[[1]]), "LAL")
+  expect_equal(as.character(rates_out$team[[1]]), "LAL")
+})

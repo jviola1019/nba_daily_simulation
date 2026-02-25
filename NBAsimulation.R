@@ -464,6 +464,77 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   as.numeric(avail)
 }
 
+.normalize_runtime_team_abbrev <- function(team_vec) {
+  t <- as.character(team_vec %||% NA_character_)
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    t <- nba_team_to_abbrev(t)
+  }
+  t <- toupper(trimws(as.character(t)))
+  t[!nzchar(t)] <- NA_character_
+  t
+}
+
+.reconcile_injury_registry <- function(injuries) {
+  out <- as_tibble(injuries %||% tibble())
+  if (nrow(out) == 0) return(out)
+  if (!"player_name" %in% names(out) || !"team" %in% names(out)) return(out)
+  if (!"player_id" %in% names(out)) out$player_id <- NA_character_
+  if (exists("resolve_player_ids", mode = "function")) {
+    out <- tryCatch(
+      resolve_player_ids(out, player_name_col = "player_name", team_col = "team", source_player_id_col = "player_id"),
+      error = function(e) {
+        log_warn("Injury registry reconciliation failed: %s", conditionMessage(e))
+        out
+      }
+    )
+  }
+  out$team <- .normalize_runtime_team_abbrev(out$team)
+  out
+}
+
+.override_teams_from_injuries <- function(df, injuries, df_label = "data", require_columns = c("player_id", "team")) {
+  out <- as_tibble(df %||% tibble())
+  inj <- as_tibble(injuries %||% tibble())
+  if (nrow(out) == 0 || nrow(inj) == 0) return(out)
+  if (!all(require_columns %in% names(out))) return(out)
+  if (!all(c("player_id", "team") %in% names(inj))) return(out)
+
+  inj_map <- inj %>%
+    transmute(
+      player_id = as.character(player_id),
+      inj_team = .normalize_runtime_team_abbrev(team)
+    ) %>%
+    filter(!is.na(player_id), nzchar(player_id), !is.na(inj_team), nzchar(inj_team)) %>%
+    distinct(player_id, .keep_all = TRUE)
+  if (nrow(inj_map) == 0) return(out)
+
+  if (!"team" %in% names(out)) return(out)
+  out <- out %>%
+    mutate(
+      player_id = as.character(player_id),
+      team = .normalize_runtime_team_abbrev(team)
+    ) %>%
+    left_join(inj_map, by = "player_id")
+
+  changed_n <- sum(!is.na(out$inj_team) & !is.na(out$team) & out$team != out$inj_team, na.rm = TRUE)
+  filled_n <- sum(!is.na(out$inj_team) & (is.na(out$team) | !nzchar(out$team)), na.rm = TRUE)
+  matched_n <- sum(!is.na(out$inj_team), na.rm = TRUE)
+  out <- out %>%
+    mutate(team = dplyr::coalesce(inj_team, team)) %>%
+    dplyr::select(-inj_team)
+
+  if ((changed_n + filled_n) > 0) {
+    log_info(
+      "Roster team reconciliation (%s): matched=%d changed=%d filled_missing=%d",
+      as.character(df_label),
+      as.integer(matched_n),
+      as.integer(changed_n),
+      as.integer(filled_n)
+    )
+  }
+  out
+}
+
 .load_espn_injuries <- function() {
   enabled <- if (exists("INJURY_ENABLE_ESPN_OVERRIDE")) isTRUE(INJURY_ENABLE_ESPN_OVERRIDE) else TRUE
   if (!isTRUE(enabled)) {
@@ -591,7 +662,8 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
   if (!force_refresh && file.exists(cache_file) &&
       check_data_freshness(cache_file, SLEEPER_CACHE_EXPIRY_HOURS)) {
     log_debug("Loading injuries from cache")
-    return(readRDS(cache_file))
+    cached_inj <- tryCatch(readRDS(cache_file), error = function(e) tibble())
+    return(.reconcile_injury_registry(cached_inj))
   }
 
   injuries <- tryCatch({
@@ -624,11 +696,14 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
     ## Fallback to stale cache
     if (file.exists(cache_file)) {
       log_warn("Using stale injury cache")
-      return(readRDS(cache_file))
+      stale_inj <- tryCatch(readRDS(cache_file), error = function(e) tibble())
+      return(.reconcile_injury_registry(stale_inj))
     }
     log_warn("No injury data available; returning empty frame")
     tibble(player_id = character(), injury_status = character(), availability = numeric())
   })
+
+  injuries <- .reconcile_injury_registry(injuries)
 
   ## Cache result
   tryCatch(saveRDS(injuries, cache_file), error = function(e) {
@@ -1590,6 +1665,37 @@ score_team_markets <- function(game_result,
     pts <- as.numeric(sims[, "points"])
     if (identical(tm, home_team)) home_points <- home_points + pts
     if (identical(tm, away_team)) away_points <- away_points + pts
+  }
+
+  ## Team-market normalization: player simulations can over-allocate total team minutes
+  ## because prop scoring does not enforce a strict 240-minute team budget. Normalize
+  ## only the aggregated team-market points so team totals/spreads remain consistent
+  ## with a plausible full-game minutes cap while preserving player-level prop outputs.
+  if ("projected_minutes" %in% names(game_players)) {
+    target_team_minutes <- 240
+    mins_tbl <- game_players %>%
+      transmute(
+        team = as.character(team),
+        projected_minutes = suppressWarnings(as.numeric(projected_minutes))
+      ) %>%
+      filter(!is.na(projected_minutes), is.finite(projected_minutes), projected_minutes > 0) %>%
+      group_by(team) %>%
+      summarise(team_projected_minutes = sum(projected_minutes, na.rm = TRUE), .groups = "drop")
+    home_team_minutes <- suppressWarnings(as.numeric(mins_tbl$team_projected_minutes[match(home_team, mins_tbl$team)]))
+    away_team_minutes <- suppressWarnings(as.numeric(mins_tbl$team_projected_minutes[match(away_team, mins_tbl$team)]))
+    home_scale <- if (is.finite(home_team_minutes) && home_team_minutes > target_team_minutes) target_team_minutes / home_team_minutes else 1.0
+    away_scale <- if (is.finite(away_team_minutes) && away_team_minutes > target_team_minutes) target_team_minutes / away_team_minutes else 1.0
+    home_scale <- pmax(pmin(home_scale, 1.0), 0.5)
+    away_scale <- pmax(pmin(away_scale, 1.0), 0.5)
+    if (home_scale < 0.999 || away_scale < 0.999) {
+      log_info(
+        "Team-market points normalized to 240m budget: %s %.1fm x%.3f | %s %.1fm x%.3f",
+        home_team, home_team_minutes %||% NA_real_, home_scale,
+        away_team, away_team_minutes %||% NA_real_, away_scale
+      )
+      home_points <- home_points * home_scale
+      away_points <- away_points * away_scale
+    }
   }
 
   margin <- home_points - away_points
@@ -3247,6 +3353,13 @@ score_games_today <- function(date = Sys.Date(),
       runtime_context_meta$age_sec <- 0
       runtime_context_meta$hit <- FALSE
     }
+  }
+
+  ## Align same-day roster/team assignments to current injury feed (Sleeper/ESPN).
+  ## This prevents stale historical-team labels from missing players after trades/cuts.
+  if (!is.null(injuries) && nrow(injuries) > 0) {
+    prop_lines <- .override_teams_from_injuries(prop_lines, injuries, df_label = "prop_lines")
+    player_rates <- .override_teams_from_injuries(player_rates, injuries, df_label = "player_rates")
   }
 
   ## 6b) Detect back-to-backs (B4)
