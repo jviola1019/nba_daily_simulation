@@ -373,3 +373,44 @@ test_that("player-minute allocator trims bench before core players when downscal
   expect_true(all(starter_ratio >= uniform_scale - 1e-8))
   expect_true(any(bench_ratio < uniform_scale - 1e-8))
 })
+
+test_that("player-minute allocator supports uniform vs bench_first A/B mode on same rows", {
+  skip_if_not(exists(".allocate_team_minutes_budget_for_props", mode = "function"))
+
+  rates <- tibble::tibble(
+    player_id = paste0("TST_", 1:8),
+    player_name = paste("TST", 1:8),
+    team = "TST",
+    projected_minutes = c(43, 41, 39, 36, 34, 28, 22, 18),
+    mu_pts = c(28, 25, 22, 20, 18, 12, 9, 7),
+    mu_reb = c(9, 8, 7, 6, 6, 4, 3, 2),
+    mu_ast = c(8, 7, 6, 5, 4, 3, 2, 1),
+    injury_status = "Active",
+    availability = 1,
+    is_starter = c(TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE)
+  )
+  expect_gt(sum(rates$projected_minutes), 240)
+
+  out_uniform <- .allocate_team_minutes_budget_for_props(rates, mode = "uniform")
+  out_bench <- .allocate_team_minutes_budget_for_props(rates, mode = "bench_first")
+
+  expect_equal(out_uniform$player_id, out_bench$player_id)
+  expect_equal(out_uniform$team, out_bench$team)
+  expect_equal(sum(out_uniform$projected_minutes), sum(out_bench$projected_minutes), tolerance = 1e-8)
+  expect_lte(sum(out_uniform$projected_minutes), 240 + 1e-6)
+  expect_lte(sum(out_bench$projected_minutes), 240 + 1e-6)
+
+  # Uniform mode should apply the same ratio across positive-minute rows.
+  ratio_u <- out_uniform$projected_minutes / rates$projected_minutes
+  ratio_u <- ratio_u[is.finite(ratio_u) & rates$projected_minutes > 0]
+  expect_lt(stats::sd(ratio_u), 1e-10)
+
+  # Bench-first should preserve more starter minutes than uniform on the same input.
+  starter_idx <- which(out_bench$is_starter)
+  bench_idx <- which(!out_bench$is_starter)
+  starter_ratio_b <- out_bench$projected_minutes[starter_idx] / rates$projected_minutes[starter_idx]
+  bench_ratio_b <- out_bench$projected_minutes[bench_idx] / rates$projected_minutes[bench_idx]
+  uniform_ratio <- ratio_u[1]
+  expect_true(all(starter_ratio_b >= uniform_ratio - 1e-8))
+  expect_true(any(bench_ratio_b < uniform_ratio - 1e-8))
+})

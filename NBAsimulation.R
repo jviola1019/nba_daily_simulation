@@ -536,6 +536,7 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
 }
 
 .allocate_team_minutes_budget_for_props <- function(player_rates,
+                                                    mode = c("bench_first", "uniform"),
                                                     target_team_minutes = 240,
                                                     fill_up_cap = 1.08,
                                                     down_floor = 0.50,
@@ -545,6 +546,10 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   out <- as_tibble(player_rates %||% tibble())
   if (nrow(out) == 0) return(out)
   if (!all(c("team", "projected_minutes") %in% names(out))) return(out)
+  mode <- suppressWarnings(as.character(mode %||% "bench_first"))
+  if (length(mode) == 0L || is.na(mode[1]) || !nzchar(mode[1])) mode <- "bench_first"
+  mode <- tolower(trimws(mode[1]))
+  if (!mode %in% c("bench_first", "uniform")) mode <- "bench_first"
 
   target_team_minutes <- suppressWarnings(as.numeric(target_team_minutes))
   if (!is.finite(target_team_minutes) || target_team_minutes <= 0) target_team_minutes <- 240
@@ -653,7 +658,11 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
       reason <- "within_tolerance"
     } else if (raw_scale < 1) {
       apply_scale <- max(raw_scale, down_floor)
-      reason <- if (apply_scale < 0.999) "downscale_bench_first" else "no_downscale"
+      if (apply_scale < 0.999) {
+        reason <- if (identical(mode, "bench_first")) "downscale_bench_first" else "downscale_uniform"
+      } else {
+        reason <- "no_downscale"
+      }
     } else {
       if (length(idx) < min_active_players_for_fill || pre_sum < min_team_minutes_for_fill) {
         apply_scale <- 1.0
@@ -667,7 +676,7 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
     old_min <- out$projected_minutes[idx]
     new_min <- old_min
     if (is.finite(apply_scale) && abs(apply_scale - 1) > 1e-9) {
-      if (identical(reason, "downscale_bench_first")) {
+      if (identical(mode, "bench_first") && identical(reason, "downscale_bench_first")) {
         target_sum_effective <- pre_sum * apply_scale
         new_min <- .bench_first_trim_minutes(
           minutes_vec = old_min,
@@ -1179,9 +1188,15 @@ calc_player_rates <- function(logs, injuries = NULL) {
       .groups = "drop"
     )
 
-  ## Compute league averages for shrinkage
-  league_rate_pts <- median(rates$rate_pts, na.rm = TRUE)
-  league_rate_reb <- median(rates$rate_reb, na.rm = TRUE)
+  ## Compute league priors for shrinkage.
+  ## Use minutes-weighted priors for points/rebounds to avoid bench-heavy
+  ## downward bias when shrinking low-sample players.
+  prior_w <- suppressWarnings(as.numeric(rates$avg_min))
+  prior_w[!is.finite(prior_w) | prior_w <= 0] <- 1
+  league_rate_pts <- suppressWarnings(weighted.mean(rates$rate_pts, prior_w, na.rm = TRUE))
+  league_rate_reb <- suppressWarnings(weighted.mean(rates$rate_reb, prior_w, na.rm = TRUE))
+  if (!is.finite(league_rate_pts)) league_rate_pts <- median(rates$rate_pts, na.rm = TRUE)
+  if (!is.finite(league_rate_reb)) league_rate_reb <- median(rates$rate_reb, na.rm = TRUE)
   league_rate_ast <- median(rates$rate_ast, na.rm = TRUE)
   league_avg_min  <- median(rates$avg_min, na.rm = TRUE)
 
@@ -3353,6 +3368,7 @@ score_games_today <- function(date = Sys.Date(),
                               hide_finished = if (exists("LIVE_HIDE_FINISHED_GAMES")) LIVE_HIDE_FINISHED_GAMES else TRUE,
                               only_live_games = FALSE,
                               allow_rollover = TRUE,
+                              prop_minutes_allocator_mode = "bench_first",
                               snapshot_dir = file.path("data", "snapshots"),
                               runtime_context_cache = NULL,
                               runtime_context_cache_ttl_sec = NULL) {
@@ -3902,7 +3918,10 @@ score_games_today <- function(date = Sys.Date(),
     ## drift without inventing synthetic outcomes or changing market data.
     if (exists(".allocate_team_minutes_budget_for_props", mode = "function")) {
       game_players <- tryCatch(
-        .allocate_team_minutes_budget_for_props(game_players),
+        .allocate_team_minutes_budget_for_props(
+          game_players,
+          mode = prop_minutes_allocator_mode
+        ),
         error = function(e) {
           log_warn("Player-minute allocator failed for game %s: %s", gid, conditionMessage(e))
           game_players
