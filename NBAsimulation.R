@@ -589,6 +589,54 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   team_vals <- unique(out$team[active_mask])
   team_vals <- team_vals[!is.na(team_vals) & nzchar(team_vals)]
 
+  .bench_first_trim_minutes <- function(minutes_vec,
+                                        target_sum,
+                                        min_floor = 0.5,
+                                        starter_flag = NULL) {
+    mins <- suppressWarnings(as.numeric(minutes_vec))
+    mins[!is.finite(mins)] <- 0
+    target_sum <- suppressWarnings(as.numeric(target_sum))
+    if (!is.finite(target_sum) || target_sum < 0) target_sum <- sum(mins, na.rm = TRUE)
+    pre_sum <- sum(mins, na.rm = TRUE)
+    if (!is.finite(pre_sum) || pre_sum <= target_sum + 1e-9) return(mins)
+
+    min_floor <- suppressWarnings(as.numeric(min_floor))
+    if (!is.finite(min_floor) || min_floor < 0) min_floor <- 0
+    floors <- rep(min_floor, length(mins))
+    floors <- pmin(floors, pmax(mins, 0))
+
+    sf <- if (is.null(starter_flag)) rep(FALSE, length(mins)) else as.logical(starter_flag)
+    sf[is.na(sf)] <- FALSE
+
+    ord <- order(sf, mins, decreasing = FALSE, na.last = TRUE)
+    out_m <- mins
+    excess <- pre_sum - target_sum
+    if (!is.finite(excess) || excess <= 1e-9) return(out_m)
+
+    for (j in ord) {
+      removable <- out_m[j] - floors[j]
+      if (!is.finite(removable) || removable <= 1e-9) next
+      take <- min(removable, excess)
+      out_m[j] <- out_m[j] - take
+      excess <- excess - take
+      if (excess <= 1e-9) break
+    }
+
+    if (excess > 1e-9) {
+      above <- which(out_m > floors + 1e-9)
+      if (length(above) > 0L) {
+        room <- out_m[above] - floors[above]
+        room_sum <- sum(room, na.rm = TRUE)
+        if (is.finite(room_sum) && room_sum > 1e-9) {
+          shrink <- pmin(1, excess / room_sum)
+          out_m[above] <- out_m[above] - room * shrink
+        }
+      }
+    }
+
+    pmax(out_m, 0)
+  }
+
   for (tm in team_vals) {
     idx <- which(active_mask & out$team == tm)
     if (length(idx) == 0L) next
@@ -605,7 +653,7 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
       reason <- "within_tolerance"
     } else if (raw_scale < 1) {
       apply_scale <- max(raw_scale, down_floor)
-      reason <- if (apply_scale < 0.999) "downscale" else "no_downscale"
+      reason <- if (apply_scale < 0.999) "downscale_bench_first" else "no_downscale"
     } else {
       if (length(idx) < min_active_players_for_fill || pre_sum < min_team_minutes_for_fill) {
         apply_scale <- 1.0
@@ -619,7 +667,18 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
     old_min <- out$projected_minutes[idx]
     new_min <- old_min
     if (is.finite(apply_scale) && abs(apply_scale - 1) > 1e-9) {
-      new_min <- pmax(pmin(old_min * apply_scale, 48), 0)
+      if (identical(reason, "downscale_bench_first")) {
+        target_sum_effective <- pre_sum * apply_scale
+        new_min <- .bench_first_trim_minutes(
+          minutes_vec = old_min,
+          target_sum = target_sum_effective,
+          min_floor = 0.5,
+          starter_flag = out$is_starter[idx]
+        )
+        new_min <- pmax(pmin(new_min, 48), 0)
+      } else {
+        new_min <- pmax(pmin(old_min * apply_scale, 48), 0)
+      }
       ratio <- ifelse(old_min > 0, new_min / old_min, 1.0)
       out$projected_minutes[idx] <- new_min
       if (length(mu_cols) > 0L) {
@@ -3294,6 +3353,7 @@ score_games_today <- function(date = Sys.Date(),
                               hide_finished = if (exists("LIVE_HIDE_FINISHED_GAMES")) LIVE_HIDE_FINISHED_GAMES else TRUE,
                               only_live_games = FALSE,
                               allow_rollover = TRUE,
+                              snapshot_dir = file.path("data", "snapshots"),
                               runtime_context_cache = NULL,
                               runtime_context_cache_ttl_sec = NULL) {
   date <- as.Date(date)
@@ -4022,7 +4082,8 @@ score_games_today <- function(date = Sys.Date(),
   log_info("=== Scoring complete: %d games simulated ===", length(results))
 
   ## Save snapshot
-  snapshot_dir <- file.path("data", "snapshots")
+  snapshot_dir <- as.character(snapshot_dir %||% file.path("data", "snapshots"))
+  if (!nzchar(snapshot_dir)) snapshot_dir <- file.path("data", "snapshots")
   dir.create(snapshot_dir, showWarnings = FALSE, recursive = TRUE)
   snapshot_file <- file.path(snapshot_dir, sprintf("simulation_results_%s.rds", format(schedule_date_used, "%Y-%m-%d")))
   tryCatch(saveRDS(results, snapshot_file), error = function(e) {

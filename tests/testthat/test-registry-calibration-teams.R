@@ -334,3 +334,42 @@ test_that("player-minute allocator enforces bounded team coherence and rescales 
   expect_equal(as.numeric(bos_ratio_mu), as.numeric(bos_ratio_min), tolerance = 1e-10)
   expect_true(any(as.logical(out$team_minutes_allocator_applied), na.rm = TRUE))
 })
+
+test_that("player-minute allocator trims bench before core players when downscaling", {
+  skip_if_not(exists(".allocate_team_minutes_budget_for_props", mode = "function"))
+
+  rates <- tibble::tibble(
+    player_id = paste0("BOS_", 1:8),
+    player_name = paste("BOS", 1:8),
+    team = "BOS",
+    projected_minutes = c(38, 36, 35, 34, 33, 20, 16, 12), # sum=224; add another team for control and inflate BOS
+    mu_pts = c(25, 23, 22, 21, 20, 10, 8, 6),
+    mu_reb = c(8, 7, 7, 6, 6, 4, 3, 2),
+    mu_ast = c(7, 6, 5, 5, 4, 3, 2, 1.5),
+    injury_status = "Active",
+    availability = 1,
+    is_starter = c(TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE)
+  )
+  # Force over-allocation with a deterministic bump (sum = 280)
+  rates$projected_minutes <- rates$projected_minutes + c(7, 6, 6, 6, 5, 8, 9, 9)
+  rates$mu_pts <- rates$mu_pts * (rates$projected_minutes / c(38, 36, 35, 34, 33, 20, 16, 12))
+  rates$mu_reb <- rates$mu_reb * (rates$projected_minutes / c(38, 36, 35, 34, 33, 20, 16, 12))
+  rates$mu_ast <- rates$mu_ast * (rates$projected_minutes / c(38, 36, 35, 34, 33, 20, 16, 12))
+
+  pre_sum <- sum(rates$projected_minutes)
+  expect_gt(pre_sum, 240)
+  uniform_scale <- 240 / pre_sum
+
+  out <- .allocate_team_minutes_budget_for_props(rates)
+  expect_true(is.data.frame(out))
+  expect_lte(sum(out$projected_minutes), 240 + 1e-6)
+
+  # Core players should be penalized less than uniform scaling, while bench absorbs more trim.
+  starter_idx <- which(out$is_starter)
+  bench_idx <- which(!out$is_starter)
+  starter_ratio <- out$projected_minutes[starter_idx] / rates$projected_minutes[starter_idx]
+  bench_ratio <- out$projected_minutes[bench_idx] / rates$projected_minutes[bench_idx]
+
+  expect_true(all(starter_ratio >= uniform_scale - 1e-8))
+  expect_true(any(bench_ratio < uniform_scale - 1e-8))
+})
