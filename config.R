@@ -102,6 +102,9 @@ ENSEMBLE_CALIBRATION_FILE <- "calibration/calibration_models/ensemble_calibratio
 GATING_CALIBRATION_ENABLED <- TRUE
 ## Methods evaluated in walk-forward CV; best selected by Brier skill score vs market.
 GATING_CALIBRATION_METHODS <- c("logistic", "beta", "isotonic")
+## Optional runtime pin. Leave NULL to use the best per-stat method from the
+## gating calibration index selected by walk-forward CV.
+GATING_CALIBRATION_PREFERRED_METHOD <- NULL
 GATING_CALIBRATION_MODEL_DIR <- file.path("calibration", "calibration_models", "gating")
 GATING_CALIBRATION_MIN_ROWS <- 75L
 ## Exclude ALL non-real data sources from calibration training.
@@ -558,6 +561,9 @@ ALWAYS_ON_INJURY_REFRESH_MINUTES <- 30L
 
 ## Live in-game model defaults
 LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
+## Refresh the full active slate's prop lines again right before simulation so
+## daily pregame EV/model-vs-market comparisons use fresher odds.
+ACTIVE_SLATE_REFRESH_PROPS_LATE <- TRUE
 
 ## =============================================================================
 ## MONITORING
@@ -718,6 +724,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.logical(LIVE_IN_GAME_REFRESH_PROPS_LATE) || length(LIVE_IN_GAME_REFRESH_PROPS_LATE) != 1) {
     errors <- c(errors, sprintf("LIVE_IN_GAME_REFRESH_PROPS_LATE=%s is invalid. Must be TRUE/FALSE.", LIVE_IN_GAME_REFRESH_PROPS_LATE))
   }
+  if (!is.logical(ACTIVE_SLATE_REFRESH_PROPS_LATE) || length(ACTIVE_SLATE_REFRESH_PROPS_LATE) != 1) {
+    errors <- c(errors, sprintf("ACTIVE_SLATE_REFRESH_PROPS_LATE=%s is invalid. Must be TRUE/FALSE.", ACTIVE_SLATE_REFRESH_PROPS_LATE))
+  }
   if (!is.numeric(WATCH_POLL_SECONDS_DEFAULT) || WATCH_POLL_SECONDS_DEFAULT < 15) {
     warnings <- c(warnings, sprintf("WATCH_POLL_SECONDS_DEFAULT=%s is low. Recommend >= 15 to avoid request churn.", WATCH_POLL_SECONDS_DEFAULT))
   }
@@ -876,6 +885,16 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
     bad_gcal_methods <- setdiff(tolower(GATING_CALIBRATION_METHODS), c("logistic", "beta", "isotonic"))
     if (length(bad_gcal_methods) > 0) {
       errors <- c(errors, sprintf("Unsupported GATING_CALIBRATION_METHODS: %s", paste(bad_gcal_methods, collapse = ", ")))
+    }
+  }
+  if (!is.null(GATING_CALIBRATION_PREFERRED_METHOD)) {
+    if (!is.character(GATING_CALIBRATION_PREFERRED_METHOD) || length(GATING_CALIBRATION_PREFERRED_METHOD) != 1) {
+      errors <- c(errors, "GATING_CALIBRATION_PREFERRED_METHOD must be NULL or a single string.")
+    } else {
+      gpm <- tolower(trimws(as.character(GATING_CALIBRATION_PREFERRED_METHOD)))
+      if (nzchar(gpm) && !(gpm %in% c("logistic", "beta", "isotonic", "identity"))) {
+        errors <- c(errors, sprintf("Unsupported GATING_CALIBRATION_PREFERRED_METHOD: %s", GATING_CALIBRATION_PREFERRED_METHOD))
+      }
     }
   }
   if (!is.character(GATING_CALIBRATION_MODEL_DIR) || length(GATING_CALIBRATION_MODEL_DIR) != 1 || !nzchar(GATING_CALIBRATION_MODEL_DIR)) {

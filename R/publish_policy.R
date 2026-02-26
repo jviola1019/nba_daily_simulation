@@ -395,7 +395,14 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
           apply_gating_calibration_vector(
             pred = base_pred,
             stat_type = stat_vec,
-            preferred_method = if (exists("GATING_CALIBRATION_METHODS")) tolower(as.character(GATING_CALIBRATION_METHODS[[1]])) else NULL
+            preferred_method = {
+              pm <- if (exists("GATING_CALIBRATION_PREFERRED_METHOD")) {
+                tolower(trimws(as.character(GATING_CALIBRATION_PREFERRED_METHOD %||% "")))
+              } else {
+                ""
+              }
+              if (nzchar(pm)) pm else NULL
+            }
           ),
           error = function(e) base_pred
         )

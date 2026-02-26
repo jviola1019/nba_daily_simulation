@@ -527,6 +527,26 @@ test_that("Overall Accuracy exposes evaluation freshness stamp and metadata rows
   expect_true("Evaluation latest resolved archive date" %in% names(mm))
 })
 
+test_that("Latest HTML includes pregame side-balance and team normalization diagnostics when tables are present", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  html <- fx$html
+  prop_rows_val <- .find_kpi_value(fx$doc, "Player Props")
+  prop_rows_n <- suppressWarnings(as.integer(prop_rows_val))
+  if (is.finite(prop_rows_n) && prop_rows_n > 0) {
+    expect_true(grepl("Pregame Side Balance Monitor", html, fixed = TRUE))
+  }
+
+  has_team_rows <- .find_kpi_value(fx$doc, "Team Markets")
+  team_rows_n <- suppressWarnings(as.integer(has_team_rows))
+  if (is.finite(team_rows_n) && team_rows_n > 0) {
+    expect_true(grepl("Team Minutes Normalization Diagnostic", html, fixed = TRUE))
+  }
+
+  md <- .metadata_map(fx$doc)
+  expect_true("Late Active-Slate Prop Refresh" %in% names(md))
+})
+
 test_that("Latest HTML contains no warning-classified quality notes or embedded error markers", {
   .skip_if_latest_html_older_than_sources()
   fx <- .read_latest_html_fixture()

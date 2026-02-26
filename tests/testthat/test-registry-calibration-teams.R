@@ -291,3 +291,46 @@ test_that("injury roster reconciliation updates registry and runtime team labels
   expect_equal(as.character(prop_out$team[[1]]), "LAL")
   expect_equal(as.character(rates_out$team[[1]]), "LAL")
 })
+
+test_that("player-minute allocator enforces bounded team coherence and rescales expected stats", {
+  skip_if_not(exists(".allocate_team_minutes_budget_for_props", mode = "function"))
+
+  mk_team <- function(team, mins_vec) {
+    tibble::tibble(
+      player_id = paste0(team, "_", seq_along(mins_vec)),
+      player_name = paste(team, seq_along(mins_vec)),
+      team = team,
+      projected_minutes = mins_vec,
+      mu_pts = mins_vec * 0.6,
+      mu_reb = mins_vec * 0.2,
+      mu_ast = mins_vec * 0.15,
+      injury_status = "Active",
+      availability = 1.0,
+      is_starter = seq_along(mins_vec) <= 5
+    )
+  }
+
+  rates <- dplyr::bind_rows(
+    mk_team("BOS", rep(35, 8)),  # 280 -> downscale toward 240
+    mk_team("LAL", rep(25, 8))   # 200 -> bounded fill-up to 216 (cap 1.08)
+  )
+  out <- .allocate_team_minutes_budget_for_props(rates)
+
+  bos <- out[out$team == "BOS", , drop = FALSE]
+  lal <- out[out$team == "LAL", , drop = FALSE]
+  bos_pre <- unique(round(bos$team_projected_minutes_pre, 6))
+  bos_post <- unique(round(bos$team_projected_minutes_post, 6))
+  lal_pre <- unique(round(lal$team_projected_minutes_pre, 6))
+  lal_post <- unique(round(lal$team_projected_minutes_post, 6))
+
+  expect_equal(bos_pre, 280)
+  expect_true(bos_post <= 240.000001)
+  expect_equal(lal_pre, 200)
+  expect_equal(lal_post, 216) # bounded fill-up cap 1.08
+
+  # mu columns should scale proportionally with projected minutes
+  bos_ratio_min <- bos$projected_minutes[1] / rates$projected_minutes[rates$player_id == bos$player_id[1]][1]
+  bos_ratio_mu <- bos$mu_pts[1] / rates$mu_pts[rates$player_id == bos$player_id[1]][1]
+  expect_equal(as.numeric(bos_ratio_mu), as.numeric(bos_ratio_min), tolerance = 1e-10)
+  expect_true(any(as.logical(out$team_minutes_allocator_applied), na.rm = TRUE))
+})

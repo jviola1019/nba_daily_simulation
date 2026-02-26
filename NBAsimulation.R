@@ -535,6 +535,126 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   out
 }
 
+.allocate_team_minutes_budget_for_props <- function(player_rates,
+                                                    target_team_minutes = 240,
+                                                    fill_up_cap = 1.08,
+                                                    down_floor = 0.50,
+                                                    min_active_players_for_fill = 7L,
+                                                    min_team_minutes_for_fill = 180,
+                                                    tolerance_minutes = 1) {
+  out <- as_tibble(player_rates %||% tibble())
+  if (nrow(out) == 0) return(out)
+  if (!all(c("team", "projected_minutes") %in% names(out))) return(out)
+
+  target_team_minutes <- suppressWarnings(as.numeric(target_team_minutes))
+  if (!is.finite(target_team_minutes) || target_team_minutes <= 0) target_team_minutes <- 240
+  fill_up_cap <- suppressWarnings(as.numeric(fill_up_cap))
+  if (!is.finite(fill_up_cap) || fill_up_cap < 1) fill_up_cap <- 1.08
+  down_floor <- suppressWarnings(as.numeric(down_floor))
+  if (!is.finite(down_floor) || down_floor <= 0 || down_floor > 1) down_floor <- 0.50
+  min_active_players_for_fill <- suppressWarnings(as.integer(min_active_players_for_fill))
+  if (is.na(min_active_players_for_fill) || min_active_players_for_fill < 1L) min_active_players_for_fill <- 7L
+  min_team_minutes_for_fill <- suppressWarnings(as.numeric(min_team_minutes_for_fill))
+  if (!is.finite(min_team_minutes_for_fill) || min_team_minutes_for_fill < 0) min_team_minutes_for_fill <- 180
+  tolerance_minutes <- suppressWarnings(as.numeric(tolerance_minutes))
+  if (!is.finite(tolerance_minutes) || tolerance_minutes < 0) tolerance_minutes <- 1
+
+  out <- out %>%
+    mutate(
+      team = as.character(team),
+      projected_minutes = suppressWarnings(as.numeric(projected_minutes))
+    )
+  if (!"injury_status" %in% names(out)) out$injury_status <- "Active"
+  if (!"availability" %in% names(out)) out$availability <- 1.0
+  if (!"is_starter" %in% names(out)) out$is_starter <- FALSE
+  out$injury_status <- as.character(out$injury_status)
+  out$availability <- suppressWarnings(as.numeric(out$availability))
+  out$is_starter <- as.logical(out$is_starter)
+
+  inactive_mask <- grepl("out|inactive|suspended|\\bir\\b", tolower(trimws(out$injury_status %||% "")))
+  active_mask <- is.finite(out$projected_minutes) & out$projected_minutes > 0 &
+    (is.na(out$availability) | out$availability > 0.01) &
+    !inactive_mask &
+    !is.na(out$team) & nzchar(out$team)
+
+  if (!any(active_mask)) return(out)
+
+  if (!"team_minutes_allocator_applied" %in% names(out)) out$team_minutes_allocator_applied <- FALSE
+  if (!"team_projected_minutes_pre" %in% names(out)) out$team_projected_minutes_pre <- NA_real_
+  if (!"team_projected_minutes_post" %in% names(out)) out$team_projected_minutes_post <- NA_real_
+  if (!"team_projected_minutes_scale" %in% names(out)) out$team_projected_minutes_scale <- NA_real_
+  if (!"team_projected_minutes_target" %in% names(out)) out$team_projected_minutes_target <- target_team_minutes
+
+  mu_cols <- intersect(c("mu_pts", "mu_reb", "mu_ast"), names(out))
+  team_vals <- unique(out$team[active_mask])
+  team_vals <- team_vals[!is.na(team_vals) & nzchar(team_vals)]
+
+  for (tm in team_vals) {
+    idx <- which(active_mask & out$team == tm)
+    if (length(idx) == 0L) next
+
+    pre_sum <- sum(out$projected_minutes[idx], na.rm = TRUE)
+    if (!is.finite(pre_sum) || pre_sum <= 0) next
+
+    raw_scale <- target_team_minutes / pre_sum
+    apply_scale <- 1.0
+    reason <- ""
+
+    if (abs(pre_sum - target_team_minutes) <= tolerance_minutes) {
+      apply_scale <- 1.0
+      reason <- "within_tolerance"
+    } else if (raw_scale < 1) {
+      apply_scale <- max(raw_scale, down_floor)
+      reason <- if (apply_scale < 0.999) "downscale" else "no_downscale"
+    } else {
+      if (length(idx) < min_active_players_for_fill || pre_sum < min_team_minutes_for_fill) {
+        apply_scale <- 1.0
+        reason <- "skip_fill_insufficient_coverage"
+      } else {
+        apply_scale <- min(raw_scale, fill_up_cap)
+        reason <- if (apply_scale > 1.001) "bounded_fill_up" else "no_fill_up"
+      }
+    }
+
+    old_min <- out$projected_minutes[idx]
+    new_min <- old_min
+    if (is.finite(apply_scale) && abs(apply_scale - 1) > 1e-9) {
+      new_min <- pmax(pmin(old_min * apply_scale, 48), 0)
+      ratio <- ifelse(old_min > 0, new_min / old_min, 1.0)
+      out$projected_minutes[idx] <- new_min
+      if (length(mu_cols) > 0L) {
+        for (mc in mu_cols) {
+          out[[mc]][idx] <- suppressWarnings(as.numeric(out[[mc]][idx])) * ratio
+        }
+      }
+      out$team_minutes_allocator_applied[idx] <- TRUE
+    }
+
+    post_sum <- sum(out$projected_minutes[idx], na.rm = TRUE)
+    eff_scale <- if (is.finite(pre_sum) && pre_sum > 0) post_sum / pre_sum else NA_real_
+    out$team_projected_minutes_pre[idx] <- pre_sum
+    out$team_projected_minutes_post[idx] <- post_sum
+    out$team_projected_minutes_scale[idx] <- eff_scale
+    out$team_projected_minutes_target[idx] <- target_team_minutes
+
+    if (isTRUE(any(out$team_minutes_allocator_applied[idx], na.rm = TRUE))) {
+      log_info(
+        "Player-minute allocator (%s): %s %.1fm -> %.1fm (raw_scale=%.3f applied_scale=%.3f; n_active=%d; %s)",
+        "props",
+        tm,
+        pre_sum,
+        post_sum,
+        raw_scale,
+        eff_scale %||% NA_real_,
+        length(idx),
+        reason
+      )
+    }
+  }
+
+  out
+}
+
 .load_espn_injuries <- function() {
   enabled <- if (exists("INJURY_ENABLE_ESPN_OVERRIDE")) isTRUE(INJURY_ENABLE_ESPN_OVERRIDE) else TRUE
   if (!isTRUE(enabled)) {
@@ -981,7 +1101,8 @@ calc_player_rates <- function(logs, injuries = NULL) {
     ) %>%
     summarise(
       player_name = first(player_name),
-      team        = last(team),
+      ## Rows are arranged desc(game_date); use most recent team assignment.
+      team        = first(team),
       n_games     = n(),
       ## Weighted per-minute rates
       avg_min     = weighted.mean(minutes, decay_weight, na.rm = TRUE),
@@ -1571,10 +1692,13 @@ simulate_game_nb <- function(player_rates,
             apply_gating_calibration_vector(
               pred = blended_prob_over,
               stat_type = stat_type,
-              preferred_method = if (exists("GATING_CALIBRATION_METHODS")) {
-                tolower(as.character(GATING_CALIBRATION_METHODS[[1]]))
-              } else {
-                NULL
+              preferred_method = {
+                pm <- if (exists("GATING_CALIBRATION_PREFERRED_METHOD")) {
+                  tolower(trimws(as.character(GATING_CALIBRATION_PREFERRED_METHOD %||% "")))
+                } else {
+                  ""
+                }
+                if (nzchar(pm)) pm else NULL
               }
             ),
             error = function(e) blended_prob_over
@@ -1655,6 +1779,11 @@ score_team_markets <- function(game_result,
 
   home_points <- rep(0, n_sim)
   away_points <- rep(0, n_sim)
+  home_team_minutes <- NA_real_
+  away_team_minutes <- NA_real_
+  home_scale <- 1.0
+  away_scale <- 1.0
+  team_minutes_norm_applied <- FALSE
 
   pid_team <- game_players %>% dplyr::select(player_id, team)
   for (i in seq_len(nrow(pid_team))) {
@@ -1688,6 +1817,7 @@ score_team_markets <- function(game_result,
     home_scale <- pmax(pmin(home_scale, 1.0), 0.5)
     away_scale <- pmax(pmin(away_scale, 1.0), 0.5)
     if (home_scale < 0.999 || away_scale < 0.999) {
+      team_minutes_norm_applied <- TRUE
       log_info(
         "Team-market points normalized to 240m budget: %s %.1fm x%.3f | %s %.1fm x%.3f",
         home_team, home_team_minutes %||% NA_real_, home_scale,
@@ -1791,6 +1921,11 @@ score_team_markets <- function(game_result,
       stake = conservative_kelly_stake(blended_prob, odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
       stake_units = compute_stake_units(stake, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
       stake_usd = compute_stake_usd(stake_units, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
+      team_minutes_norm_applied = as.logical(team_minutes_norm_applied),
+      home_team_projected_minutes = suppressWarnings(as.numeric(home_team_minutes)),
+      away_team_projected_minutes = suppressWarnings(as.numeric(away_team_minutes)),
+      home_team_points_scale = suppressWarnings(as.numeric(home_scale)),
+      away_team_points_scale = suppressWarnings(as.numeric(away_scale)),
       is_stale = if ("last_update_utc" %in% names(tm)) {
         ages <- as.numeric(difftime(Sys.time(), .parse_utc_time(last_update_utc), units = "mins"))
         is.na(ages) | ages > (if (exists("ODDS_STALENESS_TTL_MINUTES")) ODDS_STALENESS_TTL_MINUTES else 120)
@@ -1802,6 +1937,8 @@ score_team_markets <- function(game_result,
       raw_implied_prob, no_vig_prob, final_market_prob, vig_unknown,
       market_prob, raw_model_prob, model_prob, blended_prob,
       ev, edge, stake, stake_units, stake_usd,
+      team_minutes_norm_applied, home_team_projected_minutes, away_team_projected_minutes,
+      home_team_points_scale, away_team_points_scale,
       bookmaker, last_update_utc, source, is_stale
     )
 
@@ -1865,6 +2002,24 @@ live_seconds_remaining <- function(period = NA_integer_,
     sec <- ot_done * overtime_seconds + clock_sec
   }
   as.numeric(pmax(sec, 0))
+}
+
+.format_live_clock_state <- function(period, seconds_remaining) {
+  p <- suppressWarnings(as.integer(period))
+  sec <- suppressWarnings(as.numeric(seconds_remaining))
+  n <- max(length(p), length(sec), 1L)
+  if (length(p) == 0L) p <- rep(NA_integer_, n) else if (length(p) != n) p <- rep_len(p, n)
+  if (length(sec) == 0L) sec <- rep(NA_real_, n) else if (length(sec) != n) sec <- rep_len(sec, n)
+  vapply(seq_len(n), function(i) {
+    p_i <- p[[i]]
+    sec_i <- sec[[i]]
+    p_txt <- if (is.na(p_i) || p_i < 1L) "?" else as.character(p_i)
+    if (!is.finite(sec_i)) return(sprintf("P%s | --:--", p_txt))
+    sec_int <- as.integer(round(pmax(sec_i, 0)))
+    mm <- sec_int %/% 60L
+    ss <- sec_int %% 60L
+    sprintf("P%s | %02d:%02d", p_txt, mm, ss)
+  }, character(1))
 }
 
 .normalize_live_player_state <- function(player_state, player_rates, elapsed_fraction) {
@@ -2088,10 +2243,173 @@ live_seconds_remaining <- function(period = NA_integer_,
     return(out)
   }
 
-  out$prop_lines <- .overlay_event_rows_by_id(prop_lines, matched_refresh, event_ids = live_ids)
+  .overlay_with_team_key_fallback <- function(base_df, refresh_df, event_ids) {
+    base_df <- as_tibble(base_df %||% tibble())
+    refresh_df <- as_tibble(refresh_df %||% tibble())
+    if (nrow(refresh_df) == 0L) return(base_df)
+    out_df <- .overlay_event_rows_by_id(base_df, refresh_df, event_ids = event_ids)
+    if (nrow(out_df) <= nrow(base_df)) return(out_df)
+    if (!all(c("home_team", "away_team") %in% names(base_df)) || !all(c("home_team", "away_team") %in% names(refresh_df))) {
+      return(out_df)
+    }
+    refresh_keys <- unique(.team_key_dir(refresh_df$home_team, refresh_df$away_team))
+    refresh_keys <- refresh_keys[!is.na(refresh_keys) & nzchar(refresh_keys)]
+    if (length(refresh_keys) == 0L) return(out_df)
+    base_keys <- .team_key_dir(base_df$home_team, base_df$away_team)
+    keep_mask <- !(base_keys %in% refresh_keys)
+    bind_rows(base_df[keep_mask %in% TRUE | is.na(keep_mask), , drop = FALSE], refresh_df)
+  }
+  out$prop_lines <- .overlay_with_team_key_fallback(prop_lines, matched_refresh, event_ids = live_ids)
   out$message <- sprintf(
     "Late live prop refresh replaced rows for %d live event(s); refreshed_rows=%d (matched=%d)",
     length(live_ids), nrow(refreshed), nrow(matched_refresh)
+  )
+  out
+}
+
+.refresh_active_slate_prop_lines_late <- function(prop_lines,
+                                                  schedule,
+                                                  schedule_date_used,
+                                                  active_event_ids = NULL,
+                                                  force_refresh = FALSE,
+                                                  live_mode = FALSE) {
+  out <- list(
+    prop_lines = prop_lines %||% tibble(),
+    attempted = FALSE,
+    refreshed_rows = 0L,
+    event_ids = character(),
+    message = "Late active-slate prop refresh not attempted."
+  )
+  if (!exists("ACTIVE_SLATE_REFRESH_PROPS_LATE") || !isTRUE(ACTIVE_SLATE_REFRESH_PROPS_LATE)) {
+    out$message <- "ACTIVE_SLATE_REFRESH_PROPS_LATE=FALSE"
+    return(out)
+  }
+  if (!exists("safe_load_lines", mode = "function")) {
+    out$message <- "safe_load_lines unavailable."
+    return(out)
+  }
+  sched <- suppressWarnings(as_tibble(schedule %||% tibble()))
+  if (nrow(sched) == 0L) {
+    out$message <- "No schedule rows available."
+    return(out)
+  }
+  ids <- unique(as.character(active_event_ids %||% sched$game_id %||% character()))
+  ids <- ids[nzchar(ids)]
+  if (length(ids) == 0L) {
+    out$message <- "No active event IDs available."
+    return(out)
+  }
+  out$attempted <- TRUE
+  out$event_ids <- ids
+
+  refreshed <- tryCatch(
+    safe_load_lines(
+      date = as.Date(schedule_date_used),
+      force_refresh = TRUE,
+      event_ids = ids,
+      allow_empty = TRUE,
+      live_mode = isTRUE(live_mode)
+    ),
+    error = function(e) {
+      log_warn("Late active-slate prop refresh failed: %s", conditionMessage(e))
+      tibble()
+    }
+  )
+  if (is.null(refreshed)) refreshed <- tibble()
+  out$refreshed_rows <- as.integer(nrow(refreshed))
+  if (nrow(refreshed) == 0L) {
+    out$message <- sprintf("Late active-slate prop refresh returned 0 rows for %d event(s).", length(ids))
+    return(out)
+  }
+
+  .norm_team <- function(x) {
+    vals <- as.character(x %||% NA_character_)
+    vals[!nzchar(trimws(vals))] <- NA_character_
+    if (exists("nba_team_to_abbrev", mode = "function")) {
+      vals <- vapply(vals, function(v) {
+        if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
+        v_trim <- toupper(trimws(v))
+        if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
+        out_abbr <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
+        if (is.na(out_abbr) || !nzchar(trimws(out_abbr))) NA_character_ else toupper(trimws(out_abbr))
+      }, character(1))
+    } else {
+      vals <- toupper(trimws(vals))
+    }
+    vals[!nzchar(vals)] <- NA_character_
+    vals
+  }
+  .team_key_dir <- function(home, away) {
+    h <- .norm_team(home)
+    a <- .norm_team(away)
+    ifelse(is.na(h) | is.na(a), NA_character_, paste0(h, "|", a))
+  }
+
+  matched_refresh <- refreshed
+  has_event_col <- "event_id" %in% names(matched_refresh)
+  has_game_col <- "game_id" %in% names(matched_refresh)
+  if (has_event_col || has_game_col) {
+    keep <- rep(FALSE, nrow(matched_refresh))
+    if (has_event_col) keep <- keep | (as.character(matched_refresh$event_id) %in% ids)
+    if (has_game_col) keep <- keep | (as.character(matched_refresh$game_id) %in% ids)
+    matched_refresh <- matched_refresh[keep, , drop = FALSE]
+  } else {
+    matched_refresh <- tibble()
+  }
+
+  if (nrow(matched_refresh) == 0L &&
+      all(c("home_team", "away_team") %in% names(refreshed)) &&
+      all(c("home_team", "away_team", "game_id") %in% names(sched))) {
+    sched_keys <- sched %>%
+      mutate(
+        .sched_gid = as.character(game_id),
+        .team_key_dir = .team_key_dir(home_team, away_team)
+      ) %>%
+      filter(!is.na(.team_key_dir), nzchar(.sched_gid)) %>%
+      distinct(.team_key_dir, .sched_gid, .keep_all = TRUE)
+    if (nrow(sched_keys) > 0) {
+      matched_refresh <- as_tibble(refreshed) %>%
+        mutate(.team_key_dir = .team_key_dir(home_team, away_team)) %>%
+        left_join(sched_keys %>% dplyr::select(.team_key_dir, .sched_gid), by = ".team_key_dir") %>%
+        filter(!is.na(.sched_gid)) %>%
+        mutate(
+          source_event_id = if ("event_id" %in% names(.)) as.character(event_id) else NA_character_,
+          source_game_id = if ("game_id" %in% names(.)) as.character(game_id) else NA_character_,
+          event_id = .sched_gid,
+          game_id = .sched_gid
+        ) %>%
+        dplyr::select(-.team_key_dir, -.sched_gid)
+    }
+  }
+
+  if (nrow(matched_refresh) == 0L) {
+    out$message <- sprintf(
+      "Late active-slate prop refresh returned %d row(s) but none aligned to active event IDs or schedule team keys; overlay skipped to avoid duplication.",
+      nrow(refreshed)
+    )
+    return(out)
+  }
+
+  .overlay_with_team_key_fallback <- function(base_df, refresh_df, event_ids) {
+    base_df <- as_tibble(base_df %||% tibble())
+    refresh_df <- as_tibble(refresh_df %||% tibble())
+    if (nrow(refresh_df) == 0L) return(base_df)
+    out_df <- .overlay_event_rows_by_id(base_df, refresh_df, event_ids = event_ids)
+    if (nrow(out_df) <= nrow(base_df)) return(out_df)
+    if (!all(c("home_team", "away_team") %in% names(base_df)) || !all(c("home_team", "away_team") %in% names(refresh_df))) {
+      return(out_df)
+    }
+    refresh_keys <- unique(.team_key_dir(refresh_df$home_team, refresh_df$away_team))
+    refresh_keys <- refresh_keys[!is.na(refresh_keys) & nzchar(refresh_keys)]
+    if (length(refresh_keys) == 0L) return(out_df)
+    base_keys <- .team_key_dir(base_df$home_team, base_df$away_team)
+    keep_mask <- !(base_keys %in% refresh_keys)
+    bind_rows(base_df[keep_mask %in% TRUE | is.na(keep_mask), , drop = FALSE], refresh_df)
+  }
+  out$prop_lines <- .overlay_with_team_key_fallback(prop_lines, matched_refresh, event_ids = ids)
+  out$message <- sprintf(
+    "Late active-slate prop refresh replaced rows for %d event(s); refreshed_rows=%d (matched=%d)",
+    length(ids), nrow(refreshed), nrow(matched_refresh)
   )
   out
 }
@@ -2139,6 +2457,14 @@ simulate_live_game_state <- function(player_rates,
   foul_away <- suppressWarnings(as.numeric(gs$team_fouls_away %||% NA_real_))
   foul_adj_home <- if (!is.na(foul_away) && period >= 4) 1 + pmin(pmax(foul_away - 4, 0) * 0.01, 0.06) else 1
   foul_adj_away <- if (!is.na(foul_home) && period >= 4) 1 + pmin(pmax(foul_home - 4, 0) * 0.01, 0.06) else 1
+
+  player_state_available <- !is.null(player_state) && nrow(as_tibble(player_state)) > 0
+  player_state_rows <- if (isTRUE(player_state_available)) nrow(as_tibble(player_state)) else 0L
+  live_prop_blocker_reason <- if (!isTRUE(player_state_available) && !is.null(prop_lines) && nrow(as_tibble(prop_lines)) > 0) {
+    "live_player_boxscore_unavailable"
+  } else {
+    NA_character_
+  }
 
   player_live <- .normalize_live_player_state(player_state, player_rates, elapsed_fraction = elapsed_frac)
   work <- player_rates %>%
@@ -2213,28 +2539,32 @@ simulate_live_game_state <- function(player_rates,
   }
 
   stat_names <- c("points", "rebounds", "assists", "pra")
-  live_player_summary <- map_dfr(seq_len(nrow(work)), function(i) {
-    pid <- work$player_id[i]
-    mat <- sim_list[[i]]
-    map_dfr(seq_along(stat_names), function(j) {
-      col <- mat[, j]
-      tibble(
-        player_id = pid,
-        player_name = work$player_name[i],
-        team = work$team[i],
-        stat_type = stat_names[j],
-        current_value = if (j == 1) work$current_points[i] else if (j == 2) work$current_rebounds[i] else if (j == 3) work$current_assists[i] else work$current_points[i] + work$current_rebounds[i] + work$current_assists[i],
-        expected_final = mean(col, na.rm = TRUE),
-        p10_final = quantile(col, 0.10, na.rm = TRUE),
-        p90_final = quantile(col, 0.90, na.rm = TRUE),
-        seconds_remaining = sec_rem,
-        period = period
-      )
+  live_player_summary <- if (isTRUE(player_state_available)) {
+    map_dfr(seq_len(nrow(work)), function(i) {
+      pid <- work$player_id[i]
+      mat <- sim_list[[i]]
+      map_dfr(seq_along(stat_names), function(j) {
+        col <- mat[, j]
+        tibble(
+          player_id = pid,
+          player_name = work$player_name[i],
+          team = work$team[i],
+          stat_type = stat_names[j],
+          current_value = if (j == 1) work$current_points[i] else if (j == 2) work$current_rebounds[i] else if (j == 3) work$current_assists[i] else work$current_points[i] + work$current_rebounds[i] + work$current_assists[i],
+          expected_final = mean(col, na.rm = TRUE),
+          p10_final = quantile(col, 0.10, na.rm = TRUE),
+          p90_final = quantile(col, 0.90, na.rm = TRUE),
+          seconds_remaining = sec_rem,
+          period = period
+        )
+      })
     })
-  })
+  } else {
+    tibble()
+  }
 
   live_prop_probs <- tibble()
-  if (!is.null(prop_lines) && nrow(prop_lines) > 0) {
+  if (isTRUE(player_state_available) && !is.null(prop_lines) && nrow(prop_lines) > 0) {
     prop <- prop_lines %>%
       mutate(
         player_id = as.character(player_id),
@@ -2304,7 +2634,7 @@ simulate_live_game_state <- function(player_rates,
         home_score_current = home_score,
         away_score_current = away_score,
         score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
-        clock_state = sprintf("P%s | %s sec", as.character(period), format(round(sec_rem, 0), trim = TRUE, scientific = FALSE)),
+        clock_state = .format_live_clock_state(period, sec_rem),
         live_type = "player_prop_live"
       ) %>%
       dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair)
@@ -2348,7 +2678,7 @@ simulate_live_game_state <- function(player_rates,
         home_score_current = home_score,
         away_score_current = away_score,
         score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
-        clock_state = sprintf("P%s | %s sec", as.character(period), format(round(sec_rem, 0), trim = TRUE, scientific = FALSE)),
+        clock_state = .format_live_clock_state(period, sec_rem),
         period = period,
         seconds_remaining = sec_rem,
         live_type = "team_market_live"
@@ -2360,7 +2690,10 @@ simulate_live_game_state <- function(player_rates,
     live_team_market_probs = live_team_market_probs,
     live_player_summary = live_player_summary,
     sim_list = sim_list,
-    seconds_remaining = sec_rem
+    seconds_remaining = sec_rem,
+    player_state_available = isTRUE(player_state_available),
+    player_state_rows = as.integer(player_state_rows),
+    live_prop_blocker_reason = as.character(live_prop_blocker_reason %||% NA_character_)
   )
 }
 
@@ -2868,6 +3201,8 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
       live_games_on_schedule = 0L,
       live_games_simulated = 0L,
       live_rows = 0L,
+      live_boxscore_missing_games = 0L,
+      live_boxscore_rows_total = 0L,
       late_prop_refresh_attempted = FALSE,
       late_prop_refresh_rows = 0L,
       late_prop_refresh_message = "No games available."
@@ -2970,6 +3305,8 @@ score_games_today <- function(date = Sys.Date(),
     live_games_on_schedule = 0L,
     live_games_simulated = 0L,
     live_rows = 0L,
+    live_boxscore_missing_games = 0L,
+    live_boxscore_rows_total = 0L,
     late_prop_refresh_attempted = FALSE,
     late_prop_refresh_rows = 0L,
     late_prop_refresh_message = "Not evaluated."
@@ -3368,10 +3705,37 @@ score_games_today <- function(date = Sys.Date(),
   }
 
   ## 7) Print data coverage report
+  has_live_games_now <- ("is_live" %in% names(schedule)) && any(as.logical(schedule$is_live), na.rm = TRUE)
+  if (!isTRUE(has_live_games_now) && nrow(schedule) > 0) {
+    late_active_refresh <- .refresh_active_slate_prop_lines_late(
+      prop_lines = prop_lines,
+      schedule = schedule,
+      schedule_date_used = schedule_date_used,
+      active_event_ids = active_event_ids,
+      force_refresh = force_refresh,
+      live_mode = live_mode
+    )
+    prop_lines <- late_active_refresh$prop_lines %||% prop_lines
+    live_ingame_meta$late_active_prop_refresh_attempted <- isTRUE(late_active_refresh$attempted)
+    live_ingame_meta$late_active_prop_refresh_rows <- as.integer(late_active_refresh$refreshed_rows %||% 0L)
+    live_ingame_meta$late_active_prop_refresh_message <- as.character(late_active_refresh$message %||% "")
+    if (isTRUE(late_active_refresh$attempted)) {
+      log_info("Prop refresh (late active-slate): %s", as.character(late_active_refresh$message %||% ""))
+    }
+  } else {
+    live_ingame_meta$late_active_prop_refresh_attempted <- FALSE
+    live_ingame_meta$late_active_prop_refresh_rows <- 0L
+    live_ingame_meta$late_active_prop_refresh_message <- if (isTRUE(has_live_games_now)) {
+      "Skipped active-slate pregame refresh because live games are present (live-specific late refresh path handles in-progress events)."
+    } else {
+      "No active slate rows available for late active-slate refresh."
+    }
+  }
+
   print_data_coverage(schedule, prop_lines, player_rates, schedule_date_used, data_source)
 
   ## 7a) Refresh prop lines for in-progress games as late as possible (live panel latency reduction)
-  if (isTRUE(live_ingame_enabled) && "is_live" %in% names(schedule) && any(as.logical(schedule$is_live), na.rm = TRUE)) {
+  if (isTRUE(live_ingame_enabled) && isTRUE(has_live_games_now)) {
     late_refresh <- .refresh_live_event_prop_lines_late(
       prop_lines = prop_lines,
       schedule = schedule,
@@ -3473,6 +3837,19 @@ score_games_today <- function(date = Sys.Date(),
         })
     }
 
+    ## Enforce team-coherent projected minutes for player props/live sim while
+    ## preserving injury-adjusted role proportions. This reduces minute-budget
+    ## drift without inventing synthetic outcomes or changing market data.
+    if (exists(".allocate_team_minutes_budget_for_props", mode = "function")) {
+      game_players <- tryCatch(
+        .allocate_team_minutes_budget_for_props(game_players),
+        error = function(e) {
+          log_warn("Player-minute allocator failed for game %s: %s", gid, conditionMessage(e))
+          game_players
+        }
+      )
+    }
+
     ## Filter prop lines for this game's players
     game_props <- NULL
     if (nrow(prop_lines) > 0) {
@@ -3525,8 +3902,12 @@ score_games_today <- function(date = Sys.Date(),
           left_join(team_map, by = "player_id") %>%
           mutate(team = if ("team" %in% names(.))
             dplyr::coalesce(
-              ifelse(is.na(team) | !nzchar(team), NA_character_, team),
-              .team_rate
+              if (exists(".normalize_runtime_team_abbrev", mode = "function")) {
+                .normalize_runtime_team_abbrev(.team_rate)
+              } else {
+                .team_rate
+              },
+              ifelse(is.na(team) | !nzchar(team), NA_character_, team)
             ) else .team_rate) %>%
           dplyr::select(-any_of(".team_rate"))
       }
@@ -3590,6 +3971,10 @@ score_games_today <- function(date = Sys.Date(),
           }
         )
       }
+      live_boxscore_rows <- as.integer(nrow(as_tibble(live_player_state %||% tibble())))
+      if (live_boxscore_rows > 0L) {
+        log_info("Live boxscore rows for %s: %d", gid, live_boxscore_rows)
+      }
 
       live_result <- tryCatch(
         simulate_live_game_state(
@@ -3613,6 +3998,16 @@ score_games_today <- function(date = Sys.Date(),
       game_result$live_team_market_probs <- live_result$live_team_market_probs
       game_result$live_player_summary <- live_result$live_player_summary
       game_result$live_seconds_remaining <- live_result$seconds_remaining %||% NA_real_
+      game_result$live_boxscore_rows <- as.integer(live_result$player_state_rows %||% live_boxscore_rows %||% 0L)
+      game_result$live_boxscore_available <- isTRUE(live_result$player_state_available)
+      game_result$live_prop_blocker_reason <- as.character(live_result$live_prop_blocker_reason %||% NA_character_)
+      if (!isTRUE(game_result$live_boxscore_available)) {
+        live_ingame_meta$live_boxscore_missing_games <- as.integer(live_ingame_meta$live_boxscore_missing_games %||% 0L) + 1L
+        live_ingame_meta$live_boxscore_rows_total <- as.integer(live_ingame_meta$live_boxscore_rows_total %||% 0L) + as.integer(game_result$live_boxscore_rows %||% 0L)
+        log_warn("Live player boxscore unavailable/empty for %s; live player props disabled for this game", gid)
+      } else {
+        live_ingame_meta$live_boxscore_rows_total <- as.integer(live_ingame_meta$live_boxscore_rows_total %||% 0L) + as.integer(game_result$live_boxscore_rows %||% 0L)
+      }
     }
 
     game_result$game_id <- gid

@@ -124,6 +124,27 @@ test_that("calc_player_rates canonicalizes legacy team abbreviations from logs",
   expect_false(any(out$team %in% c("GS", "NO")))
 })
 
+test_that("calc_player_rates keeps most recent team for traded players", {
+  skip_if_not(exists("calc_player_rates", mode = "function"))
+
+  logs <- data.frame(
+    player_id = rep("p_trade", 4),
+    player_name = rep("Trade Guy", 4),
+    team = c("BKN", "BKN", "DEN", "DEN"),
+    game_date = as.Date(c("2026-01-10", "2026-01-12", "2026-02-20", "2026-02-22")),
+    minutes = c(30, 28, 31, 32),
+    points = c(14, 12, 18, 20),
+    rebounds = c(6, 5, 7, 8),
+    assists = c(3, 4, 5, 6),
+    starter = c(TRUE, TRUE, TRUE, TRUE),
+    stringsAsFactors = FALSE
+  )
+
+  out <- calc_player_rates(logs, injuries = NULL)
+  expect_equal(nrow(out), 1L)
+  expect_equal(as.character(out$team[[1]]), "DEN")
+})
+
 ## =============================================================================
 ## Utility tests
 ## =============================================================================
