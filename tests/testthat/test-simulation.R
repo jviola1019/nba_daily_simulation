@@ -145,6 +145,42 @@ test_that("calc_player_rates keeps most recent team for traded players", {
   expect_equal(as.character(out$team[[1]]), "DEN")
 })
 
+test_that("log opponent repair reconstructs opponent from same-game team rows", {
+  skip_if_not(exists(".repair_log_opponents_from_game_rows", mode = "function"))
+
+  logs <- data.frame(
+    game_id = c("g1", "g1", "g1", "g1", "g2", "g2"),
+    game_date = as.Date(c("2026-02-01", "2026-02-01", "2026-02-01", "2026-02-01", "2026-02-02", "2026-02-02")),
+    player_id = paste0("p", 1:6),
+    player_name = paste("P", 1:6),
+    team = c("Boston Celtics", "BOS", "LAL", "Los Angeles Lakers", "NYK", "BKN"),
+    opponent = c(NA, "BOS", "", NA, "BKN", "NYK"),
+    minutes = c(30, 22, 31, 18, 25, 28),
+    points = c(20, 10, 22, 8, 14, 15),
+    rebounds = c(5, 3, 6, 2, 4, 5),
+    assists = c(6, 2, 4, 1, 3, 4),
+    starter = c(TRUE, FALSE, TRUE, FALSE, TRUE, TRUE),
+    stringsAsFactors = FALSE
+  )
+
+  out <- .repair_log_opponents_from_game_rows(logs)
+  expect_equal(nrow(out), nrow(logs))
+
+  # g1 has exactly two teams; missing/invalid opponents should be repaired.
+  g1 <- out[out$game_id == "g1", , drop = FALSE]
+  expect_true(all(!is.na(g1$opponent)))
+  expect_true(all(g1$team != g1$opponent))
+  expect_true(all(g1$team %in% c("BOS", "LAL")))
+  expect_true(all(g1$opponent %in% c("BOS", "LAL")))
+
+  # already-valid g2 pair stays coherent.
+  g2 <- out[out$game_id == "g2", , drop = FALSE]
+  expect_setequal(unique(g2$team), c("NYK", "BKN"))
+  expect_setequal(unique(g2$opponent), c("NYK", "BKN"))
+
+  expect_gte(as.integer(attr(out, "opponent_repair_n_repaired") %||% 0L), 2L)
+})
+
 ## =============================================================================
 ## Utility tests
 ## =============================================================================

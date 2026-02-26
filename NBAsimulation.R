@@ -287,6 +287,74 @@ nba_prop_csv_dir <- function() {
   out
 }
 
+## Canonical repair for standardized player logs when providers/caches omit
+## opponent abbreviations. Uses only same-game team membership (exactly two teams)
+## and leaves ambiguous games untouched.
+.repair_log_opponents_from_game_rows <- function(logs) {
+  if (is.null(logs) || !is.data.frame(logs) || nrow(logs) == 0) return(logs)
+  out <- as_tibble(logs)
+  if (!all(c("game_id", "team") %in% names(out))) return(out)
+  if (!"opponent" %in% names(out)) out$opponent <- NA_character_
+
+  .norm_team <- function(x) {
+    t <- toupper(trimws(as.character(x)))
+    t[t %in% c("", "NA", "NULL", "null")] <- NA_character_
+    if (exists("nba_team_to_abbrev", mode = "function")) {
+      t_conv <- tryCatch(as.character(nba_team_to_abbrev(t)), error = function(e) t)
+      ok <- !is.na(t_conv) & nzchar(t_conv)
+      t[ok] <- toupper(trimws(t_conv[ok]))
+    }
+    t
+  }
+
+  out$game_id <- as.character(out$game_id)
+  out$team <- .norm_team(out$team)
+  out$opponent <- .norm_team(out$opponent)
+
+  invalid_opp <- is.na(out$opponent) | !nzchar(out$opponent) | out$opponent == out$team
+  if (!any(invalid_opp, na.rm = TRUE)) return(out)
+
+  team_pairs <- out %>%
+    filter(!is.na(game_id), nzchar(game_id), !is.na(team), nzchar(team)) %>%
+    distinct(game_id, team) %>%
+    group_by(game_id) %>%
+    summarise(
+      teams = list(sort(unique(team))),
+      n_teams = length(unique(team)),
+      .groups = "drop"
+    ) %>%
+    filter(n_teams == 2L) %>%
+    transmute(
+      game_id,
+      team_a = vapply(teams, function(x) x[[1]], character(1)),
+      team_b = vapply(teams, function(x) x[[2]], character(1))
+    )
+
+  if (nrow(team_pairs) == 0) return(out)
+
+  before_missing <- sum(invalid_opp, na.rm = TRUE)
+  out <- out %>%
+    left_join(team_pairs, by = "game_id") %>%
+    mutate(
+      .opp_inferred = dplyr::case_when(
+        !is.na(team_a) & !is.na(team) & team == team_a ~ team_b,
+        !is.na(team_b) & !is.na(team) & team == team_b ~ team_a,
+        TRUE ~ NA_character_
+      ),
+      opponent = if_else(
+        invalid_opp & !is.na(.opp_inferred) & nzchar(.opp_inferred) & .opp_inferred != team,
+        .opp_inferred,
+        opponent
+      )
+    ) %>%
+    dplyr::select(-team_a, -team_b, -.opp_inferred)
+
+  after_invalid <- is.na(out$opponent) | !nzchar(out$opponent) | out$opponent == out$team
+  attr(out, "opponent_repair_n_repaired") <- as.integer(before_missing - sum(after_invalid, na.rm = TRUE))
+  attr(out, "opponent_repair_n_invalid_remaining") <- as.integer(sum(after_invalid, na.rm = TRUE))
+  out
+}
+
 ## Load historical player game logs via multi-provider interface with RDS caching.
 safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   start_date <- as.Date(start_date)
@@ -355,6 +423,10 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
     provider_attempts <- provider_result$attempts %||% tibble()
     provider_used <- provider_result$provider %||% NA_character_
 
+    if (nrow(fetched_logs) > 0 && exists(".repair_log_opponents_from_game_rows", mode = "function")) {
+      fetched_logs <- .repair_log_opponents_from_game_rows(fetched_logs)
+    }
+
     if (nrow(provider_attempts) > 0) {
       attempt_line <- provider_attempts %>%
         mutate(
@@ -419,6 +491,16 @@ safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
       team_col = "team",
       source_player_id_col = "player_id"
     )
+  }
+
+  if (exists(".repair_log_opponents_from_game_rows", mode = "function") && nrow(result) > 0) {
+    result <- .repair_log_opponents_from_game_rows(result)
+    n_rep <- suppressWarnings(as.integer(attr(result, "opponent_repair_n_repaired")))
+    n_left <- suppressWarnings(as.integer(attr(result, "opponent_repair_n_invalid_remaining")))
+    if (is.finite(n_rep) && n_rep > 0) {
+      log_info("Repaired missing/invalid log opponents from game rows: repaired=%d remaining_invalid=%d",
+               n_rep, ifelse(is.finite(n_left), n_left, NA_integer_))
+    }
   }
 
   log_info("Loaded %d player-game rows across %d seasons", nrow(result), length(seasons))
