@@ -312,9 +312,6 @@ predict_gating_calibrator <- function(calibrator, pred) {
   if (!is.finite(min_logloss_improvement) || min_logloss_improvement < 0) {
     min_logloss_improvement <- 0.003
   }
-  use_identity <- (!is.finite(gain) || gain < min_logloss_improvement)
-  if (!isTRUE(use_identity)) return(FALSE)
-
   if (!is.finite(slope_min)) slope_min <- 0.75
   if (!is.finite(slope_max)) slope_max <- 1.25
 
@@ -324,10 +321,51 @@ predict_gating_calibrator <- function(calibrator, pred) {
   best_in_band <- is.finite(best_slope) && best_slope >= slope_min && best_slope <= slope_max
   id_dist <- if (is.finite(id_slope)) abs(id_slope - 1) else Inf
   best_dist <- if (is.finite(best_slope)) abs(best_slope - 1) else Inf
+
+  ## If the calibrated method only wins on a small logloss gain but produces a
+  ## materially worse calibration slope (especially outside governance band),
+  ## keep identity to avoid side-bias amplification from over-compressed tails.
+  slope_override_gain <- max(min_logloss_improvement * 4, 0.01)
+  if (is.finite(gain) && gain >= min_logloss_improvement && gain < slope_override_gain) {
+    if (isTRUE(id_in_band) && !isTRUE(best_in_band)) return(TRUE)
+    if (is.finite(id_dist) && is.finite(best_dist) && (best_dist - id_dist) > 0.20) return(TRUE)
+  }
+
+  use_identity <- (!is.finite(gain) || gain < min_logloss_improvement)
+  if (!isTRUE(use_identity)) return(FALSE)
+
   best_is_better_cal <- (best_in_band && !id_in_band) || (is.finite(best_dist) && best_dist + 1e-9 < id_dist)
 
   if (isTRUE(best_is_better_cal)) return(FALSE)
   TRUE
+}
+
+.gcal_pick_best_calibrated_row <- function(method_tbl,
+                                           min_logloss_improvement = 0.003,
+                                           slope_min = if (exists("PUBLISH_CALIBRATION_SLOPE_MIN")) suppressWarnings(as.numeric(PUBLISH_CALIBRATION_SLOPE_MIN)) else 0.75,
+                                           slope_max = if (exists("PUBLISH_CALIBRATION_SLOPE_MAX")) suppressWarnings(as.numeric(PUBLISH_CALIBRATION_SLOPE_MAX)) else 1.25) {
+  tbl <- as_tibble(method_tbl %||% tibble()) %>%
+    filter(tolower(method) != "identity", is.finite(cv_logloss), is.finite(cv_brier))
+  if (nrow(tbl) == 0) return(tibble())
+  if (!is.finite(min_logloss_improvement) || min_logloss_improvement < 0) min_logloss_improvement <- 0.003
+  if (!is.finite(slope_min)) slope_min <- 0.75
+  if (!is.finite(slope_max)) slope_max <- 1.25
+
+  best_ll <- suppressWarnings(min(tbl$cv_logloss, na.rm = TRUE))
+  cand <- tbl %>%
+    mutate(
+      .slope = suppressWarnings(as.numeric(cv_cal_slope)),
+      .slope_in_band = is.finite(.slope) & .slope >= slope_min & .slope <= slope_max,
+      .slope_dist = ifelse(is.finite(.slope), abs(.slope - 1), Inf)
+    )
+  if (is.finite(best_ll)) {
+    near_mask <- is.finite(cand$cv_logloss) & cand$cv_logloss <= best_ll + min_logloss_improvement
+    if (any(near_mask, na.rm = TRUE)) cand <- cand[near_mask, , drop = FALSE]
+  }
+  cand %>%
+    arrange(desc(.slope_in_band), .slope_dist, cv_logloss, cv_brier, cv_ece) %>%
+    dplyr::select(-dplyr::any_of(c(".slope", ".slope_in_band", ".slope_dist"))) %>%
+    slice(1)
 }
 
 fit_gating_calibration_models <- function(predictions_df,
@@ -471,10 +509,10 @@ fit_gating_calibration_models <- function(predictions_df,
     train_start <- min(sub$.date, na.rm = TRUE)
     train_end <- max(sub$.date, na.rm = TRUE)
     identity_row <- method_tbl %>% filter(tolower(method) == "identity") %>% slice(1)
-    best_calibrated <- method_tbl %>%
-      filter(tolower(method) != "identity") %>%
-      arrange(cv_logloss, cv_brier, cv_ece) %>%
-      slice(1)
+    best_calibrated <- .gcal_pick_best_calibrated_row(
+      method_tbl = method_tbl,
+      min_logloss_improvement = min_logloss_improvement
+    )
     if (nrow(best_calibrated) == 0) next
 
     use_identity <- FALSE
