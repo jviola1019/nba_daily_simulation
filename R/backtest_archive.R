@@ -259,6 +259,8 @@ suppressPackageStartupMessages({
       prob_over_cal = if ("prob_over_cal" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_cal)) else NA_real_,
       blended_prob_over = if ("blended_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$blended_prob_over)) else NA_real_,
       prob_over_recal = if ("prob_over_recal" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_recal)) else NA_real_,
+      prob_over_model_for_blend = if ("prob_over_model_for_blend" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_model_for_blend)) else NA_real_,
+      prob_over_model_for_blend_pre_side_bias = if ("prob_over_model_for_blend_pre_side_bias" %in% names(props)) suppressWarnings(as.numeric(props$prob_over_model_for_blend_pre_side_bias)) else NA_real_,
       market_prob_over = if ("market_prob_over" %in% names(props)) suppressWarnings(as.numeric(props$market_prob_over)) else NA_real_,
       market_prob_under = if ("market_prob_under" %in% names(props)) suppressWarnings(as.numeric(props$market_prob_under)) else NA_real_,
       market_prob = if ("market_prob" %in% names(props)) suppressWarnings(as.numeric(props$market_prob)) else NA_real_,
@@ -281,6 +283,13 @@ suppressPackageStartupMessages({
       stake = if ("stake" %in% names(props)) suppressWarnings(as.numeric(props$stake)) else NA_real_,
       stake_units = if ("stake_units" %in% names(props)) suppressWarnings(as.numeric(props$stake_units)) else NA_real_,
       stake_usd = if ("stake_usd" %in% names(props)) suppressWarnings(as.numeric(props$stake_usd)) else NA_real_,
+      projected_minutes = if ("projected_minutes" %in% names(props)) suppressWarnings(as.numeric(props$projected_minutes)) else NA_real_,
+      side_bias_shift_logit = if ("side_bias_shift_logit" %in% names(props)) suppressWarnings(as.numeric(props$side_bias_shift_logit)) else NA_real_,
+      side_bias_n = if ("side_bias_n" %in% names(props)) suppressWarnings(as.numeric(props$side_bias_n)) else NA_real_,
+      side_bias_minutes_bucket = if ("side_bias_minutes_bucket" %in% names(props)) as.character(props$side_bias_minutes_bucket) else NA_character_,
+      side_bias_shift_source = if ("side_bias_shift_source" %in% names(props)) as.character(props$side_bias_shift_source) else NA_character_,
+      side_bias_guard_allow = if ("side_bias_guard_allow" %in% names(props)) as.logical(props$side_bias_guard_allow) else NA,
+      side_bias_guard_reason = if ("side_bias_guard_reason" %in% names(props)) as.character(props$side_bias_guard_reason) else NA_character_,
       bookmaker = if ("bookmaker" %in% names(props)) as.character(props$bookmaker) else if ("sportsbook" %in% names(props)) as.character(props$sportsbook) else "snapshot",
       commence_time_utc = if ("commence_time_utc" %in% names(props)) as.character(props$commence_time_utc) else if ("commence_time_utc" %in% names(g)) rep(as.character(g[["commence_time_utc"]]), n) else NA_character_,
       line_timestamp_utc = if ("last_update_utc" %in% names(props)) as.character(props$last_update_utc) else if ("last_update" %in% names(props)) as.character(props$last_update) else NA_character_,
@@ -990,7 +999,11 @@ suppressPackageStartupMessages({
   out$context_blowout_flag <- ifelse(is.finite(out$context_point_diff), as.integer(abs(out$context_point_diff) >= 20), NA_integer_)
   out$context_prior_blowout_rate <- NA_real_
   out$context_rest_days <- NA_real_
-  out$context_minutes_recent_mean <- NA_real_
+  if ("projected_minutes" %in% names(out)) {
+    out$context_minutes_recent_mean <- suppressWarnings(as.numeric(out$projected_minutes))
+  } else {
+    out$context_minutes_recent_mean <- NA_real_
+  }
   out$context_minutes_restriction_flag <- NA_integer_
   out$resolved_game_date <- as.Date(resolved_game_date)
   out$match_reason <- as.character(match_reason)
@@ -1007,11 +1020,13 @@ suppressPackageStartupMessages({
   required_num <- c(
     "line", "over_odds", "under_odds", "odds",
     "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
+    "prob_over_model_for_blend", "prob_over_model_for_blend_pre_side_bias",
     "team_model_prob_preblend",
     "prob_under", "blended_prob_under", "prob_under_recal", "market_prob_under",
     "market_prob", "raw_model_prob", "model_prob", "blended_prob",
     "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under", "stake_usd_over", "stake_usd_under",
     "ev", "edge", "stake", "stake_units", "stake_usd",
+    "projected_minutes", "side_bias_shift_logit", "side_bias_n",
     "actual_value", "actual_over", "match_confidence",
     "context_team_points", "context_opp_points", "context_point_diff",
     "context_total_points", "context_prior_blowout_rate", "context_rest_days",
@@ -1021,10 +1036,11 @@ suppressPackageStartupMessages({
   required_chr <- c(
     "projection_domain", "game_id", "event_id", "home_team", "away_team",
     "player_id", "player_name", "team", "stat", "market_type", "side", "bookmaker",
+    "side_bias_minutes_bucket", "side_bias_shift_source", "side_bias_guard_reason",
     "commence_time_utc", "line_timestamp_utc", "market_key", "source", "snapshot_file",
     "resolution_method", "match_reason", "match_mismatch_flags"
   )
-  required_lgl <- c("is_stale")
+  required_lgl <- c("is_stale", "side_bias_guard_allow")
   for (nm in required_date) if (!nm %in% names(out)) out[[nm]] <- as.Date(NA)
   for (nm in required_num) if (!nm %in% names(out)) out[[nm]] <- NA_real_
   for (nm in required_int) if (!nm %in% names(out)) out[[nm]] <- NA_integer_
@@ -1042,10 +1058,13 @@ suppressPackageStartupMessages({
       player_id, player_name, team, stat, market_type, side,
       line, over_odds, under_odds, odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
+      prob_over_model_for_blend, prob_over_model_for_blend_pre_side_bias,
       team_model_prob_preblend,
       market_prob, raw_model_prob, model_prob, blended_prob,
       ev, edge, stake, stake_units, stake_usd,
       bookmaker, commence_time_utc, line_timestamp_utc, is_stale, market_key, source, snapshot_file,
+      projected_minutes, side_bias_minutes_bucket, side_bias_shift_source, side_bias_shift_logit, side_bias_n,
+      side_bias_guard_allow, side_bias_guard_reason,
       context_team_points, context_opp_points, context_point_diff, context_total_points,
       context_blowout_flag, context_prior_blowout_rate, context_rest_days,
       context_minutes_recent_mean, context_minutes_restriction_flag,
@@ -1410,8 +1429,10 @@ suppressPackageStartupMessages({
   required_num <- c(
     "line", "over_odds", "under_odds",
     "prob_over", "prob_over_cal", "blended_prob_over", "prob_over_recal", "market_prob_over",
+    "prob_over_model_for_blend", "prob_over_model_for_blend_pre_side_bias",
     "prob_under", "blended_prob_under", "prob_under_recal", "market_prob_under",
     "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under", "stake_usd_over", "stake_usd_under",
+    "projected_minutes", "side_bias_shift_logit", "side_bias_n",
     "actual_value", "actual_over", "match_confidence",
     "context_team_points", "context_opp_points", "context_point_diff",
     "context_total_points", "context_prior_blowout_rate", "context_rest_days",
@@ -1421,22 +1442,28 @@ suppressPackageStartupMessages({
   required_chr <- c(
     "game_id", "event_id", "home_team", "away_team",
     "player_id", "player_name", "team", "stat", "bookmaker",
+    "side_bias_minutes_bucket", "side_bias_shift_source", "side_bias_guard_reason",
     "commence_time_utc", "line_timestamp_utc", "market_key", "source", "snapshot_file",
     "resolution_method", "match_reason", "match_mismatch_flags"
   )
+  required_lgl <- c("side_bias_guard_allow")
   for (nm in required_date) if (!nm %in% names(out)) out[[nm]] <- as.Date(NA)
   for (nm in required_num) if (!nm %in% names(out)) out[[nm]] <- NA_real_
   for (nm in required_int) if (!nm %in% names(out)) out[[nm]] <- NA_integer_
   for (nm in required_chr) if (!nm %in% names(out)) out[[nm]] <- NA_character_
+  for (nm in required_lgl) if (!nm %in% names(out)) out[[nm]] <- NA
 
   out %>%
     dplyr::select(
       game_date, game_id, event_id, home_team, away_team,
       player_id, player_name, team, stat, line, over_odds, under_odds,
       prob_over, prob_over_cal, blended_prob_over, prob_over_recal, market_prob_over,
+      prob_over_model_for_blend, prob_over_model_for_blend_pre_side_bias,
       prob_under, blended_prob_under, prob_under_recal, market_prob_under,
       ev_over, ev_under, stake_over, stake_under, stake_units_over, stake_units_under, stake_usd_over, stake_usd_under,
       bookmaker, commence_time_utc, line_timestamp_utc, market_key, source, snapshot_file,
+      projected_minutes, side_bias_minutes_bucket, side_bias_shift_source, side_bias_shift_logit, side_bias_n,
+      side_bias_guard_allow, side_bias_guard_reason,
       context_team_points, context_opp_points, context_point_diff, context_total_points,
       context_blowout_flag, context_prior_blowout_rate, context_rest_days,
       context_minutes_recent_mean, context_minutes_restriction_flag,

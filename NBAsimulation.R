@@ -392,6 +392,9 @@ nba_prop_csv_dir <- function() {
     rows_used = 0L,
     train_rows_used = 0L,
     holdout_rows_used = 0L,
+    stale_attenuation_enable = NA,
+    stale_max_line_age_minutes = NA_real_,
+    stale_half_life_minutes = NA_real_,
     bucket = tibble(),
     stat = tibble(),
     guard = tibble(),
@@ -493,6 +496,36 @@ nba_prop_csv_dir <- function() {
   if (!is.na(date_col)) {
     work_date <- suppressWarnings(as.Date(bt[[date_col]]))
   }
+  line_ts_col <- c("line_timestamp_utc", "last_update_utc")[c("line_timestamp_utc", "last_update_utc") %in% names(bt)][1]
+  commence_col <- c("commence_time_utc", "game_start_utc")[c("commence_time_utc", "game_start_utc") %in% names(bt)][1]
+  line_ts_raw <- if (!is.na(line_ts_col)) as.character(bt[[line_ts_col]]) else rep(NA_character_, nrow(bt))
+  commence_raw <- if (!is.na(commence_col)) as.character(bt[[commence_col]]) else rep(NA_character_, nrow(bt))
+  line_ts <- .parse_utc_time_safe(line_ts_raw)
+  commence_ts <- .parse_utc_time_safe(commence_raw)
+  line_age_minutes <- suppressWarnings(as.numeric(difftime(commence_ts, line_ts, units = "mins")))
+
+  stale_attn_enable <- exists("PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE") && isTRUE(PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE)
+  stale_max_age <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES")) PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES else 120
+  ))
+  stale_half_life <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES")) PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES else 240
+  ))
+  if (!is.finite(stale_max_age) || stale_max_age < 0) stale_max_age <- 120
+  if (!is.finite(stale_half_life) || stale_half_life <= 0) stale_half_life <- 240
+  empty$stale_attenuation_enable <- isTRUE(stale_attn_enable)
+  empty$stale_max_line_age_minutes <- suppressWarnings(as.numeric(stale_max_age))
+  empty$stale_half_life_minutes <- suppressWarnings(as.numeric(stale_half_life))
+
+  fit_weight <- rep(1.0, nrow(bt))
+  if (isTRUE(stale_attn_enable)) {
+    age <- line_age_minutes
+    penalize <- is.finite(age) & age > stale_max_age
+    fit_weight[penalize] <- exp(-(age[penalize] - stale_max_age) / stale_half_life)
+    fit_weight[!is.finite(fit_weight) | fit_weight <= 0] <- 0.01
+    fit_weight <- pmin(pmax(fit_weight, 0.01), 1.0)
+  }
+
   minutes_src <- rep(NA_real_, nrow(bt))
   min_col <- c("context_minutes_recent_mean", "projected_minutes", "minutes", "model_minutes")[c("context_minutes_recent_mean", "projected_minutes", "minutes", "model_minutes") %in% names(bt)][1]
   if (!is.na(min_col)) minutes_src <- suppressWarnings(as.numeric(bt[[min_col]]))
@@ -504,6 +537,8 @@ nba_prop_csv_dir <- function() {
     actual = actual,
     minute_bucket = minute_bucket,
     work_date = work_date,
+    line_age_minutes = suppressWarnings(as.numeric(line_age_minutes)),
+    fit_weight = suppressWarnings(as.numeric(fit_weight)),
     over_odds = if ("over_odds" %in% names(bt)) suppressWarnings(as.numeric(bt$over_odds)) else NA_real_,
     under_odds = if ("under_odds" %in% names(bt)) suppressWarnings(as.numeric(bt$under_odds)) else NA_real_
   ) %>%
@@ -541,6 +576,7 @@ nba_prop_csv_dir <- function() {
         stat = character(),
         minute_bucket = character(),
         n = integer(),
+        n_eff = numeric(),
         mean_pred = numeric(),
         hit_rate = numeric(),
         residual = numeric(),
@@ -554,14 +590,21 @@ nba_prop_csv_dir <- function() {
       group_by(stat, minute_bucket) %>%
       summarise(
         n = n(),
-        mean_pred = mean(pred, na.rm = TRUE),
-        hit_rate = mean(actual, na.rm = TRUE),
+        n_eff = sum(pmax(suppressWarnings(as.numeric(fit_weight)), 0), na.rm = TRUE),
+        mean_pred = {
+          w <- pmax(suppressWarnings(as.numeric(fit_weight)), 0)
+          ifelse(sum(w, na.rm = TRUE) > 0, stats::weighted.mean(pred, w, na.rm = TRUE), mean(pred, na.rm = TRUE))
+        },
+        hit_rate = {
+          w <- pmax(suppressWarnings(as.numeric(fit_weight)), 0)
+          ifelse(sum(w, na.rm = TRUE) > 0, stats::weighted.mean(actual, w, na.rm = TRUE), mean(actual, na.rm = TRUE))
+        },
         residual = hit_rate - mean_pred,
         raw_logit_shift = qlogis(pmin(pmax(hit_rate, 1e-6), 1 - 1e-6)) - qlogis(pmin(pmax(mean_pred, 1e-6), 1 - 1e-6)),
         .groups = "drop"
       ) %>%
       mutate(
-        shrink_w = pmin(1, n / (n + shrink_k)),
+        shrink_w = pmin(1, n_eff / (n_eff + shrink_k)),
         shift_logit = pmax(pmin(raw_logit_shift * shrink_w, max_shift), -max_shift)
       ) %>%
       arrange(stat, minute_bucket)
@@ -675,7 +718,8 @@ nba_prop_csv_dir <- function() {
         mutate(
           over_odds = suppressWarnings(as.numeric(over_odds)),
           under_odds = suppressWarnings(as.numeric(under_odds)),
-          .has_odds_pair = is.finite(over_odds) & is.finite(under_odds)
+          .has_odds_pair = is.finite(over_odds) & is.finite(under_odds),
+          .w = pmax(suppressWarnings(as.numeric(fit_weight)), 0.01)
         ) %>%
         mutate(
           .ev_over_base = ifelse(.has_odds_pair, expected_value_units(pred, over_odds), NA_real_),
@@ -686,8 +730,9 @@ nba_prop_csv_dir <- function() {
         group_by(stat) %>%
         summarise(
           holdout_n = n(),
-          delta_logloss = mean(logloss_adj - logloss_base, na.rm = TRUE),
-          delta_brier = mean(brier_adj - brier_base, na.rm = TRUE),
+          holdout_n_eff = sum(.w, na.rm = TRUE),
+          delta_logloss = ifelse(sum(.w, na.rm = TRUE) > 0, stats::weighted.mean(logloss_adj - logloss_base, .w, na.rm = TRUE), mean(logloss_adj - logloss_base, na.rm = TRUE)),
+          delta_brier = ifelse(sum(.w, na.rm = TRUE) > 0, stats::weighted.mean(brier_adj - brier_base, .w, na.rm = TRUE), mean(brier_adj - brier_base, na.rm = TRUE)),
           holdout_odds_n = sum(.has_odds_pair, na.rm = TRUE),
           base_pos_over_n = sum(.has_odds_pair & .ev_over_base > 0, na.rm = TRUE),
           base_pos_under_n = sum(.has_odds_pair & .ev_under_base > 0, na.rm = TRUE),
@@ -1848,14 +1893,26 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
     ))
     if (!is.finite(low_q) || low_q <= 0 || low_q >= 1) low_q <- 0.65
     if (!is.finite(mid_q) || mid_q <= 0 || mid_q >= 1) mid_q <- 0.60
-    low_uplift_w <- suppressWarnings(as.numeric(
-      if (exists("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT")) PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT else 0.35
+    low_uplift_pts <- suppressWarnings(as.numeric(
+      if (exists("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS")) PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS else
+        if (exists("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT")) PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT else 0.35
     ))
-    mid_uplift_w <- suppressWarnings(as.numeric(
-      if (exists("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT")) PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT else 0.20
+    low_uplift_reb <- suppressWarnings(as.numeric(
+      if (exists("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS")) PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS else
+        if (exists("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT")) PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT else 0.35
     ))
-    if (!is.finite(low_uplift_w) || low_uplift_w < 0 || low_uplift_w > 1) low_uplift_w <- 0.35
-    if (!is.finite(mid_uplift_w) || mid_uplift_w < 0 || mid_uplift_w > 1) mid_uplift_w <- 0.20
+    mid_uplift_pts <- suppressWarnings(as.numeric(
+      if (exists("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS")) PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS else
+        if (exists("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT")) PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT else 0.20
+    ))
+    mid_uplift_reb <- suppressWarnings(as.numeric(
+      if (exists("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS")) PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS else
+        if (exists("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT")) PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT else 0.20
+    ))
+    if (!is.finite(low_uplift_pts) || low_uplift_pts < 0 || low_uplift_pts > 1) low_uplift_pts <- 0.35
+    if (!is.finite(low_uplift_reb) || low_uplift_reb < 0 || low_uplift_reb > 1) low_uplift_reb <- 0.35
+    if (!is.finite(mid_uplift_pts) || mid_uplift_pts < 0 || mid_uplift_pts > 1) mid_uplift_pts <- 0.20
+    if (!is.finite(mid_uplift_reb) || mid_uplift_reb < 0 || mid_uplift_reb > 1) mid_uplift_reb <- 0.20
 
     bucket_quant_tbl <- rates %>%
       group_by(.prior_role, .prior_min_bucket) %>%
@@ -1901,8 +1958,8 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
       q_reb[!is.finite(q_reb)] <- prior_rate_reb_target[!is.finite(q_reb)]
       tgt_pts <- pmax(prior_rate_pts_target, q_pts)
       tgt_reb <- pmax(prior_rate_reb_target, q_reb)
-      prior_rate_pts_target[low_mask] <- (1 - low_uplift_w) * prior_rate_pts_target[low_mask] + low_uplift_w * tgt_pts[low_mask]
-      prior_rate_reb_target[low_mask] <- (1 - low_uplift_w) * prior_rate_reb_target[low_mask] + low_uplift_w * tgt_reb[low_mask]
+      prior_rate_pts_target[low_mask] <- (1 - low_uplift_pts) * prior_rate_pts_target[low_mask] + low_uplift_pts * tgt_pts[low_mask]
+      prior_rate_reb_target[low_mask] <- (1 - low_uplift_reb) * prior_rate_reb_target[low_mask] + low_uplift_reb * tgt_reb[low_mask]
     }
     if (any(mid_mask, na.rm = TRUE)) {
       q_pts <- suppressWarnings(as.numeric(rates$bucket_pts_q_mid))
@@ -1911,8 +1968,8 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
       q_reb[!is.finite(q_reb)] <- prior_rate_reb_target[!is.finite(q_reb)]
       tgt_pts <- pmax(prior_rate_pts_target, q_pts)
       tgt_reb <- pmax(prior_rate_reb_target, q_reb)
-      prior_rate_pts_target[mid_mask] <- (1 - mid_uplift_w) * prior_rate_pts_target[mid_mask] + mid_uplift_w * tgt_pts[mid_mask]
-      prior_rate_reb_target[mid_mask] <- (1 - mid_uplift_w) * prior_rate_reb_target[mid_mask] + mid_uplift_w * tgt_reb[mid_mask]
+      prior_rate_pts_target[mid_mask] <- (1 - mid_uplift_pts) * prior_rate_pts_target[mid_mask] + mid_uplift_pts * tgt_pts[mid_mask]
+      prior_rate_reb_target[mid_mask] <- (1 - mid_uplift_reb) * prior_rate_reb_target[mid_mask] + mid_uplift_reb * tgt_reb[mid_mask]
     }
   }
 
@@ -2732,27 +2789,65 @@ score_team_markets <- function(game_result,
     }
   }
 
+  max_gap_default <- if (exists("TEAM_MODEL_MARKET_MAX_GAP")) {
+    suppressWarnings(as.numeric(TEAM_MODEL_MARKET_MAX_GAP))
+  } else {
+    0.15
+  }
+  if (!is.finite(max_gap_default) || max_gap_default <= 0 || max_gap_default >= 1) {
+    max_gap_default <- 0.15
+  }
+  shrink_default <- if (exists("SHRINKAGE_TEAM_MARKETS")) {
+    suppressWarnings(as.numeric(SHRINKAGE_TEAM_MARKETS))
+  } else {
+    0.92
+  }
+  if (!is.finite(shrink_default) || shrink_default < 0 || shrink_default > 1) {
+    shrink_default <- 0.92
+  }
+
+  market_type_key <- tolower(as.character(tm$market_type))
+  gap_map <- if (exists("TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE")) TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE else numeric(0)
+  shrink_map <- if (exists("SHRINKAGE_TEAM_MARKETS_BY_TYPE")) SHRINKAGE_TEAM_MARKETS_BY_TYPE else numeric(0)
+  gap_lookup <- rep(max_gap_default, length(market_type_key))
+  shrink_lookup <- rep(shrink_default, length(market_type_key))
+  if (length(gap_map) > 0) {
+    gm <- suppressWarnings(as.numeric(gap_map))
+    names(gm) <- tolower(trimws(names(gap_map)))
+    ok_names <- !is.na(names(gm)) & nzchar(names(gm))
+    gm <- gm[ok_names]
+    gm <- gm[is.finite(gm) & gm > 0 & gm < 1]
+    idx <- match(market_type_key, names(gm))
+    hit <- !is.na(idx)
+    if (any(hit)) gap_lookup[hit] <- gm[idx[hit]]
+  }
+  if (length(shrink_map) > 0) {
+    sm <- suppressWarnings(as.numeric(shrink_map))
+    names(sm) <- tolower(trimws(names(shrink_map)))
+    ok_names <- !is.na(names(sm)) & nzchar(names(sm))
+    sm <- sm[ok_names]
+    sm <- sm[is.finite(sm) & sm >= 0 & sm <= 1]
+    idx <- match(market_type_key, names(sm))
+    hit <- !is.na(idx)
+    if (any(hit)) shrink_lookup[hit] <- sm[idx[hit]]
+  }
+
   out <- tm %>%
     mutate(
       raw_model_prob = clamp_probability(model_prob),
       model_prob = raw_model_prob,
       model_prob = ifelse(!is.na(market_prob), {
-        max_gap <- if (exists("TEAM_MODEL_MARKET_MAX_GAP")) {
-          suppressWarnings(as.numeric(TEAM_MODEL_MARKET_MAX_GAP))
-        } else {
-          0.35
-        }
-        if (!is.finite(max_gap) || max_gap <= 0 || max_gap >= 1) max_gap <- 0.15
         pmin(
-          pmax(model_prob, pmax(PROB_EPSILON, market_prob - max_gap)),
-          pmin(1 - PROB_EPSILON, market_prob + max_gap)
+          pmax(model_prob, pmax(PROB_EPSILON, market_prob - gap_lookup)),
+          pmin(1 - PROB_EPSILON, market_prob + gap_lookup)
         )
       }, model_prob),
       model_prob = ifelse(is.na(odds) | is.na(market_prob), NA_real_, model_prob),
       blended_prob = shrink_probability_toward_market(
-        model_prob, market_prob,
-        if (exists("SHRINKAGE_TEAM_MARKETS")) SHRINKAGE_TEAM_MARKETS else 0.92
+        model_prob, market_prob, shrink_lookup
       ),
+      team_market_max_gap_applied = suppressWarnings(as.numeric(gap_lookup)),
+      team_market_shrinkage_applied = suppressWarnings(as.numeric(shrink_lookup)),
       ev = expected_value_units(blended_prob, odds),
       edge = blended_prob - market_prob,
       stake = conservative_kelly_stake(blended_prob, odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
@@ -2773,6 +2868,7 @@ score_team_markets <- function(game_result,
       market_type, side, line, odds,
       raw_implied_prob, no_vig_prob, final_market_prob, vig_unknown,
       market_prob, raw_model_prob, model_prob, blended_prob,
+      team_market_max_gap_applied, team_market_shrinkage_applied,
       ev, edge, stake, stake_units, stake_usd,
       team_minutes_norm_applied, home_team_projected_minutes, away_team_projected_minutes,
       home_team_points_scale, away_team_points_scale,

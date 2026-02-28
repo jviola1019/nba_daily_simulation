@@ -14,6 +14,7 @@
 - Line timestamp parse: 9246/9284
 - Commence timestamp parse: 9246/9284
 - Valid line-age rows: 9246/9284
+- Valid minutes-context rows: 49/9284
 
 ## Side Balance (resolved, +EV counts)
 Source: `output/audit_ou_side_balance_latest.csv`
@@ -56,6 +57,21 @@ Sources:
 - `rebounds | csv | DraftKings`: rows=10 | median_age=NA min | p90_age=NA min | age>60m=NA | stale_flag=0.0%
 - `assists | csv | DraftKings`: rows=8 | median_age=NA min | p90_age=NA min | age>60m=NA | stale_flag=0.0%
 - `assists | bettingpros_scrape | BettingPros Consensus`: rows=7 | median_age=0.0 min | p90_age=1440.0 min | age>60m=42.9% | stale_flag=0.0%
+
+## Minutes-Bucket Slice (+EV picks only)
+Source: `output/audit_ou_minutes_bucket_latest.csv`
+
+- `assists | 26-34`: rows=2 | under_share=100.00% | mean_ev=0.0152 | model-market=0.0397 | stale=100.0% | age>120m=0.0%
+- `assists | <18`: rows=2 | under_share=50.00% | mean_ev=0.3485 | model-market=0.1594 | stale=50.0% | age>120m=0.0%
+- `assists | missing`: rows=784 | under_share=59.82% | mean_ev=0.0391 | model-market=0.0523 | stale=89.2% | age>120m=12.4%
+- `points | 18-26`: rows=1 | under_share=100.00% | mean_ev=0.0094 | model-market=0.0359 | stale=100.0% | age>120m=0.0%
+- `points | 26-34`: rows=2 | under_share=50.00% | mean_ev=0.0165 | model-market=0.0378 | stale=100.0% | age>120m=0.0%
+- `points | <18`: rows=1 | under_share=100.00% | mean_ev=0.1013 | model-market=0.0906 | stale=100.0% | age>120m=0.0%
+- `points | missing`: rows=1765 | under_share=67.42% | mean_ev=0.0495 | model-market=0.0563 | stale=90.9% | age>120m=9.4%
+- `rebounds | 18-26`: rows=1 | under_share=0.00% | mean_ev=0.0062 | model-market=0.0332 | stale=100.0% | age>120m=0.0%
+- `rebounds | 26-34`: rows=4 | under_share=75.00% | mean_ev=0.0401 | model-market=0.0495 | stale=100.0% | age>120m=0.0%
+- `rebounds | <18`: rows=1 | under_share=100.00% | mean_ev=0.1438 | model-market=0.1199 | stale=100.0% | age>120m=0.0%
+- `rebounds | missing`: rows=1212 | under_share=58.99% | mean_ev=0.0421 | model-market=0.0552 | stale=91.4% | age>120m=9.1%
 
 ## Statistical Tests (Strict Attribution)
 Source: `output/audit_ou_tests_latest.csv`

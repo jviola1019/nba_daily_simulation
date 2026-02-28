@@ -355,11 +355,26 @@ TEAM_TOTAL_DISCREPANCY_THRESHOLD <- 8.0
 ## Clamp raw team-model probabilities relative to market to prevent
 ## overconfident 0/1 pegs from sparse/unstable team simulations.
 TEAM_MODEL_MARKET_MAX_GAP <- 0.15
+## Optional market-type specific caps (used when names match market_type).
+## Keeps h2h/spreads tighter while allowing totals/team_totals to retain signal.
+TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE <- c(
+  h2h = 0.12,
+  spreads = 0.12,
+  totals = 0.15,
+  team_totals = 0.15
+)
 
 ## Team-market specific shrinkage: simulation-derived team-level probs carry
 ## far less signal than individual player props.  Use high shrinkage toward
 ## market to produce realistic 1-3% edges instead of degenerate 15-25% edges.
 SHRINKAGE_TEAM_MARKETS <- 0.92
+## Optional market-type specific shrinkage (fallback is SHRINKAGE_TEAM_MARKETS).
+SHRINKAGE_TEAM_MARKETS_BY_TYPE <- c(
+  h2h = 0.95,
+  spreads = 0.95,
+  totals = 0.92,
+  team_totals = 0.92
+)
 
 ## =============================================================================
 ## CORRELATION PARAMETERS
@@ -416,8 +431,12 @@ PROP_RATE_PRIOR_MODE <- "role_minute_hier"
 ## no hardcoded rates).
 PROP_LOW_MINUTE_PRIOR_QUANTILE <- 0.65
 PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT <- 0.35
+PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS <- 0.35
+PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS <- 0.20
 PROP_BENCH_18_26_PRIOR_QUANTILE <- 0.60
 PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT <- 0.20
+PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS <- 0.20
+PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS <- 0.12
 ## Rolling resolved-data side-bias correction for prop under-skew.
 ## Built from real resolved walk-forward rows each run (no synthetic data).
 PROP_SIDE_BIAS_ADJUST_ENABLE <- TRUE
@@ -429,6 +448,11 @@ PROP_SIDE_BIAS_SHRINK_K <- 150L
 PROP_SIDE_BIAS_MAX_LOGIT_SHIFT <- 0.35
 PROP_SIDE_BIAS_REFERENCE_COL <- "prob_over_cal"
 PROP_SIDE_BIAS_TARGET_STATS <- c("points", "rebounds", "assists")
+## Stale-line attenuation for side-bias profile fitting (no row fabrication).
+## Rows with very old line timestamps receive lower influence.
+PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE <- TRUE
+PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES <- 120
+PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES <- 240
 ## Out-of-sample guard: enable side-bias shift only for stats that are
 ## non-worsening on recent holdout rows.
 PROP_SIDE_BIAS_GUARD_ENABLE <- TRUE
@@ -1009,8 +1033,18 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(TEAM_MODEL_MARKET_MAX_GAP) || TEAM_MODEL_MARKET_MAX_GAP <= 0 || TEAM_MODEL_MARKET_MAX_GAP >= 1) {
     errors <- c(errors, sprintf("TEAM_MODEL_MARKET_MAX_GAP=%s is invalid. Must be in (0, 1).", TEAM_MODEL_MARKET_MAX_GAP))
   }
+  if (!is.numeric(TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE) || length(TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE) < 1 ||
+      any(!is.finite(as.numeric(TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE))) ||
+      any(as.numeric(TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE) <= 0 | as.numeric(TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE) >= 1)) {
+    errors <- c(errors, "TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE must be numeric values in (0,1).")
+  }
   if (!is.numeric(SHRINKAGE_TEAM_MARKETS) || SHRINKAGE_TEAM_MARKETS < 0 || SHRINKAGE_TEAM_MARKETS > 1) {
     errors <- c(errors, sprintf("SHRINKAGE_TEAM_MARKETS=%s is invalid. Must be in [0, 1].", SHRINKAGE_TEAM_MARKETS))
+  }
+  if (!is.numeric(SHRINKAGE_TEAM_MARKETS_BY_TYPE) || length(SHRINKAGE_TEAM_MARKETS_BY_TYPE) < 1 ||
+      any(!is.finite(as.numeric(SHRINKAGE_TEAM_MARKETS_BY_TYPE))) ||
+      any(as.numeric(SHRINKAGE_TEAM_MARKETS_BY_TYPE) < 0 | as.numeric(SHRINKAGE_TEAM_MARKETS_BY_TYPE) > 1)) {
+    errors <- c(errors, "SHRINKAGE_TEAM_MARKETS_BY_TYPE must be numeric values in [0,1].")
   }
   if (!is.character(PROP_B2B_CONTEXT_MODE) || length(PROP_B2B_CONTEXT_MODE) != 1 ||
       !tolower(trimws(PROP_B2B_CONTEXT_MODE)) %in% c("adjacent_days", "day_only")) {
@@ -1026,11 +1060,23 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT) || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT < 0 || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT > 1) {
     errors <- c(errors, sprintf("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT=%s is invalid. Must be in [0,1].", PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT))
   }
+  if (!is.numeric(PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS) || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS < 0 || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS > 1) {
+    errors <- c(errors, sprintf("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS=%s is invalid. Must be in [0,1].", PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS))
+  }
+  if (!is.numeric(PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS) || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS < 0 || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS > 1) {
+    errors <- c(errors, sprintf("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS=%s is invalid. Must be in [0,1].", PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS))
+  }
   if (!is.numeric(PROP_BENCH_18_26_PRIOR_QUANTILE) || PROP_BENCH_18_26_PRIOR_QUANTILE <= 0 || PROP_BENCH_18_26_PRIOR_QUANTILE >= 1) {
     errors <- c(errors, sprintf("PROP_BENCH_18_26_PRIOR_QUANTILE=%s is invalid. Must be in (0,1).", PROP_BENCH_18_26_PRIOR_QUANTILE))
   }
   if (!is.numeric(PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT) || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT < 0 || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT > 1) {
     errors <- c(errors, sprintf("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT=%s is invalid. Must be in [0,1].", PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT))
+  }
+  if (!is.numeric(PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS) || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS < 0 || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS > 1) {
+    errors <- c(errors, sprintf("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS=%s is invalid. Must be in [0,1].", PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS))
+  }
+  if (!is.numeric(PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS) || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS < 0 || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS > 1) {
+    errors <- c(errors, sprintf("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS=%s is invalid. Must be in [0,1].", PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS))
   }
   if (!is.logical(PROP_SIDE_BIAS_ADJUST_ENABLE) || length(PROP_SIDE_BIAS_ADJUST_ENABLE) != 1) {
     errors <- c(errors, sprintf("PROP_SIDE_BIAS_ADJUST_ENABLE=%s is invalid. Must be TRUE/FALSE.", PROP_SIDE_BIAS_ADJUST_ENABLE))
@@ -1058,6 +1104,15 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.character(PROP_SIDE_BIAS_TARGET_STATS) || length(PROP_SIDE_BIAS_TARGET_STATS) < 1 || any(!nzchar(PROP_SIDE_BIAS_TARGET_STATS))) {
     errors <- c(errors, "PROP_SIDE_BIAS_TARGET_STATS must be a non-empty character vector.")
+  }
+  if (!is.logical(PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE) || length(PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE) != 1) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE=%s is invalid. Must be TRUE/FALSE.", PROP_SIDE_BIAS_STALE_ATTENUATION_ENABLE))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES) || PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES < 0) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES=%s is invalid. Must be >= 0.", PROP_SIDE_BIAS_STALE_MAX_LINE_AGE_MINUTES))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES) || PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES <= 0) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES=%s is invalid. Must be > 0.", PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES))
   }
   if (!is.logical(PROP_SIDE_BIAS_GUARD_ENABLE) || length(PROP_SIDE_BIAS_GUARD_ENABLE) != 1) {
     errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_ENABLE=%s is invalid. Must be TRUE/FALSE.", PROP_SIDE_BIAS_GUARD_ENABLE))

@@ -18,6 +18,7 @@
 ##   output/audit_ou_scoring_latest.csv
 ##   output/audit_ou_freshness_source_latest.csv
 ##   output/audit_ou_line_age_latest.csv
+##   output/audit_ou_minutes_bucket_latest.csv
 ##   output/audit_ou_tests_latest.csv
 ##   docs/audits/AUDIT_OVER_UNDER_SKEW_<YYYY-MM-DD>.md
 ## =============================================================================
@@ -37,10 +38,31 @@ suppressWarnings(suppressPackageStartupMessages({
   sub(paste0("^--", name, "="), "", hit[[1]])
 }
 
-.latest_walk_forward <- function(dir = file.path("backtest", "results")) {
-  files <- sort(list.files(dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE))
+.pick_resolved_walk_forward <- function(dir = file.path("backtest", "results")) {
+  files <- sort(list.files(dir, pattern = "^walk_forward_\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}\\.csv$", full.names = TRUE))
   if (length(files) == 0L) stop("No walk_forward_*.csv found under ", dir)
-  files[[length(files)]]
+  meta <- lapply(files, function(f) {
+    dd <- tryCatch(
+      read.csv(f, stringsAsFactors = FALSE),
+      error = function(e) data.frame()
+    )
+    n_res <- 0L
+    if (nrow(dd) > 0L && all(c("projection_domain", "stat", "actual_over") %in% names(dd))) {
+      dom <- as.character(dd$projection_domain)
+      st <- tolower(as.character(dd$stat))
+      ao <- suppressWarnings(as.numeric(dd$actual_over))
+      ap <- if ("actual_push" %in% names(dd)) as.logical(dd$actual_push) else rep(FALSE, nrow(dd))
+      n_res <- sum(dom == "player_props" & st %in% c("points", "rebounds", "assists") & !is.na(ao) & !(ap %in% TRUE), na.rm = TRUE)
+    }
+    end_dt <- suppressWarnings(as.Date(sub("^.*walk_forward_\\d{4}-\\d{2}-\\d{2}_(\\d{4}-\\d{2}-\\d{2})\\.csv$", "\\1", f)))
+    list(file = f, resolved = as.integer(n_res), end_date = end_dt)
+  })
+  mt <- bind_rows(meta)
+  cand <- mt %>% filter(resolved > 0L) %>% arrange(desc(end_date), desc(resolved))
+  if (nrow(cand) == 0L) {
+    stop("No walk_forward file contains resolved non-push points/rebounds/assists rows.")
+  }
+  as.character(cand$file[[1]])
 }
 
 .clamp_prob <- function(p, eps = 1e-6) {
@@ -147,7 +169,7 @@ suppressWarnings(suppressPackageStartupMessages({
 ## -----------------------------------------------------------------------------
 ## Load and normalize
 ## -----------------------------------------------------------------------------
-input_file <- .arg_value("file", default = .latest_walk_forward())
+input_file <- .arg_value("file", default = .pick_resolved_walk_forward())
 df <- read.csv(input_file, stringsAsFactors = FALSE)
 
 required_cols <- c(
@@ -166,6 +188,10 @@ if (length(miss) > 0L) {
 props <- df %>%
   filter(as.character(projection_domain) == "player_props") %>%
   mutate(
+    projected_minutes = if ("projected_minutes" %in% names(.)) suppressWarnings(as.numeric(projected_minutes)) else NA_real_,
+    context_minutes_recent_mean = if ("context_minutes_recent_mean" %in% names(.)) suppressWarnings(as.numeric(context_minutes_recent_mean)) else NA_real_
+  ) %>%
+  mutate(
     stat = tolower(as.character(stat)),
     actual_over = suppressWarnings(as.numeric(actual_over)),
     actual_push = as.logical(actual_push),
@@ -181,6 +207,14 @@ props <- df %>%
       line_age_min <= 30 ~ "5-30m",
       line_age_min <= 120 ~ "30-120m",
       TRUE ~ ">120m"
+    ),
+    minutes_value = dplyr::coalesce(projected_minutes, context_minutes_recent_mean),
+    minutes_bucket = dplyr::case_when(
+      !is.finite(minutes_value) ~ "missing",
+      minutes_value < 18 ~ "<18",
+      minutes_value < 26 ~ "18-26",
+      minutes_value < 34 ~ "26-34",
+      TRUE ~ "34+"
     ),
     model_prob_over = suppressWarnings(as.numeric(dplyr::coalesce(
       prob_over_recal, blended_prob_over, prob_over_cal, prob_over
@@ -212,6 +246,7 @@ long <- bind_rows(
     transmute(
       game_date = as.character(game_date),
       stat, source, bookmaker, is_stale, line_age_min, line_age_bucket,
+      minutes_value, minutes_bucket,
       side = "over",
       side_outcome = actual_over,
       p_model_side = model_prob_over,
@@ -224,6 +259,7 @@ long <- bind_rows(
     transmute(
       game_date = as.character(game_date),
       stat, source, bookmaker, is_stale, line_age_min, line_age_bucket,
+      minutes_value, minutes_bucket,
       side = "under",
       side_outcome = 1 - actual_over,
       p_model_side = model_prob_under,
@@ -333,6 +369,20 @@ line_age_summary <- props %>%
   ) %>%
   arrange(desc(rows), stat, source, bookmaker)
 
+minutes_bucket_summary <- long %>%
+  filter(is.finite(ev) & ev > 0) %>%
+  group_by(stat, minutes_bucket) %>%
+  summarise(
+    rows = n(),
+    under_share = mean(side == "under", na.rm = TRUE),
+    mean_ev = mean(ev, na.rm = TRUE),
+    mean_model_minus_market = mean(p_model_side - p_market_side, na.rm = TRUE),
+    stale_share = mean(is_stale %in% TRUE, na.rm = TRUE),
+    age_gt_120_share = mean(is.finite(line_age_min) & line_age_min > 120, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(stat, minutes_bucket)
+
 ## -----------------------------------------------------------------------------
 ## 5) Strict statistical tests (attribution, not tuning)
 ## -----------------------------------------------------------------------------
@@ -411,6 +461,7 @@ dir.create("output", recursive = TRUE, showWarnings = FALSE)
 .write_atomic_csv(scoring_side, file.path("output", "audit_ou_scoring_latest.csv"))
 .write_atomic_csv(fresh_source, file.path("output", "audit_ou_freshness_source_latest.csv"))
 .write_atomic_csv(line_age_summary, file.path("output", "audit_ou_line_age_latest.csv"))
+.write_atomic_csv(minutes_bucket_summary, file.path("output", "audit_ou_minutes_bucket_latest.csv"))
 .write_atomic_csv(tests_df, file.path("output", "audit_ou_tests_latest.csv"))
 
 ## -----------------------------------------------------------------------------
@@ -423,6 +474,7 @@ dir.create(dirname(doc_path), recursive = TRUE, showWarnings = FALSE)
 line_ts_parse <- sum(!is.na(props$line_ts))
 tip_ts_parse <- sum(!is.na(props$tip_ts))
 line_age_valid <- sum(is.finite(props$line_age_min))
+minutes_valid <- sum(is.finite(props$minutes_value))
 
 under_signal <- tests_df %>%
   mutate(
@@ -479,6 +531,7 @@ out <- c(
   sprintf("- Line timestamp parse: %d/%d", line_ts_parse, nrow(props)),
   sprintf("- Commence timestamp parse: %d/%d", tip_ts_parse, nrow(props)),
   sprintf("- Valid line-age rows: %d/%d", line_age_valid, nrow(props)),
+  sprintf("- Valid minutes-context rows: %d/%d", minutes_valid, nrow(props)),
   "",
   "## Side Balance (resolved, +EV counts)",
   "Source: `output/audit_ou_side_balance_latest.csv`",
@@ -530,6 +583,17 @@ for (i in seq_len(nrow(top_age))) {
   ))
 }
 
+out <- c(out, "", "## Minutes-Bucket Slice (+EV picks only)", "Source: `output/audit_ou_minutes_bucket_latest.csv`", "")
+for (i in seq_len(nrow(minutes_bucket_summary))) {
+  r <- minutes_bucket_summary[i, ]
+  out <- c(out, sprintf(
+    "- `%s | %s`: rows=%d | under_share=%s | mean_ev=%s | model-market=%s | stale=%s | age>120m=%s",
+    as.character(r$stat), as.character(r$minutes_bucket), as.integer(r$rows),
+    .fmt_pct(r$under_share, 2), .fmt(r$mean_ev, 4), .fmt(r$mean_model_minus_market, 4),
+    .fmt_pct(r$stale_share, 1), .fmt_pct(r$age_gt_120_share, 1)
+  ))
+}
+
 out <- c(out, "", "## Statistical Tests (Strict Attribution)", "Source: `output/audit_ou_tests_latest.csv`", "")
 for (i in seq_len(nrow(tests_df))) {
   r <- tests_df[i, ]
@@ -572,5 +636,6 @@ message("Wrote: ", file.path("output", "audit_ou_side_roi_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_scoring_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_freshness_source_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_line_age_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_minutes_bucket_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_tests_latest.csv"))
 message("Wrote: ", doc_path)

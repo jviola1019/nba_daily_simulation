@@ -19,6 +19,28 @@ suppressWarnings(suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
+.pick_resolved_walk_forward <- function(dir = "backtest/results") {
+  files <- sort(list.files(dir, pattern = "^walk_forward_\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}\\.csv$", full.names = TRUE))
+  if (length(files) == 0L) stop("No walk_forward_*.csv found in ", dir)
+  meta <- lapply(files, function(f) {
+    dd <- tryCatch(read.csv(f, stringsAsFactors = FALSE), error = function(e) data.frame())
+    n_res <- 0L
+    if (nrow(dd) > 0L && all(c("projection_domain", "stat", "actual_over") %in% names(dd))) {
+      dom <- as.character(dd$projection_domain)
+      st <- tolower(as.character(dd$stat))
+      ao <- suppressWarnings(as.numeric(dd$actual_over))
+      ap <- if ("actual_push" %in% names(dd)) as.logical(dd$actual_push) else rep(FALSE, nrow(dd))
+      n_res <- sum(dom == "player_props" & st %in% c("points", "rebounds", "assists") & !is.na(ao) & !(ap %in% TRUE), na.rm = TRUE)
+    }
+    end_dt <- suppressWarnings(as.Date(sub("^.*walk_forward_\\d{4}-\\d{2}-\\d{2}_(\\d{4}-\\d{2}-\\d{2})\\.csv$", "\\1", f)))
+    list(file = f, resolved = as.integer(n_res), end_date = end_dt)
+  })
+  mt <- bind_rows(meta)
+  cand <- mt %>% filter(resolved > 0L) %>% arrange(desc(end_date), desc(resolved))
+  if (nrow(cand) == 0L) stop("No walk_forward file contains resolved non-push points/rebounds/assists rows.")
+  as.character(cand$file[[1]])
+}
+
 clamp_p <- function(p, eps = 1e-6) pmin(pmax(suppressWarnings(as.numeric(p)), eps), 1 - eps)
 
 logloss <- function(p, y) {
@@ -82,9 +104,7 @@ bootstrap_delta <- function(p_a, p_b, y, n_boot = 500L, seed = 42L) {
 
 ## ---- Load data ---------------------------------------------------------------
 bt_dir <- "backtest/results"
-bt_files <- sort(list.files(bt_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE))
-if (length(bt_files) == 0L) stop("No walk_forward_*.csv found in ", bt_dir)
-bt_file <- bt_files[[length(bt_files)]]
+bt_file <- .pick_resolved_walk_forward(bt_dir)
 message("Loading: ", bt_file)
 df <- read.csv(bt_file, stringsAsFactors = FALSE)
 message(sprintf("Total rows: %d", nrow(df)))

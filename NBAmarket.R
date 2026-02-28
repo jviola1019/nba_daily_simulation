@@ -1949,29 +1949,116 @@ validate_outputs <- function(props_df,
   sprintf("No live games detected. Next starts: %s.", paste(starts, collapse = " | "))
 }
 
-.live_game_ids_from_schedule <- function(results) {
-  sched <- as_tibble((results$schedule %||% results$schedule_all) %||% tibble())
-  if (nrow(sched) == 0 || !"game_id" %in% names(sched)) return(character())
-  if (!"is_live" %in% names(sched)) sched$is_live <- FALSE
-  if (!"game_status" %in% names(sched)) sched$game_status <- NA_character_
-  live_mask <- suppressWarnings(as.logical(sched$is_live))
-  live_mask[is.na(live_mask)] <- FALSE
-  status_vals <- tolower(trimws(as.character(sched$game_status)))
-  live_mask <- live_mask | status_vals %in% c("in progress", "in_progress", "live")
-  ids <- unique(as.character(sched$game_id[live_mask]))
-  ids[nzchar(ids)]
+.pregame_team_abbrev <- function(x) {
+  out <- as.character(x %||% NA_character_)
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    out <- tryCatch(nba_team_to_abbrev(out), error = function(e) out)
+  }
+  out <- toupper(trimws(as.character(out)))
+  out[!nzchar(out)] <- NA_character_
+  out
 }
 
-.exclude_live_games_from_table <- function(df, live_game_ids = character()) {
+.pregame_team_pair_key <- function(home, away) {
+  h <- .pregame_team_abbrev(home)
+  a <- .pregame_team_abbrev(away)
+  vapply(seq_along(h), function(i) {
+    hi <- h[[i]]
+    ai <- a[[i]]
+    if (is.na(hi) || is.na(ai) || !nzchar(hi) || !nzchar(ai)) return(NA_character_)
+    paste(sort(c(hi, ai)), collapse = "|")
+  }, character(1))
+}
+
+.live_schedule_exclusions <- function(results,
+                                      ref_time = Sys.time(),
+                                      started_grace_min = 0) {
+  sched <- as_tibble((results$schedule %||% results$schedule_all) %||% tibble())
+  if (nrow(sched) == 0) {
+    return(list(ids = character(), matchup_keys = character()))
+  }
+  if (!"game_id" %in% names(sched)) sched$game_id <- NA_character_
+  if (!"event_id" %in% names(sched)) sched$event_id <- sched$game_id
+  if (!"is_live" %in% names(sched)) sched$is_live <- FALSE
+  if (!"is_finished" %in% names(sched)) sched$is_finished <- FALSE
+  if (!"game_status" %in% names(sched)) sched$game_status <- NA_character_
+  if (!"commence_time_utc" %in% names(sched)) sched$commence_time_utc <- NA_character_
+  if (!"home_team" %in% names(sched)) sched$home_team <- NA_character_
+  if (!"away_team" %in% names(sched)) sched$away_team <- NA_character_
+
+  live_mask <- suppressWarnings(as.logical(sched$is_live))
+  live_mask[is.na(live_mask)] <- FALSE
+  finished_mask <- suppressWarnings(as.logical(sched$is_finished))
+  finished_mask[is.na(finished_mask)] <- FALSE
+  status_vals <- tolower(trimws(as.character(sched$game_status)))
+  status_live_mask <- status_vals %in% c("in progress", "in_progress", "live")
+  commence <- .parse_utc_timestamp(sched$commence_time_utc)
+  grace_min <- suppressWarnings(as.numeric(started_grace_min))
+  if (!is.finite(grace_min) || grace_min < 0) grace_min <- 0
+  started_cutoff <- ref_time - (grace_min * 60)
+  started_mask <- !finished_mask & !is.na(commence) & commence <= started_cutoff
+  exclude_mask <- live_mask | status_live_mask | started_mask
+
+  ids <- unique(c(
+    as.character(sched$game_id[exclude_mask]),
+    as.character(sched$event_id[exclude_mask])
+  ))
+  ids <- ids[!is.na(ids) & nzchar(ids)]
+  matchup_keys <- unique(.pregame_team_pair_key(sched$home_team[exclude_mask], sched$away_team[exclude_mask]))
+  matchup_keys <- matchup_keys[!is.na(matchup_keys) & nzchar(matchup_keys)]
+  list(ids = ids, matchup_keys = matchup_keys)
+}
+
+.live_game_ids_from_schedule <- function(results,
+                                         ref_time = Sys.time(),
+                                         started_grace_min = 0) {
+  .live_schedule_exclusions(
+    results = results,
+    ref_time = ref_time,
+    started_grace_min = started_grace_min
+  )$ids
+}
+
+.live_matchup_keys_from_schedule <- function(results,
+                                             ref_time = Sys.time(),
+                                             started_grace_min = 0) {
+  .live_schedule_exclusions(
+    results = results,
+    ref_time = ref_time,
+    started_grace_min = started_grace_min
+  )$matchup_keys
+}
+
+.exclude_live_games_from_table <- function(df,
+                                           live_game_ids = character(),
+                                           live_matchup_keys = character()) {
   out <- as_tibble(df %||% tibble())
   ids <- unique(as.character(live_game_ids %||% character()))
-  ids <- ids[nzchar(ids)]
-  if (nrow(out) == 0 || length(ids) == 0) return(out)
+  ids <- ids[!is.na(ids) & nzchar(ids)]
+  matchup_keys <- unique(as.character(live_matchup_keys %||% character()))
+  matchup_keys <- matchup_keys[!is.na(matchup_keys) & nzchar(matchup_keys)]
+  if (nrow(out) == 0 || (length(ids) == 0 && length(matchup_keys) == 0)) return(out)
   id_cols <- intersect(c("game_id", "event_id"), names(out))
-  if (length(id_cols) == 0) return(out)
   keep <- rep(TRUE, nrow(out))
-  for (nm in id_cols) {
-    keep <- keep & !(as.character(out[[nm]]) %in% ids)
+  if (length(ids) > 0 && length(id_cols) > 0) {
+    for (nm in id_cols) {
+      keep <- keep & !(as.character(out[[nm]]) %in% ids)
+    }
+  }
+  if (length(matchup_keys) > 0) {
+    row_keys <- rep(NA_character_, nrow(out))
+    if (all(c("home_team", "away_team") %in% names(out))) {
+      row_keys <- .pregame_team_pair_key(out$home_team, out$away_team)
+    } else if ("matchup" %in% names(out) || "Matchup" %in% names(out)) {
+      mm_col <- if ("matchup" %in% names(out)) "matchup" else "Matchup"
+      mm <- as.character(out[[mm_col]])
+      mm <- gsub("\\s+", " ", trimws(mm))
+      parts <- strsplit(mm, "\\s+@\\s+|\\s+vs\\s+", perl = TRUE)
+      home <- vapply(parts, function(v) if (length(v) >= 2) v[[2]] else NA_character_, character(1))
+      away <- vapply(parts, function(v) if (length(v) >= 1) v[[1]] else NA_character_, character(1))
+      row_keys <- .pregame_team_pair_key(home, away)
+    }
+    keep <- keep & !(row_keys %in% matchup_keys)
   }
   out[keep, , drop = FALSE]
 }
@@ -2470,9 +2557,19 @@ render_nba_latest_html <- function(results,
   live_parity_blockers <- as.character(live_parity_eval$blockers %||% character())
   live_player_projection_tbl <- .sanitize_unknown_strings(.strip_id_cols(.collect_live_player_projection_table(results)))
   live_team_projection_tbl <- .sanitize_unknown_strings(.strip_id_cols(.collect_live_team_projection_table(results)))
-  live_game_ids <- .live_game_ids_from_schedule(results)
-  player_table_non_live <- .exclude_live_games_from_table(player_table, live_game_ids = live_game_ids)
-  team_table_non_live <- .exclude_live_games_from_table(team_table, live_game_ids = live_game_ids)
+  live_exclusion <- .live_schedule_exclusions(results, ref_time = render_ref_time, started_grace_min = 0)
+  live_game_ids <- as.character(live_exclusion$ids %||% character())
+  live_matchup_keys <- as.character(live_exclusion$matchup_keys %||% character())
+  player_table_non_live <- .exclude_live_games_from_table(
+    player_table,
+    live_game_ids = live_game_ids,
+    live_matchup_keys = live_matchup_keys
+  )
+  team_table_non_live <- .exclude_live_games_from_table(
+    team_table,
+    live_game_ids = live_game_ids,
+    live_matchup_keys = live_matchup_keys
+  )
 
   ## ISSUE 2: When staking disabled, populate with sentinel instead of blank
   if (!isTRUE(staking_enabled)) {
@@ -2530,10 +2627,11 @@ render_nba_latest_html <- function(results,
   player_table_display <- .strip_id_cols(player_table_deduped)
   team_table_display <- .strip_id_cols(team_table_non_live)
   live_table_display <- .strip_id_cols(live_table)
-  live_excluded_note <- if (length(live_game_ids) > 0L) {
+  live_excluded_note <- if (length(live_game_ids) > 0L || length(live_matchup_keys) > 0L) {
     sprintf(
-      "<div class=\"empty-state\">In-progress games (%d) are excluded from Player Props and Team Markets and shown only in the Live In-Game tab.</div>",
-      length(live_game_ids)
+      "<div class=\"empty-state\">Live/started games are excluded from Player Props and Team Markets and shown only in the Live In-Game tab (excluded IDs=%d, matchup keys=%d).</div>",
+      length(live_game_ids),
+      length(live_matchup_keys)
     )
   } else {
     ""

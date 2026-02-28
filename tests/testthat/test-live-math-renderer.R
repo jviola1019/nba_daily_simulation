@@ -744,35 +744,87 @@ test_that("live empty-state mentions status lag near tip-off when no game is fla
 
 test_that("display helpers exclude live games from pregame tables", {
   skip_if_not(exists(".live_game_ids_from_schedule", mode = "function"))
+  skip_if_not(exists(".live_matchup_keys_from_schedule", mode = "function"))
   skip_if_not(exists(".exclude_live_games_from_table", mode = "function"))
 
   results <- list(
     schedule = tibble::tibble(
       game_id = c("g_live", "g_sched", "g_final"),
+      home_team = c("BOS", "NYK", "LAL"),
+      away_team = c("MIA", "CHI", "GSW"),
+      commence_time_utc = c(NA_character_, NA_character_, NA_character_),
       game_status = c("in_progress", "scheduled", "final"),
-      is_live = c(TRUE, FALSE, FALSE)
+      is_live = c(TRUE, FALSE, FALSE),
+      is_finished = c(FALSE, FALSE, TRUE)
     )
   )
   ids <- .live_game_ids_from_schedule(results)
+  keys <- .live_matchup_keys_from_schedule(results)
   expect_equal(ids, "g_live")
+  expect_equal(keys, "BOS|MIA")
 
   props <- tibble::tibble(
     game_id = c("g_live", "g_sched", "g_final"),
+    home_team = c("BOS", "NYK", "LAL"),
+    away_team = c("MIA", "CHI", "GSW"),
     player_id = c("p1", "p2", "p3"),
     stat_type = c("points", "points", "rebounds")
   )
   teams <- tibble::tibble(
     event_id = c("g_live", "g_sched"),
     game_id = c("g_live", "g_sched"),
+    home_team = c("BOS", "NYK"),
+    away_team = c("MIA", "CHI"),
     market_type = c("h2h", "totals")
   )
 
-  props_out <- .exclude_live_games_from_table(props, ids)
-  teams_out <- .exclude_live_games_from_table(teams, ids)
+  props_out <- .exclude_live_games_from_table(props, ids, keys)
+  teams_out <- .exclude_live_games_from_table(teams, ids, keys)
   expect_false(any(props_out$game_id == "g_live"))
   expect_false(any(teams_out$game_id == "g_live"))
   expect_true(any(props_out$game_id == "g_sched"))
   expect_true(any(props_out$game_id == "g_final"))
+})
+
+test_that("display helpers exclude started games and matchup-key fallbacks", {
+  skip_if_not(exists(".live_game_ids_from_schedule", mode = "function"))
+  skip_if_not(exists(".live_matchup_keys_from_schedule", mode = "function"))
+  skip_if_not(exists(".exclude_live_games_from_table", mode = "function"))
+
+  now_utc <- Sys.time()
+  started_ts <- format(now_utc - 600, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  future_ts <- format(now_utc + 1800, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  results <- list(
+    schedule = tibble::tibble(
+      game_id = c("g_started", "g_future"),
+      event_id = c("evt_started", "evt_future"),
+      home_team = c("BOS", "NYK"),
+      away_team = c("MIA", "CHI"),
+      commence_time_utc = c(started_ts, future_ts),
+      game_status = c("scheduled", "scheduled"),
+      is_live = c(FALSE, FALSE),
+      is_finished = c(FALSE, FALSE)
+    )
+  )
+
+  ids <- .live_game_ids_from_schedule(results, ref_time = now_utc, started_grace_min = 0)
+  keys <- .live_matchup_keys_from_schedule(results, ref_time = now_utc, started_grace_min = 0)
+  expect_true("g_started" %in% ids)
+  expect_true("evt_started" %in% ids)
+  expect_true("BOS|MIA" %in% keys)
+  expect_false("g_future" %in% ids)
+
+  props <- tibble::tibble(
+    game_id = c("unmatched_id", "g_future"),
+    event_id = c("unmatched_evt", "evt_future"),
+    home_team = c("MIA", "NYK"),
+    away_team = c("BOS", "CHI"),
+    player_id = c("p1", "p2"),
+    stat_type = c("points", "rebounds")
+  )
+  out <- .exclude_live_games_from_table(props, live_game_ids = ids, live_matchup_keys = keys)
+  expect_equal(nrow(out), 1L)
+  expect_equal(as.character(out$game_id[[1]]), "g_future")
 })
 
 test_that("collect_live_table dedupes duplicate live rows by best odds across books", {
