@@ -145,6 +145,438 @@ test_that("calc_player_rates keeps most recent team for traded players", {
   expect_equal(as.character(out$team[[1]]), "DEN")
 })
 
+test_that("calc_player_rates role/minute prior mode changes low-sample bench shrink target deterministically", {
+  skip_if_not(exists("calc_player_rates", mode = "function"))
+
+  mk_logs <- function(player_id, player_name, team, minutes, pts_per_min, reb_per_min, n_games, starter = FALSE) {
+    dates <- seq.Date(as.Date("2026-01-01"), by = "day", length.out = n_games)
+    data.frame(
+      player_id = rep(player_id, n_games),
+      player_name = rep(player_name, n_games),
+      team = rep(team, n_games),
+      game_date = dates,
+      minutes = rep(minutes, n_games),
+      points = round(minutes * pts_per_min),
+      rebounds = round(minutes * reb_per_min),
+      assists = rep(2, n_games),
+      starter = rep(starter, n_games),
+      stringsAsFactors = FALSE
+    )
+  }
+
+  logs <- dplyr::bind_rows(
+    # Starter-heavy, lower per-minute scoring/rebounding cluster.
+    mk_logs("s1", "Starter 1", "BOS", 34, 0.40, 0.17, 12, TRUE),
+    mk_logs("s2", "Starter 2", "NYK", 35, 0.42, 0.18, 12, TRUE),
+    mk_logs("s3", "Starter 3", "LAL", 33, 0.41, 0.19, 12, TRUE),
+    mk_logs("s4", "Starter 4", "DEN", 36, 0.39, 0.16, 12, TRUE),
+    mk_logs("s5", "Starter 5", "PHX", 34, 0.43, 0.17, 12, TRUE),
+    # Bench peers (same low-minute bucket) with higher per-minute production.
+    mk_logs("bpeer1", "Bench Peer 1", "MIA", 14, 0.62, 0.30, 16, FALSE),
+    mk_logs("bpeer2", "Bench Peer 2", "CHI", 15, 0.58, 0.28, 16, FALSE),
+    mk_logs("bpeer3", "Bench Peer 3", "ATL", 13, 0.65, 0.31, 16, FALSE),
+    # Low-sample bench target to be shrunk.
+    mk_logs("btarget", "Bench Target", "BKN", 14, 0.70, 0.34, 2, FALSE)
+  )
+
+  out_global <- calc_player_rates(logs, injuries = NULL, rate_prior_mode = "global_minutes_weighted")
+  out_hier <- calc_player_rates(logs, injuries = NULL, rate_prior_mode = "role_minute_hier")
+
+  tgt_g <- out_global[out_global$player_id == "btarget", , drop = FALSE]
+  tgt_h <- out_hier[out_hier$player_id == "btarget", , drop = FALSE]
+  expect_equal(nrow(tgt_g), 1L)
+  expect_equal(nrow(tgt_h), 1L)
+  expect_equal(tgt_g$player_id, tgt_h$player_id)
+
+  # Compare implied per-minute rates from returned mu/projected_minutes.
+  rate_pts_g <- as.numeric(tgt_g$mu_pts / pmax(tgt_g$projected_minutes, 1e-9))
+  rate_pts_h <- as.numeric(tgt_h$mu_pts / pmax(tgt_h$projected_minutes, 1e-9))
+  rate_reb_g <- as.numeric(tgt_g$mu_reb / pmax(tgt_g$projected_minutes, 1e-9))
+  rate_reb_h <- as.numeric(tgt_h$mu_reb / pmax(tgt_h$projected_minutes, 1e-9))
+
+  # Role/minute hierarchical prior should materially alter low-sample bench rates.
+  expect_gt(rate_pts_h, rate_pts_g)
+  expect_gt(rate_reb_h, rate_reb_g)
+})
+
+test_that("build prop side-bias profile from resolved walk-forward rows is deterministic", {
+  skip_if_not(exists(".build_prop_side_bias_profile", mode = "function"))
+
+  tmp <- tempfile(fileext = ".csv")
+  n_low <- 120
+  n_mid <- 120
+  n_reb <- 120
+  df <- data.frame(
+    projection_domain = rep("player_props", n_low + n_mid + n_reb),
+    game_date = rep(as.Date("2026-02-26"), n_low + n_mid + n_reb),
+    actual_over = c(rep(1, 90), rep(0, 30), rep(1, 60), rep(0, 60), rep(1, 54), rep(0, 66)),
+    actual_push = rep(0, n_low + n_mid + n_reb),
+    stat = c(rep("points", n_low), rep("points", n_mid), rep("rebounds", n_reb)),
+    context_minutes_recent_mean = c(rep(15, n_low), rep(28, n_mid), rep(15, n_reb)),
+    prob_over_cal = c(rep(0.40, n_low), rep(0.50, n_mid), rep(0.45, n_reb)),
+    stringsAsFactors = FALSE
+  )
+  utils::write.csv(df, tmp, row.names = FALSE)
+
+  old_enable <- get0("PROP_SIDE_BIAS_ADJUST_ENABLE", inherits = TRUE, ifnotfound = NULL)
+  old_lookback <- get0("PROP_SIDE_BIAS_LOOKBACK_DAYS", inherits = TRUE, ifnotfound = NULL)
+  old_ref <- get0("PROP_SIDE_BIAS_REFERENCE_COL", inherits = TRUE, ifnotfound = NULL)
+  old_targets <- get0("PROP_SIDE_BIAS_TARGET_STATS", inherits = TRUE, ifnotfound = NULL)
+  old_guard_enable <- get0("PROP_SIDE_BIAS_GUARD_ENABLE", inherits = TRUE, ifnotfound = NULL)
+  on.exit({
+    if (is.null(old_enable)) rm("PROP_SIDE_BIAS_ADJUST_ENABLE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_ADJUST_ENABLE", old_enable, envir = .GlobalEnv)
+    if (is.null(old_lookback)) rm("PROP_SIDE_BIAS_LOOKBACK_DAYS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_LOOKBACK_DAYS", old_lookback, envir = .GlobalEnv)
+    if (is.null(old_ref)) rm("PROP_SIDE_BIAS_REFERENCE_COL", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_REFERENCE_COL", old_ref, envir = .GlobalEnv)
+    if (is.null(old_targets)) rm("PROP_SIDE_BIAS_TARGET_STATS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_TARGET_STATS", old_targets, envir = .GlobalEnv)
+    if (is.null(old_guard_enable)) rm("PROP_SIDE_BIAS_GUARD_ENABLE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_ENABLE", old_guard_enable, envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("PROP_SIDE_BIAS_ADJUST_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_LOOKBACK_DAYS", 45L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_REFERENCE_COL", "prob_over_cal", envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_TARGET_STATS", c("points", "rebounds"), envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_ENABLE", FALSE, envir = .GlobalEnv)
+
+  prof <- .build_prop_side_bias_profile(
+    as_of_date = as.Date("2026-02-27"),
+    backtest_file = tmp
+  )
+  expect_true(is.list(prof))
+  expect_true(isTRUE(prof$enabled))
+  expect_equal(prof$reference_col, "prob_over_cal")
+  expect_gt(as.integer(prof$rows_used), 0L)
+  expect_true(is.data.frame(prof$bucket))
+
+  low_points <- prof$bucket[prof$bucket$stat == "points" & prof$bucket$minute_bucket == "<18", , drop = FALSE]
+  expect_equal(nrow(low_points), 1L)
+  expect_true(is.finite(as.numeric(low_points$shift_logit[[1]])))
+  expect_gt(as.numeric(low_points$shift_logit[[1]]), 0)
+})
+
+test_that("prop side-bias guard allows non-worsening stat and blocks worsening stat on holdout", {
+  skip_if_not(exists(".build_prop_side_bias_profile", mode = "function"))
+
+  tmp <- tempfile(fileext = ".csv")
+  mk <- function(stat, game_date, n, p_ref, hit_rate, mins) {
+    y <- c(rep(1, round(n * hit_rate)), rep(0, n - round(n * hit_rate)))
+    data.frame(
+      projection_domain = rep("player_props", n),
+      game_date = rep(as.Date(game_date), n),
+      actual_over = y,
+      actual_push = rep(0, n),
+      stat = rep(stat, n),
+      context_minutes_recent_mean = rep(mins, n),
+      prob_over_cal = rep(p_ref, n),
+      stringsAsFactors = FALSE
+    )
+  }
+  df <- dplyr::bind_rows(
+    # Train window: both stats imply positive shift.
+    mk("points", "2026-02-10", 260, 0.40, 0.70, 15),
+    mk("rebounds", "2026-02-10", 260, 0.40, 0.70, 15),
+    # Holdout window: points still undercalled (shift helps), rebounds overcalled (shift hurts).
+    mk("points", "2026-02-26", 100, 0.40, 0.65, 15),
+    mk("rebounds", "2026-02-26", 100, 0.40, 0.05, 15)
+  )
+  utils::write.csv(df, tmp, row.names = FALSE)
+
+  old <- list(
+    enable = get0("PROP_SIDE_BIAS_ADJUST_ENABLE", inherits = TRUE, ifnotfound = NULL),
+    lookback = get0("PROP_SIDE_BIAS_LOOKBACK_DAYS", inherits = TRUE, ifnotfound = NULL),
+    ref = get0("PROP_SIDE_BIAS_REFERENCE_COL", inherits = TRUE, ifnotfound = NULL),
+    stats = get0("PROP_SIDE_BIAS_TARGET_STATS", inherits = TRUE, ifnotfound = NULL),
+    guard_enable = get0("PROP_SIDE_BIAS_GUARD_ENABLE", inherits = TRUE, ifnotfound = NULL),
+    holdout_days = get0("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", inherits = TRUE, ifnotfound = NULL),
+    holdout_min = get0("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", inherits = TRUE, ifnotfound = NULL),
+    guard_dll = get0("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", inherits = TRUE, ifnotfound = NULL),
+    guard_db = get0("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", inherits = TRUE, ifnotfound = NULL),
+    guard_dimb = get0("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", inherits = TRUE, ifnotfound = NULL),
+    min_bucket = get0("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", inherits = TRUE, ifnotfound = NULL),
+    min_stat = get0("PROP_SIDE_BIAS_MIN_ROWS_STAT", inherits = TRUE, ifnotfound = NULL)
+  )
+  on.exit({
+    if (is.null(old$enable)) rm("PROP_SIDE_BIAS_ADJUST_ENABLE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_ADJUST_ENABLE", old$enable, envir = .GlobalEnv)
+    if (is.null(old$lookback)) rm("PROP_SIDE_BIAS_LOOKBACK_DAYS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_LOOKBACK_DAYS", old$lookback, envir = .GlobalEnv)
+    if (is.null(old$ref)) rm("PROP_SIDE_BIAS_REFERENCE_COL", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_REFERENCE_COL", old$ref, envir = .GlobalEnv)
+    if (is.null(old$stats)) rm("PROP_SIDE_BIAS_TARGET_STATS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_TARGET_STATS", old$stats, envir = .GlobalEnv)
+    if (is.null(old$guard_enable)) rm("PROP_SIDE_BIAS_GUARD_ENABLE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_ENABLE", old$guard_enable, envir = .GlobalEnv)
+    if (is.null(old$holdout_days)) rm("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", old$holdout_days, envir = .GlobalEnv)
+    if (is.null(old$holdout_min)) rm("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", old$holdout_min, envir = .GlobalEnv)
+    if (is.null(old$guard_dll)) rm("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", old$guard_dll, envir = .GlobalEnv)
+    if (is.null(old$guard_db)) rm("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", old$guard_db, envir = .GlobalEnv)
+    if (is.null(old$guard_dimb)) rm("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", old$guard_dimb, envir = .GlobalEnv)
+    if (is.null(old$min_bucket)) rm("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", old$min_bucket, envir = .GlobalEnv)
+    if (is.null(old$min_stat)) rm("PROP_SIDE_BIAS_MIN_ROWS_STAT", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_MIN_ROWS_STAT", old$min_stat, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PROP_SIDE_BIAS_ADJUST_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_LOOKBACK_DAYS", 45L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_REFERENCE_COL", "prob_over_cal", envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_TARGET_STATS", c("points", "rebounds"), envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", 7L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", 80L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", 0.0, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", 0.0, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", 0.0, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", 80L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_MIN_ROWS_STAT", 200L, envir = .GlobalEnv)
+
+  prof <- .build_prop_side_bias_profile(as_of_date = as.Date("2026-02-27"), backtest_file = tmp)
+  expect_true(isTRUE(prof$enabled))
+  expect_true(is.data.frame(prof$guard))
+
+  g_pts <- prof$guard[prof$guard$stat == "points", , drop = FALSE]
+  g_reb <- prof$guard[prof$guard$stat == "rebounds", , drop = FALSE]
+  expect_equal(nrow(g_pts), 1L)
+  expect_equal(nrow(g_reb), 1L)
+  expect_true(isTRUE(g_pts$allow[[1]]))
+  expect_false(isTRUE(g_reb$allow[[1]]))
+  expect_true("points" %in% prof$allowed_stats)
+  expect_false("rebounds" %in% prof$allowed_stats)
+})
+
+test_that("prop side-bias guard blocks stat when EV side-imbalance worsens on holdout", {
+  skip_if_not(exists(".build_prop_side_bias_profile", mode = "function"))
+
+  tmp <- tempfile(fileext = ".csv")
+  mk <- function(stat, game_date, n, p_ref, hit_rate, mins, over_odds = -110, under_odds = -110) {
+    y <- c(rep(1, round(n * hit_rate)), rep(0, n - round(n * hit_rate)))
+    data.frame(
+      projection_domain = rep("player_props", n),
+      game_date = rep(as.Date(game_date), n),
+      actual_over = y,
+      actual_push = rep(0, n),
+      stat = rep(stat, n),
+      context_minutes_recent_mean = rep(mins, n),
+      prob_over_cal = rep(p_ref, n),
+      over_odds = rep(over_odds, n),
+      under_odds = rep(under_odds, n),
+      stringsAsFactors = FALSE
+    )
+  }
+
+  df <- dplyr::bind_rows(
+    # Train rows force a large negative shift.
+    mk("rebounds", "2026-02-10", 260, 0.60, 0.20, 15),
+    # Holdout rows: shift improves logloss/brier but flips +EV toward under only.
+    mk("rebounds", "2026-02-26", 100, 0.51, 0.30, 15)
+  )
+  utils::write.csv(df, tmp, row.names = FALSE)
+
+  old <- list(
+    enable = get0("PROP_SIDE_BIAS_ADJUST_ENABLE", inherits = TRUE, ifnotfound = NULL),
+    lookback = get0("PROP_SIDE_BIAS_LOOKBACK_DAYS", inherits = TRUE, ifnotfound = NULL),
+    ref = get0("PROP_SIDE_BIAS_REFERENCE_COL", inherits = TRUE, ifnotfound = NULL),
+    stats = get0("PROP_SIDE_BIAS_TARGET_STATS", inherits = TRUE, ifnotfound = NULL),
+    guard_enable = get0("PROP_SIDE_BIAS_GUARD_ENABLE", inherits = TRUE, ifnotfound = NULL),
+    holdout_days = get0("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", inherits = TRUE, ifnotfound = NULL),
+    holdout_min = get0("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", inherits = TRUE, ifnotfound = NULL),
+    guard_dll = get0("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", inherits = TRUE, ifnotfound = NULL),
+    guard_db = get0("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", inherits = TRUE, ifnotfound = NULL),
+    guard_dimb = get0("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", inherits = TRUE, ifnotfound = NULL),
+    min_bucket = get0("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", inherits = TRUE, ifnotfound = NULL),
+    min_stat = get0("PROP_SIDE_BIAS_MIN_ROWS_STAT", inherits = TRUE, ifnotfound = NULL)
+  )
+  on.exit({
+    if (is.null(old$enable)) rm("PROP_SIDE_BIAS_ADJUST_ENABLE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_ADJUST_ENABLE", old$enable, envir = .GlobalEnv)
+    if (is.null(old$lookback)) rm("PROP_SIDE_BIAS_LOOKBACK_DAYS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_LOOKBACK_DAYS", old$lookback, envir = .GlobalEnv)
+    if (is.null(old$ref)) rm("PROP_SIDE_BIAS_REFERENCE_COL", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_REFERENCE_COL", old$ref, envir = .GlobalEnv)
+    if (is.null(old$stats)) rm("PROP_SIDE_BIAS_TARGET_STATS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_TARGET_STATS", old$stats, envir = .GlobalEnv)
+    if (is.null(old$guard_enable)) rm("PROP_SIDE_BIAS_GUARD_ENABLE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_ENABLE", old$guard_enable, envir = .GlobalEnv)
+    if (is.null(old$holdout_days)) rm("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", old$holdout_days, envir = .GlobalEnv)
+    if (is.null(old$holdout_min)) rm("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", old$holdout_min, envir = .GlobalEnv)
+    if (is.null(old$guard_dll)) rm("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", old$guard_dll, envir = .GlobalEnv)
+    if (is.null(old$guard_db)) rm("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", old$guard_db, envir = .GlobalEnv)
+    if (is.null(old$guard_dimb)) rm("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", old$guard_dimb, envir = .GlobalEnv)
+    if (is.null(old$min_bucket)) rm("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", old$min_bucket, envir = .GlobalEnv)
+    if (is.null(old$min_stat)) rm("PROP_SIDE_BIAS_MIN_ROWS_STAT", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_MIN_ROWS_STAT", old$min_stat, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PROP_SIDE_BIAS_ADJUST_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_LOOKBACK_DAYS", 45L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_REFERENCE_COL", "prob_over_cal", envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_TARGET_STATS", c("rebounds"), envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS", 7L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT", 80L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS", 0.0, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER", 0.0, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE", 0.0, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", 80L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_MIN_ROWS_STAT", 200L, envir = .GlobalEnv)
+
+  prof <- .build_prop_side_bias_profile(as_of_date = as.Date("2026-02-27"), backtest_file = tmp)
+  expect_true(isTRUE(prof$enabled))
+  expect_true(is.data.frame(prof$guard))
+  g_reb <- prof$guard[prof$guard$stat == "rebounds", , drop = FALSE]
+  expect_equal(nrow(g_reb), 1L)
+  expect_true(is.finite(as.numeric(g_reb$delta_logloss[[1]])))
+  expect_lte(as.numeric(g_reb$delta_logloss[[1]]), 0.0)
+  expect_true(is.finite(as.numeric(g_reb$delta_ev_imbalance[[1]])))
+  expect_gt(as.numeric(g_reb$delta_ev_imbalance[[1]]), 0.0)
+  expect_false(isTRUE(g_reb$allow[[1]]))
+  expect_match(as.character(g_reb$reason[[1]]), "^delta_ev_imbalance>")
+  expect_false("rebounds" %in% prof$allowed_stats)
+})
+
+test_that("apply prop side-bias adjustment uses bucket/stat gates deterministically", {
+  skip_if_not(exists(".apply_prop_side_bias_adjustment", mode = "function"))
+
+  old_min_bucket <- get0("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", inherits = TRUE, ifnotfound = NULL)
+  old_min_stat <- get0("PROP_SIDE_BIAS_MIN_ROWS_STAT", inherits = TRUE, ifnotfound = NULL)
+  on.exit({
+    if (is.null(old_min_bucket)) rm("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", old_min_bucket, envir = .GlobalEnv)
+    if (is.null(old_min_stat)) rm("PROP_SIDE_BIAS_MIN_ROWS_STAT", envir = .GlobalEnv, inherits = TRUE) else assign("PROP_SIDE_BIAS_MIN_ROWS_STAT", old_min_stat, envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("PROP_SIDE_BIAS_MIN_ROWS_BUCKET", 80L, envir = .GlobalEnv)
+  assign("PROP_SIDE_BIAS_MIN_ROWS_STAT", 200L, envir = .GlobalEnv)
+
+  profile <- list(
+    enabled = TRUE,
+    bucket = tibble::tibble(
+      stat = "points",
+      minute_bucket = "<18",
+      n = 120L,
+      shift_logit = 0.20
+    ),
+    stat = tibble::tibble(
+      stat = c("points", "rebounds"),
+      minute_bucket = c("all", "all"),
+      n = c(260L, 150L),
+      shift_logit = c(0.05, 0.30)
+    )
+  )
+
+  prop_df <- tibble::tibble(
+    player_id = c("p1", "p2", "p3"),
+    stat = c("points", "points", "rebounds"),
+    prob_over_model_for_blend = c(0.40, 0.40, 0.40)
+  )
+  rates <- tibble::tibble(
+    player_id = c("p1", "p2", "p3"),
+    projected_minutes = c(15, 30, 14)
+  )
+
+  out <- .apply_prop_side_bias_adjustment(
+    prop_df = prop_df,
+    player_rates = rates,
+    profile = profile,
+    prob_col = "prob_over_model_for_blend"
+  )
+  expect_equal(nrow(out), 3L)
+  expect_true(all(c("side_bias_shift_source", "side_bias_shift_logit", "side_bias_minutes_bucket") %in% names(out)))
+
+  p1 <- out[out$player_id == "p1", , drop = FALSE]
+  p2 <- out[out$player_id == "p2", , drop = FALSE]
+  p3 <- out[out$player_id == "p3", , drop = FALSE]
+
+  expect_equal(as.character(p1$side_bias_shift_source[[1]]), "bucket")
+  expect_gt(as.numeric(p1$prob_over_model_for_blend[[1]]), 0.40)
+  expect_equal(as.character(p2$side_bias_shift_source[[1]]), "stat")
+  expect_gt(as.numeric(p2$prob_over_model_for_blend[[1]]), 0.40)
+  # rebounds stat-level n below threshold => no shift
+  expect_equal(as.character(p3$side_bias_shift_source[[1]]), "none")
+  expect_equal(as.numeric(p3$prob_over_model_for_blend[[1]]), 0.40)
+})
+
+test_that("apply prop side-bias adjustment enforces per-stat guard allowlist", {
+  skip_if_not(exists(".apply_prop_side_bias_adjustment", mode = "function"))
+
+  profile <- list(
+    enabled = TRUE,
+    allowed_stats = c("points"),
+    guard = tibble::tibble(
+      stat = c("points", "rebounds"),
+      allow = c(TRUE, FALSE),
+      reason = c("pass", "delta_logloss>0.000000")
+    ),
+    bucket = tibble::tibble(
+      stat = c("points", "rebounds"),
+      minute_bucket = c("<18", "<18"),
+      n = c(120L, 120L),
+      shift_logit = c(0.20, 0.20)
+    ),
+    stat = tibble::tibble(
+      stat = c("points", "rebounds"),
+      minute_bucket = c("all", "all"),
+      n = c(260L, 260L),
+      shift_logit = c(0.10, 0.10)
+    )
+  )
+
+  prop_df <- tibble::tibble(
+    player_id = c("p1", "p2"),
+    stat = c("points", "rebounds"),
+    prob_over_model_for_blend = c(0.40, 0.40),
+    projected_minutes = c(15, 15)
+  )
+
+  out <- .apply_prop_side_bias_adjustment(
+    prop_df = prop_df,
+    player_rates = NULL,
+    profile = profile,
+    prob_col = "prob_over_model_for_blend"
+  )
+  expect_equal(nrow(out), 2L)
+
+  p_points <- out[out$stat == "points", , drop = FALSE]
+  p_reb <- out[out$stat == "rebounds", , drop = FALSE]
+
+  expect_equal(as.character(p_points$side_bias_shift_source[[1]]), "bucket")
+  expect_true(isTRUE(p_points$side_bias_guard_allow[[1]]))
+  expect_gt(as.numeric(p_points$prob_over_model_for_blend[[1]]), 0.40)
+
+  expect_equal(as.character(p_reb$side_bias_shift_source[[1]]), "guard_blocked")
+  expect_false(isTRUE(p_reb$side_bias_guard_allow[[1]]))
+  expect_equal(as.numeric(p_reb$prob_over_model_for_blend[[1]]), 0.40)
+})
+
+test_that("adjacent-day B2B context flags teams correctly while day-only does not", {
+  skip_if_not(exists(".build_b2b_info_for_schedule_date", mode = "function"))
+
+  today <- tibble::tibble(
+    game_id = "g_today",
+    game_date = as.Date("2026-02-20"),
+    home_team = "BOS",
+    away_team = "NYK"
+  )
+  prior <- tibble::tibble(
+    game_id = c("g_prev_1", "g_prev_2"),
+    game_date = as.Date(c("2026-02-19", "2026-02-19")),
+    home_team = c("BOS", "MIA"),
+    away_team = c("LAL", "CHI")
+  )
+
+  day_only <- .build_b2b_info_for_schedule_date(
+    schedule = today,
+    schedule_date_used = as.Date("2026-02-20"),
+    mode = "day_only",
+    prior_schedule = prior
+  )
+  adj <- .build_b2b_info_for_schedule_date(
+    schedule = today,
+    schedule_date_used = as.Date("2026-02-20"),
+    mode = "adjacent_days",
+    prior_schedule = prior
+  )
+
+  expect_true(is.data.frame(day_only))
+  expect_true(is.data.frame(adj))
+  expect_true(all(day_only$game_date == as.Date("2026-02-20")))
+  expect_true(all(adj$game_date == as.Date("2026-02-20")))
+
+  bos_day <- day_only[day_only$team == "BOS", , drop = FALSE]
+  bos_adj <- adj[adj$team == "BOS", , drop = FALSE]
+  nyk_adj <- adj[adj$team == "NYK", , drop = FALSE]
+
+  expect_equal(nrow(bos_day), 1L)
+  expect_equal(nrow(bos_adj), 1L)
+  expect_equal(nrow(nyk_adj), 1L)
+  expect_false(isTRUE(bos_day$is_b2b[[1]]))
+  expect_true(isTRUE(bos_adj$is_b2b[[1]]))
+  expect_false(isTRUE(nyk_adj$is_b2b[[1]]))
+})
+
 test_that("log opponent repair reconstructs opponent from same-game team rows", {
   skip_if_not(exists(".repair_log_opponents_from_game_rows", mode = "function"))
 

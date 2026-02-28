@@ -355,6 +355,517 @@ nba_prop_csv_dir <- function() {
   out
 }
 
+.prop_minutes_bucket <- function(x) {
+  mins <- suppressWarnings(as.numeric(x))
+  out <- rep("unknown", length(mins))
+  out[is.finite(mins) & mins < 18] <- "<18"
+  out[is.finite(mins) & mins >= 18 & mins < 26] <- "18-26"
+  out[is.finite(mins) & mins >= 26 & mins < 34] <- "26-34"
+  out[is.finite(mins) & mins >= 34] <- "34+"
+  out
+}
+
+.latest_walk_forward_file <- function(backtest_dir = NULL) {
+  bt_dir <- as.character(
+    backtest_dir %||%
+      if (exists("PROP_SIDE_BIAS_BACKTEST_DIR")) PROP_SIDE_BIAS_BACKTEST_DIR else
+        if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else
+          file.path("backtest", "results")
+  )
+  if (!nzchar(bt_dir) || !dir.exists(bt_dir)) return(NA_character_)
+  files <- list.files(bt_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+  if (length(files) == 0) return(NA_character_)
+  info <- file.info(files)
+  files[[which.max(info$mtime)]]
+}
+
+.build_prop_side_bias_profile <- function(as_of_date = Sys.Date(),
+                                          backtest_file = NULL,
+                                          backtest_dir = NULL) {
+  empty <- list(
+    enabled = FALSE,
+    reason = "disabled_or_unavailable",
+    file = NA_character_,
+    generated_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    lookback_days = as.integer(NA),
+    reference_col = NA_character_,
+    rows_used = 0L,
+    train_rows_used = 0L,
+    holdout_rows_used = 0L,
+    bucket = tibble(),
+    stat = tibble(),
+    guard = tibble(),
+    allowed_stats = character()
+  )
+  if (!exists("PROP_SIDE_BIAS_ADJUST_ENABLE") || !isTRUE(PROP_SIDE_BIAS_ADJUST_ENABLE)) {
+    empty$reason <- "PROP_SIDE_BIAS_ADJUST_ENABLE=FALSE"
+    return(empty)
+  }
+
+  bt_file <- as.character(backtest_file %||% .latest_walk_forward_file(backtest_dir))
+  if (!nzchar(bt_file) || !file.exists(bt_file)) {
+    empty$reason <- "no_walk_forward_file"
+    return(empty)
+  }
+
+  bt <- tryCatch(utils::read.csv(bt_file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(bt) || nrow(bt) == 0L) {
+    empty$reason <- "walk_forward_empty_or_unreadable"
+    empty$file <- bt_file
+    return(empty)
+  }
+  if (!"actual_over" %in% names(bt)) {
+    empty$reason <- "walk_forward_missing_actual_over"
+    empty$file <- bt_file
+    return(empty)
+  }
+  if ("projection_domain" %in% names(bt)) {
+    bt <- bt[tolower(as.character(bt$projection_domain)) == "player_props", , drop = FALSE]
+  }
+  if (nrow(bt) == 0L) {
+    empty$reason <- "no_player_prop_rows"
+    empty$file <- bt_file
+    return(empty)
+  }
+
+  actual <- suppressWarnings(as.numeric(bt$actual_over))
+  keep <- !is.na(actual) & actual %in% c(0, 1)
+  if ("actual_push" %in% names(bt)) {
+    push <- suppressWarnings(as.integer(bt$actual_push))
+    keep <- keep & (is.na(push) | push != 1L)
+  }
+  bt <- bt[keep, , drop = FALSE]
+  if (nrow(bt) == 0L) {
+    empty$reason <- "no_resolved_non_push_rows"
+    empty$file <- bt_file
+    return(empty)
+  }
+
+  as_of <- as.Date(as_of_date)
+  if (is.na(as_of)) as_of <- Sys.Date()
+  lookback_days <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_LOOKBACK_DAYS")) PROP_SIDE_BIAS_LOOKBACK_DAYS else 45L
+  ))
+  if (is.na(lookback_days) || lookback_days < 7L) lookback_days <- 45L
+  date_col <- c("resolved_game_date", "game_date", "date")[c("resolved_game_date", "game_date", "date") %in% names(bt)][1]
+  if (!is.na(date_col)) {
+    d <- suppressWarnings(as.Date(bt[[date_col]]))
+    bt <- bt[!is.na(d) & d <= as_of & d >= as.Date(as_of - lookback_days + 1L), , drop = FALSE]
+  }
+  if (nrow(bt) == 0L) {
+    empty$reason <- "no_rows_in_lookback_window"
+    empty$file <- bt_file
+    empty$lookback_days <- lookback_days
+    return(empty)
+  }
+
+  preferred_col <- tolower(trimws(as.character(
+    if (exists("PROP_SIDE_BIAS_REFERENCE_COL")) PROP_SIDE_BIAS_REFERENCE_COL else "prob_over_cal"
+  )))
+  cand <- unique(c(preferred_col, "prob_over_cal", "prob_over_recal", "prob_over", "blended_prob_over"))
+  ref_col <- cand[cand %in% names(bt)][1]
+  if (is.na(ref_col) || !nzchar(ref_col)) {
+    empty$reason <- "no_reference_probability_column"
+    empty$file <- bt_file
+    empty$lookback_days <- lookback_days
+    return(empty)
+  }
+
+  target_stats <- if (exists("PROP_SIDE_BIAS_TARGET_STATS")) {
+    tolower(trimws(as.character(PROP_SIDE_BIAS_TARGET_STATS)))
+  } else {
+    c("points", "rebounds", "assists")
+  }
+  target_stats <- target_stats[!is.na(target_stats) & nzchar(target_stats)]
+  if (length(target_stats) == 0L) target_stats <- c("points", "rebounds", "assists")
+
+  stat_col <- c("stat", "stat_type")[c("stat", "stat_type") %in% names(bt)][1]
+  if (is.na(stat_col)) {
+    empty$reason <- "no_stat_column"
+    empty$file <- bt_file
+    empty$lookback_days <- lookback_days
+    return(empty)
+  }
+  stat <- tolower(as.character(bt[[stat_col]]))
+  pred <- suppressWarnings(as.numeric(bt[[ref_col]]))
+  actual <- suppressWarnings(as.numeric(bt$actual_over))
+  work_date <- rep(as.Date(NA), nrow(bt))
+  if (!is.na(date_col)) {
+    work_date <- suppressWarnings(as.Date(bt[[date_col]]))
+  }
+  minutes_src <- rep(NA_real_, nrow(bt))
+  min_col <- c("context_minutes_recent_mean", "projected_minutes", "minutes", "model_minutes")[c("context_minutes_recent_mean", "projected_minutes", "minutes", "model_minutes") %in% names(bt)][1]
+  if (!is.na(min_col)) minutes_src <- suppressWarnings(as.numeric(bt[[min_col]]))
+  minute_bucket <- .prop_minutes_bucket(minutes_src)
+
+  work <- tibble(
+    stat = stat,
+    pred = pred,
+    actual = actual,
+    minute_bucket = minute_bucket,
+    work_date = work_date,
+    over_odds = if ("over_odds" %in% names(bt)) suppressWarnings(as.numeric(bt$over_odds)) else NA_real_,
+    under_odds = if ("under_odds" %in% names(bt)) suppressWarnings(as.numeric(bt$under_odds)) else NA_real_
+  ) %>%
+    filter(stat %in% target_stats, is.finite(pred), pred > 0, pred < 1, actual %in% c(0, 1))
+
+  if (nrow(work) == 0L) {
+    empty$reason <- "no_rows_after_filters"
+    empty$file <- bt_file
+    empty$lookback_days <- lookback_days
+    empty$reference_col <- ref_col
+    return(empty)
+  }
+
+  min_bucket_n <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_MIN_ROWS_BUCKET")) PROP_SIDE_BIAS_MIN_ROWS_BUCKET else 80L
+  ))
+  min_stat_n <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_MIN_ROWS_STAT")) PROP_SIDE_BIAS_MIN_ROWS_STAT else 200L
+  ))
+  shrink_k <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_SHRINK_K")) PROP_SIDE_BIAS_SHRINK_K else 150
+  ))
+  max_shift <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_MAX_LOGIT_SHIFT")) PROP_SIDE_BIAS_MAX_LOGIT_SHIFT else 0.35
+  ))
+  if (!is.finite(min_bucket_n) || min_bucket_n < 20L) min_bucket_n <- 80L
+  if (!is.finite(min_stat_n) || min_stat_n < 50L) min_stat_n <- 200L
+  if (!is.finite(shrink_k) || shrink_k < 1) shrink_k <- 150
+  if (!is.finite(max_shift) || max_shift <= 0) max_shift <- 0.35
+
+  .clamp <- function(p) pmin(pmax(p, 1e-6), 1 - 1e-6)
+  .summ <- function(df, minute_bucket_value = NULL) {
+    if (nrow(df) == 0L) {
+      return(tibble(
+        stat = character(),
+        minute_bucket = character(),
+        n = integer(),
+        mean_pred = numeric(),
+        hit_rate = numeric(),
+        residual = numeric(),
+        raw_logit_shift = numeric(),
+        shrink_w = numeric(),
+        shift_logit = numeric()
+      ))
+    }
+    if (!is.null(minute_bucket_value)) df$minute_bucket <- minute_bucket_value
+    df %>%
+      group_by(stat, minute_bucket) %>%
+      summarise(
+        n = n(),
+        mean_pred = mean(pred, na.rm = TRUE),
+        hit_rate = mean(actual, na.rm = TRUE),
+        residual = hit_rate - mean_pred,
+        raw_logit_shift = qlogis(pmin(pmax(hit_rate, 1e-6), 1 - 1e-6)) - qlogis(pmin(pmax(mean_pred, 1e-6), 1 - 1e-6)),
+        .groups = "drop"
+      ) %>%
+      mutate(
+        shrink_w = pmin(1, n / (n + shrink_k)),
+        shift_logit = pmax(pmin(raw_logit_shift * shrink_w, max_shift), -max_shift)
+      ) %>%
+      arrange(stat, minute_bucket)
+  }
+
+  .apply_shift_rows <- function(df_eval, bucket_tbl_in, stat_tbl_in) {
+    if (nrow(df_eval) == 0L) return(tibble())
+    b_tbl <- as_tibble(bucket_tbl_in) %>%
+      transmute(
+        stat = tolower(as.character(stat)),
+        minute_bucket = as.character(minute_bucket),
+        shift_bucket = suppressWarnings(as.numeric(shift_logit)),
+        n_bucket = suppressWarnings(as.integer(n))
+      )
+    s_tbl <- as_tibble(stat_tbl_in) %>%
+      transmute(
+        stat = tolower(as.character(stat)),
+        shift_stat = suppressWarnings(as.numeric(shift_logit)),
+        n_stat = suppressWarnings(as.integer(n))
+      )
+    out <- as_tibble(df_eval) %>%
+      left_join(b_tbl, by = c("stat", "minute_bucket")) %>%
+      left_join(s_tbl, by = "stat") %>%
+      mutate(
+        .use_bucket = !is.na(shift_bucket) & is.finite(shift_bucket) & !is.na(n_bucket) & n_bucket >= min_bucket_n,
+        .use_stat = !.use_bucket & !is.na(shift_stat) & is.finite(shift_stat) & !is.na(n_stat) & n_stat >= min_stat_n,
+        shift_logit = ifelse(.use_bucket, shift_bucket, ifelse(.use_stat, shift_stat, 0))
+      )
+    p0 <- suppressWarnings(as.numeric(out$pred))
+    p1 <- p0
+    ok <- is.finite(p0) & is.finite(out$shift_logit)
+    p1[ok] <- plogis(qlogis(.clamp(p0[ok])) + out$shift_logit[ok])
+    y <- suppressWarnings(as.numeric(out$actual))
+    out$pred_adj <- p1
+    out$logloss_base <- -(y * log(.clamp(p0)) + (1 - y) * log(1 - .clamp(p0)))
+    out$logloss_adj <- -(y * log(.clamp(p1)) + (1 - y) * log(1 - .clamp(p1)))
+    out$brier_base <- (p0 - y)^2
+    out$brier_adj <- (p1 - y)^2
+    out
+  }
+
+  guard_enable <- exists("PROP_SIDE_BIAS_GUARD_ENABLE") && isTRUE(PROP_SIDE_BIAS_GUARD_ENABLE)
+  holdout_days <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS")) PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS else 7L
+  ))
+  holdout_min_n <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT")) PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT else 80L
+  ))
+  guard_max_dll <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS")) PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS else 0
+  ))
+  guard_max_dbrier <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER")) PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER else 0
+  ))
+  guard_max_dimb <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE")) PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE else 0
+  ))
+  if (!is.finite(holdout_days) || holdout_days < 1L) holdout_days <- 7L
+  if (!is.finite(holdout_min_n) || holdout_min_n < 1L) holdout_min_n <- 80L
+  if (!is.finite(guard_max_dll)) guard_max_dll <- 0
+  if (!is.finite(guard_max_dbrier)) guard_max_dbrier <- 0
+  if (!is.finite(guard_max_dimb)) guard_max_dimb <- 0
+
+  train_df <- work
+  holdout_df <- work[0, , drop = FALSE]
+  if (isTRUE(guard_enable) && any(!is.na(work$work_date))) {
+    holdout_start <- as.Date(as_of - holdout_days + 1L)
+    holdout_df <- work %>%
+      filter(!is.na(work_date), work_date >= holdout_start, work_date <= as_of)
+    train_df <- work %>%
+      filter(is.na(work_date) | work_date < holdout_start)
+  }
+
+  fit_df <- if (nrow(train_df) > 0) train_df else work
+  bucket_tbl <- .summ(fit_df)
+  stat_tbl <- .summ(fit_df, minute_bucket_value = "all")
+
+  all_target_tbl <- tibble(stat = sort(unique(target_stats)))
+  guard_tbl <- all_target_tbl %>%
+    mutate(
+      holdout_n = as.integer(NA),
+      delta_logloss = NA_real_,
+      delta_brier = NA_real_,
+      allow = TRUE,
+      reason = "guard_disabled"
+    )
+  allowed_stats <- as.character(all_target_tbl$stat)
+  if (isTRUE(guard_enable)) {
+    if (nrow(train_df) == 0L) {
+      guard_tbl <- all_target_tbl %>%
+        mutate(
+          holdout_n = 0L,
+          delta_logloss = NA_real_,
+          delta_brier = NA_real_,
+          allow = FALSE,
+          reason = "no_train_rows"
+        )
+      allowed_stats <- character()
+    } else if (nrow(holdout_df) == 0L) {
+      guard_tbl <- all_target_tbl %>%
+        mutate(
+          holdout_n = 0L,
+          delta_logloss = NA_real_,
+          delta_brier = NA_real_,
+          allow = FALSE,
+          reason = "no_holdout_rows"
+        )
+      allowed_stats <- character()
+    } else {
+      h <- .apply_shift_rows(holdout_df, bucket_tbl, stat_tbl) %>%
+        mutate(
+          over_odds = suppressWarnings(as.numeric(over_odds)),
+          under_odds = suppressWarnings(as.numeric(under_odds)),
+          .has_odds_pair = is.finite(over_odds) & is.finite(under_odds)
+        ) %>%
+        mutate(
+          .ev_over_base = ifelse(.has_odds_pair, expected_value_units(pred, over_odds), NA_real_),
+          .ev_under_base = ifelse(.has_odds_pair, expected_value_units(1 - pred, under_odds), NA_real_),
+          .ev_over_adj = ifelse(.has_odds_pair, expected_value_units(pred_adj, over_odds), NA_real_),
+          .ev_under_adj = ifelse(.has_odds_pair, expected_value_units(1 - pred_adj, under_odds), NA_real_)
+        ) %>%
+        group_by(stat) %>%
+        summarise(
+          holdout_n = n(),
+          delta_logloss = mean(logloss_adj - logloss_base, na.rm = TRUE),
+          delta_brier = mean(brier_adj - brier_base, na.rm = TRUE),
+          holdout_odds_n = sum(.has_odds_pair, na.rm = TRUE),
+          base_pos_over_n = sum(.has_odds_pair & .ev_over_base > 0, na.rm = TRUE),
+          base_pos_under_n = sum(.has_odds_pair & .ev_under_base > 0, na.rm = TRUE),
+          adj_pos_over_n = sum(.has_odds_pair & .ev_over_adj > 0, na.rm = TRUE),
+          adj_pos_under_n = sum(.has_odds_pair & .ev_under_adj > 0, na.rm = TRUE),
+          base_ev_imbalance = ifelse(holdout_odds_n > 0, abs(base_pos_over_n - base_pos_under_n) / holdout_odds_n, NA_real_),
+          adj_ev_imbalance = ifelse(holdout_odds_n > 0, abs(adj_pos_over_n - adj_pos_under_n) / holdout_odds_n, NA_real_),
+          delta_ev_imbalance = adj_ev_imbalance - base_ev_imbalance,
+          .groups = "drop"
+        )
+      guard_tbl <- all_target_tbl %>%
+        left_join(h, by = "stat") %>%
+        mutate(
+          holdout_n = ifelse(is.na(holdout_n), 0L, as.integer(holdout_n)),
+          holdout_odds_n = ifelse(is.na(holdout_odds_n), 0L, as.integer(holdout_odds_n)),
+          .imbalance_ok = ifelse(holdout_odds_n > 0L, is.finite(delta_ev_imbalance) & delta_ev_imbalance <= guard_max_dimb, TRUE),
+          allow = holdout_n >= holdout_min_n &
+            is.finite(delta_logloss) & is.finite(delta_brier) &
+            delta_logloss <= guard_max_dll &
+            delta_brier <= guard_max_dbrier &
+            .imbalance_ok,
+          reason = dplyr::case_when(
+            holdout_n < holdout_min_n ~ sprintf("insufficient_holdout_n(<%d)", holdout_min_n),
+            !is.finite(delta_logloss) | !is.finite(delta_brier) ~ "missing_holdout_metrics",
+            delta_logloss > guard_max_dll ~ sprintf("delta_logloss>%.6f", guard_max_dll),
+            delta_brier > guard_max_dbrier ~ sprintf("delta_brier>%.6f", guard_max_dbrier),
+            holdout_odds_n > 0L & !is.finite(delta_ev_imbalance) ~ "missing_ev_imbalance",
+            holdout_odds_n > 0L & delta_ev_imbalance > guard_max_dimb ~ sprintf("delta_ev_imbalance>%.6f", guard_max_dimb),
+            TRUE ~ "pass"
+          )
+        ) %>%
+        dplyr::select(-.imbalance_ok)
+      allowed_stats <- as.character(guard_tbl$stat[guard_tbl$allow %in% TRUE])
+    }
+  }
+
+  empty$enabled <- TRUE
+  empty$reason <- if (isTRUE(guard_enable) && length(allowed_stats) == 0L) {
+    "ok_guard_blocked_all_stats"
+  } else {
+    "ok"
+  }
+  empty$file <- bt_file
+  empty$lookback_days <- lookback_days
+  empty$reference_col <- ref_col
+  empty$rows_used <- as.integer(nrow(work))
+  empty$train_rows_used <- as.integer(nrow(train_df))
+  empty$holdout_rows_used <- as.integer(nrow(holdout_df))
+  empty$bucket <- bucket_tbl
+  empty$stat <- stat_tbl
+  empty$guard <- guard_tbl
+  empty$allowed_stats <- allowed_stats
+  empty
+}
+
+.apply_prop_side_bias_adjustment <- function(prop_df,
+                                             player_rates = NULL,
+                                             profile = NULL,
+                                             prob_col = "prob_over_model_for_blend") {
+  out <- as_tibble(prop_df %||% tibble())
+  if (nrow(out) == 0L) return(out)
+  if (!prob_col %in% names(out)) return(out)
+
+  if (!is.list(profile) || !isTRUE(profile$enabled) ||
+      !is.data.frame(profile$bucket) || nrow(profile$bucket) == 0L ||
+      !is.data.frame(profile$stat) || nrow(profile$stat) == 0L) {
+    out$side_bias_minutes_bucket <- .prop_minutes_bucket(if ("projected_minutes" %in% names(out)) out$projected_minutes else NA_real_)
+    out$side_bias_shift_source <- "none"
+    out$side_bias_shift_logit <- 0
+    out$side_bias_n <- NA_integer_
+    out[[paste0(prob_col, "_pre_side_bias")]] <- suppressWarnings(as.numeric(out[[prob_col]]))
+    return(out)
+  }
+
+  stat_col <- c("stat", "stat_type")[c("stat", "stat_type") %in% names(out)][1]
+  if (is.na(stat_col)) return(out)
+  out$stat <- tolower(as.character(out[[stat_col]]))
+
+  if (!"projected_minutes" %in% names(out) || all(!is.finite(suppressWarnings(as.numeric(out$projected_minutes))))) {
+    if (is.data.frame(player_rates) && nrow(player_rates) > 0 &&
+        all(c("player_id", "projected_minutes") %in% names(player_rates)) && "player_id" %in% names(out)) {
+      if (!"projected_minutes" %in% names(out)) out$projected_minutes <- NA_real_
+      mins_map <- as_tibble(player_rates) %>%
+        transmute(
+          player_id = as.character(player_id),
+          projected_minutes_rate = suppressWarnings(as.numeric(projected_minutes))
+        ) %>%
+        distinct(player_id, .keep_all = TRUE)
+      out <- out %>%
+        mutate(player_id = as.character(player_id)) %>%
+        left_join(mins_map, by = "player_id") %>%
+        mutate(projected_minutes = dplyr::coalesce(projected_minutes, projected_minutes_rate)) %>%
+        dplyr::select(-dplyr::any_of("projected_minutes_rate"))
+    } else if (!"projected_minutes" %in% names(out)) {
+      out$projected_minutes <- NA_real_
+    }
+  }
+
+  out$side_bias_minutes_bucket <- .prop_minutes_bucket(out$projected_minutes)
+  base_prob <- suppressWarnings(as.numeric(out[[prob_col]]))
+  out[[paste0(prob_col, "_pre_side_bias")]] <- base_prob
+
+  min_bucket_n <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_MIN_ROWS_BUCKET")) PROP_SIDE_BIAS_MIN_ROWS_BUCKET else 80L
+  ))
+  min_stat_n <- suppressWarnings(as.integer(
+    if (exists("PROP_SIDE_BIAS_MIN_ROWS_STAT")) PROP_SIDE_BIAS_MIN_ROWS_STAT else 200L
+  ))
+  if (!is.finite(min_bucket_n) || min_bucket_n < 20L) min_bucket_n <- 80L
+  if (!is.finite(min_stat_n) || min_stat_n < 50L) min_stat_n <- 200L
+
+  allowed_stats <- unique(tolower(as.character(profile$allowed_stats %||% character())))
+  allowed_stats <- allowed_stats[!is.na(allowed_stats) & nzchar(allowed_stats)]
+  has_allowlist <- length(allowed_stats) > 0L
+  guard_tbl <- as_tibble(profile$guard %||% tibble())
+  if (nrow(guard_tbl) > 0L && all(c("stat", "allow") %in% names(guard_tbl))) {
+    guard_tbl <- guard_tbl %>%
+      transmute(
+        stat = tolower(as.character(stat)),
+        side_bias_guard_allow = as.logical(allow),
+        side_bias_guard_reason = as.character(reason %||% "")
+      )
+  } else {
+    guard_tbl <- tibble()
+  }
+
+  bucket_tbl <- as_tibble(profile$bucket) %>%
+    transmute(
+      stat = tolower(as.character(stat)),
+      side_bias_minutes_bucket = as.character(minute_bucket),
+      shift_bucket = suppressWarnings(as.numeric(shift_logit)),
+      n_bucket = suppressWarnings(as.integer(n))
+    )
+  stat_tbl <- as_tibble(profile$stat) %>%
+    transmute(
+      stat = tolower(as.character(stat)),
+      shift_stat = suppressWarnings(as.numeric(shift_logit)),
+      n_stat = suppressWarnings(as.integer(n))
+    )
+
+  out <- out %>%
+    mutate(.stat_allowed = if (has_allowlist) stat %in% allowed_stats else TRUE) %>%
+    left_join(bucket_tbl, by = c("stat", "side_bias_minutes_bucket")) %>%
+    left_join(stat_tbl, by = "stat")
+  if (nrow(guard_tbl) > 0L) {
+    out <- out %>% left_join(guard_tbl, by = "stat")
+  }
+  if (!"side_bias_guard_allow" %in% names(out)) out$side_bias_guard_allow <- NA
+  if (!"side_bias_guard_reason" %in% names(out)) out$side_bias_guard_reason <- NA_character_
+  out <- out %>%
+    mutate(
+      side_bias_guard_allow = ifelse(
+        is.na(side_bias_guard_allow),
+        .stat_allowed,
+        .stat_allowed & as.logical(side_bias_guard_allow)
+      ),
+      side_bias_guard_reason = ifelse(
+        !is.na(side_bias_guard_allow) & side_bias_guard_allow,
+        ifelse(is.na(side_bias_guard_reason) | !nzchar(side_bias_guard_reason), "pass", side_bias_guard_reason),
+        ifelse(!.stat_allowed, "not_allowlisted", ifelse(is.na(side_bias_guard_reason) | !nzchar(side_bias_guard_reason), "guard_blocked", side_bias_guard_reason))
+      ),
+      .use_bucket = side_bias_guard_allow & !is.na(shift_bucket) & is.finite(shift_bucket) & !is.na(n_bucket) & n_bucket >= min_bucket_n,
+      .use_stat = side_bias_guard_allow & !.use_bucket & !is.na(shift_stat) & is.finite(shift_stat) & !is.na(n_stat) & n_stat >= min_stat_n,
+      side_bias_shift_logit = ifelse(.use_bucket, shift_bucket, ifelse(.use_stat, shift_stat, 0)),
+      side_bias_n = ifelse(.use_bucket, n_bucket, ifelse(.use_stat, n_stat, NA_integer_)),
+      side_bias_shift_source = ifelse(!side_bias_guard_allow, "guard_blocked", ifelse(.use_bucket, "bucket", ifelse(.use_stat, "stat", "none")))
+    )
+
+  clamp <- function(p) pmin(pmax(p, 1e-6), 1 - 1e-6)
+  adj_prob <- base_prob
+  ok <- is.finite(base_prob) & is.finite(out$side_bias_shift_logit)
+  adj_prob[ok] <- plogis(qlogis(clamp(base_prob[ok])) + out$side_bias_shift_logit[ok])
+  out[[prob_col]] <- adj_prob
+
+  out %>%
+    dplyr::select(-dplyr::any_of(c(".use_bucket", ".use_stat", ".stat_allowed", "shift_bucket", "n_bucket", "shift_stat", "n_stat")))
+}
+
 ## Load historical player game logs via multi-provider interface with RDS caching.
 safe_load_player_logs <- function(start_date, end_date, force_refresh = FALSE) {
   start_date <- as.Date(start_date)
@@ -1205,7 +1716,7 @@ safe_load_lines <- function(date = Sys.Date(),
 ## PLAYER RATE ESTIMATION
 ## =============================================================================
 
-calc_player_rates <- function(logs, injuries = NULL) {
+calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
   log_info("Estimating player rates from %d game logs", nrow(logs))
 
   if (nrow(logs) == 0) {
@@ -1270,6 +1781,19 @@ calc_player_rates <- function(logs, injuries = NULL) {
       .groups = "drop"
     )
 
+  rate_prior_mode <- as.character(
+    rate_prior_mode %||%
+      if (exists("PROP_RATE_PRIOR_MODE")) PROP_RATE_PRIOR_MODE else "global_minutes_weighted"
+  )
+  if (!length(rate_prior_mode) || is.na(rate_prior_mode[[1]]) || !nzchar(rate_prior_mode[[1]])) {
+    rate_prior_mode <- "global_minutes_weighted"
+  }
+  rate_prior_mode <- tolower(trimws(rate_prior_mode[[1]]))
+  if (!rate_prior_mode %in% c("global_minutes_weighted", "role_minute_hier")) {
+    log_warn("Unknown rate_prior_mode='%s'; falling back to global_minutes_weighted", rate_prior_mode)
+    rate_prior_mode <- "global_minutes_weighted"
+  }
+
   ## Compute league priors for shrinkage.
   ## Use minutes-weighted priors for points/rebounds to avoid bench-heavy
   ## downward bias when shrinking low-sample players.
@@ -1282,15 +1806,131 @@ calc_player_rates <- function(logs, injuries = NULL) {
   league_rate_ast <- median(rates$rate_ast, na.rm = TRUE)
   league_avg_min  <- median(rates$avg_min, na.rm = TRUE)
 
+  ## Optional hierarchical rate priors by role/minutes bucket for points/rebounds.
+  ## This targets low-minute bench under-bias without changing governance thresholds.
+  prior_rate_pts_target <- rep(league_rate_pts, nrow(rates))
+  prior_rate_reb_target <- rep(league_rate_reb, nrow(rates))
+  if (rate_prior_mode == "role_minute_hier" && nrow(rates) > 0) {
+    rates <- rates %>%
+      mutate(
+        .prior_role = if_else(dplyr::coalesce(as.logical(is_starter), FALSE), "starter", "bench"),
+        .prior_min_bucket = dplyr::case_when(
+          !is.finite(avg_min) ~ "unknown",
+          avg_min < 18 ~ "<18",
+          avg_min < 26 ~ "18-26",
+          avg_min < 34 ~ "26-34",
+          TRUE ~ "34+"
+        )
+      )
+
+    role_tbl <- rates %>%
+      group_by(.prior_role) %>%
+      summarise(
+        role_n = n(),
+        role_rate_pts = mean(rate_pts, na.rm = TRUE),
+        role_rate_reb = mean(rate_reb, na.rm = TRUE),
+        .groups = "drop"
+      )
+
+    bucket_tbl <- rates %>%
+      group_by(.prior_role, .prior_min_bucket) %>%
+      summarise(
+        bucket_n = n(),
+        bucket_rate_pts = mean(rate_pts, na.rm = TRUE),
+        bucket_rate_reb = mean(rate_reb, na.rm = TRUE),
+        .groups = "drop"
+      )
+    low_q <- suppressWarnings(as.numeric(
+      if (exists("PROP_LOW_MINUTE_PRIOR_QUANTILE")) PROP_LOW_MINUTE_PRIOR_QUANTILE else 0.65
+    ))
+    mid_q <- suppressWarnings(as.numeric(
+      if (exists("PROP_BENCH_18_26_PRIOR_QUANTILE")) PROP_BENCH_18_26_PRIOR_QUANTILE else 0.60
+    ))
+    if (!is.finite(low_q) || low_q <= 0 || low_q >= 1) low_q <- 0.65
+    if (!is.finite(mid_q) || mid_q <= 0 || mid_q >= 1) mid_q <- 0.60
+    low_uplift_w <- suppressWarnings(as.numeric(
+      if (exists("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT")) PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT else 0.35
+    ))
+    mid_uplift_w <- suppressWarnings(as.numeric(
+      if (exists("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT")) PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT else 0.20
+    ))
+    if (!is.finite(low_uplift_w) || low_uplift_w < 0 || low_uplift_w > 1) low_uplift_w <- 0.35
+    if (!is.finite(mid_uplift_w) || mid_uplift_w < 0 || mid_uplift_w > 1) mid_uplift_w <- 0.20
+
+    bucket_quant_tbl <- rates %>%
+      group_by(.prior_role, .prior_min_bucket) %>%
+      summarise(
+        bucket_pts_q_low = suppressWarnings(as.numeric(stats::quantile(rate_pts, probs = low_q, na.rm = TRUE, type = 8))),
+        bucket_reb_q_low = suppressWarnings(as.numeric(stats::quantile(rate_reb, probs = low_q, na.rm = TRUE, type = 8))),
+        bucket_pts_q_mid = suppressWarnings(as.numeric(stats::quantile(rate_pts, probs = mid_q, na.rm = TRUE, type = 8))),
+        bucket_reb_q_mid = suppressWarnings(as.numeric(stats::quantile(rate_reb, probs = mid_q, na.rm = TRUE, type = 8))),
+        .groups = "drop"
+      )
+
+    rates <- rates %>%
+      left_join(role_tbl, by = ".prior_role") %>%
+      left_join(bucket_tbl, by = c(".prior_role", ".prior_min_bucket")) %>%
+      left_join(bucket_quant_tbl, by = c(".prior_role", ".prior_min_bucket"))
+
+    role_n <- suppressWarnings(as.numeric(rates$role_n))
+    bucket_n <- suppressWarnings(as.numeric(rates$bucket_n))
+    role_strength <- pmin(pmax((role_n - 1) / 40, 0), 1)
+    bucket_strength <- pmin(pmax((bucket_n - 1) / 20, 0), 1)
+    role_strength[!is.finite(role_strength)] <- 0
+    bucket_strength[!is.finite(bucket_strength)] <- 0
+
+    role_prior_pts <- role_strength * rates$role_rate_pts + (1 - role_strength) * league_rate_pts
+    role_prior_reb <- role_strength * rates$role_rate_reb + (1 - role_strength) * league_rate_reb
+    role_prior_pts[!is.finite(role_prior_pts)] <- league_rate_pts
+    role_prior_reb[!is.finite(role_prior_reb)] <- league_rate_reb
+
+    prior_rate_pts_target <- bucket_strength * rates$bucket_rate_pts + (1 - bucket_strength) * role_prior_pts
+    prior_rate_reb_target <- bucket_strength * rates$bucket_rate_reb + (1 - bucket_strength) * role_prior_reb
+    prior_rate_pts_target[!is.finite(prior_rate_pts_target)] <- league_rate_pts
+    prior_rate_reb_target[!is.finite(prior_rate_reb_target)] <- league_rate_reb
+
+    ## Bench low-minute priors can be overly conservative (systematic under-skew).
+    ## Lift only the shrinkage target (not raw observations) using in-sample
+    ## bucket quantiles computed from real logs each run.
+    low_mask <- rates$.prior_role == "bench" & rates$.prior_min_bucket == "<18"
+    mid_mask <- rates$.prior_role == "bench" & rates$.prior_min_bucket == "18-26"
+    if (any(low_mask, na.rm = TRUE)) {
+      q_pts <- suppressWarnings(as.numeric(rates$bucket_pts_q_low))
+      q_reb <- suppressWarnings(as.numeric(rates$bucket_reb_q_low))
+      q_pts[!is.finite(q_pts)] <- prior_rate_pts_target[!is.finite(q_pts)]
+      q_reb[!is.finite(q_reb)] <- prior_rate_reb_target[!is.finite(q_reb)]
+      tgt_pts <- pmax(prior_rate_pts_target, q_pts)
+      tgt_reb <- pmax(prior_rate_reb_target, q_reb)
+      prior_rate_pts_target[low_mask] <- (1 - low_uplift_w) * prior_rate_pts_target[low_mask] + low_uplift_w * tgt_pts[low_mask]
+      prior_rate_reb_target[low_mask] <- (1 - low_uplift_w) * prior_rate_reb_target[low_mask] + low_uplift_w * tgt_reb[low_mask]
+    }
+    if (any(mid_mask, na.rm = TRUE)) {
+      q_pts <- suppressWarnings(as.numeric(rates$bucket_pts_q_mid))
+      q_reb <- suppressWarnings(as.numeric(rates$bucket_reb_q_mid))
+      q_pts[!is.finite(q_pts)] <- prior_rate_pts_target[!is.finite(q_pts)]
+      q_reb[!is.finite(q_reb)] <- prior_rate_reb_target[!is.finite(q_reb)]
+      tgt_pts <- pmax(prior_rate_pts_target, q_pts)
+      tgt_reb <- pmax(prior_rate_reb_target, q_reb)
+      prior_rate_pts_target[mid_mask] <- (1 - mid_uplift_w) * prior_rate_pts_target[mid_mask] + mid_uplift_w * tgt_pts[mid_mask]
+      prior_rate_reb_target[mid_mask] <- (1 - mid_uplift_w) * prior_rate_reb_target[mid_mask] + mid_uplift_w * tgt_reb[mid_mask]
+    }
+  }
+
   ## Apply shrinkage for small-sample players
   rates <- rates %>%
     mutate(
       shrink_w = pmin(n_games / MIN_GAMES_FOR_PLAYER, 1.0),
-      rate_pts = shrink_w * rate_pts + (1 - shrink_w) * league_rate_pts,
-      rate_reb = shrink_w * rate_reb + (1 - shrink_w) * league_rate_reb,
+      rate_pts = shrink_w * rate_pts + (1 - shrink_w) * prior_rate_pts_target,
+      rate_reb = shrink_w * rate_reb + (1 - shrink_w) * prior_rate_reb_target,
       rate_ast = shrink_w * rate_ast + (1 - shrink_w) * league_rate_ast,
       avg_min  = shrink_w * avg_min  + (1 - shrink_w) * league_avg_min
     )
+
+  rates <- rates %>% dplyr::select(-dplyr::matches("^\\.prior_"), -any_of(c(
+    "role_n", "role_rate_pts", "role_rate_reb",
+    "bucket_n", "bucket_rate_pts", "bucket_rate_reb",
+    "bucket_pts_q_low", "bucket_reb_q_low", "bucket_pts_q_mid", "bucket_reb_q_mid"
+  )))
 
   ## Estimate dispersion (theta) via method of moments: theta = mu^2 / (var - mu)
   ## If var <= mu (no overdispersion), use Poisson (theta = NA)
@@ -1595,7 +2235,8 @@ simulate_game_nb <- function(player_rates,
                              corr_matrix,
                              prop_lines = NULL,
                              calibration_method = CALIBRATION_METHOD,
-                             n_sim = SIMULATION_COUNT) {
+                             n_sim = SIMULATION_COUNT,
+                             prop_side_bias_profile = NULL) {
   log_info("Simulating %d players with %d iterations", nrow(player_rates), n_sim)
 
   ## --- B6: Game-level pace factor (cross-player correlation) ---
@@ -1718,12 +2359,27 @@ simulate_game_nb <- function(player_rates,
 
     ## If calibrated column exists, use it; else use raw
     if ("prob_over_cal" %in% names(prop_probs)) {
-      prob_over_col  <- prop_probs$prob_over_cal
-      prob_under_col <- 1 - prob_over_col
+      prob_over_col <- suppressWarnings(as.numeric(prop_probs$prob_over_cal))
     } else {
-      prob_over_col  <- prop_probs$prob_over
-      prob_under_col <- prop_probs$prob_under
+      prob_over_col <- suppressWarnings(as.numeric(prop_probs$prob_over))
     }
+    prop_probs$prob_over_model_for_blend <- prob_over_col
+    prop_probs$prob_under_model_for_blend <- 1 - prop_probs$prob_over_model_for_blend
+    prop_probs$prop_side_bias_profile_file <- as.character(
+      if (is.list(prop_side_bias_profile)) prop_side_bias_profile$file %||% NA_character_ else NA_character_
+    )
+    prop_probs$prop_side_bias_profile_rows <- suppressWarnings(as.integer(
+      if (is.list(prop_side_bias_profile)) prop_side_bias_profile$rows_used %||% NA_integer_ else NA_integer_
+    ))
+    prop_probs <- .apply_prop_side_bias_adjustment(
+      prop_df = prop_probs,
+      player_rates = player_rates,
+      profile = prop_side_bias_profile,
+      prob_col = "prob_over_model_for_blend"
+    ) %>%
+      mutate(
+        prob_under_model_for_blend = 1 - prob_over_model_for_blend
+      )
 
     ## Market probabilities Ã¢â‚¬â€ DEVIG before shrinkage.
     ## Raw american_to_probability() includes vig (~4.76% for -110/-110).
@@ -1832,10 +2488,10 @@ simulate_game_nb <- function(player_rates,
     prop_probs <- prop_probs %>%
       mutate(
         blended_prob_over  = shrink_probability_toward_market(
-          if_else(!is.na(prob_over_cal), prob_over_cal, prob_over),
+          prob_over_model_for_blend,
           final_market_prob_over, effective_shrinkage),
         blended_prob_under = shrink_probability_toward_market(
-          if_else(!is.na(1 - prob_over_cal), 1 - prob_over_cal, prob_under),
+          prob_under_model_for_blend,
           final_market_prob_under, effective_shrinkage)
       )
 
@@ -2578,7 +3234,8 @@ simulate_live_game_state <- function(player_rates,
                                      team_markets = NULL,
                                      player_state = NULL,
                                      corr_matrix = diag(3),
-                                     n_sim = SIMULATION_COUNT) {
+                                     n_sim = SIMULATION_COUNT,
+                                     prop_side_bias_profile = NULL) {
   if (is.null(player_rates) || nrow(player_rates) == 0) {
     return(list(live_prop_probs = tibble(), live_team_market_probs = tibble(), live_player_summary = tibble(), sim_list = list()))
   }
@@ -2761,7 +3418,18 @@ simulate_live_game_state <- function(player_rates,
       mutate(
         # Preserve exact 0/1 for deterministic live states (already over, game complete).
         prob_over = pmax(pmin(prob_over, 1), 0),
+        prob_over_model_for_blend = prob_over
+      )
+
+    live_prop_probs <- .apply_prop_side_bias_adjustment(
+      prop_df = live_prop_probs,
+      player_rates = player_rates,
+      profile = prop_side_bias_profile,
+      prob_col = "prob_over_model_for_blend"
+    ) %>%
+      mutate(
         prob_under = 1 - prob_over,
+        prob_under_model_for_blend = 1 - prob_over_model_for_blend,
         .raw_over = odds_to_implied_probability(over_odds),
         .raw_under = odds_to_implied_probability(under_odds),
         .total_impl = .raw_over + .raw_under,
@@ -2775,8 +3443,8 @@ simulate_live_game_state <- function(player_rates,
         market_prob_under = no_vig_prob_under,
         final_market_prob_over = market_prob_over,
         final_market_prob_under = market_prob_under,
-        blended_prob_over = shrink_probability_toward_market(prob_over, market_prob_over, SHRINKAGE),
-        blended_prob_under = shrink_probability_toward_market(prob_under, market_prob_under, SHRINKAGE),
+        blended_prob_over = shrink_probability_toward_market(prob_over_model_for_blend, market_prob_over, SHRINKAGE),
+        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, SHRINKAGE),
         ev_over = expected_value_units(blended_prob_over, over_odds),
         ev_under = expected_value_units(blended_prob_under, under_odds),
         edge_over = blended_prob_over - market_prob_over,
@@ -3443,6 +4111,52 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
 
 ## Run simulations for all games on a given date.
 ## Pipeline order: props Ã¢â€ â€™ schedule Ã¢â€ â€™ logs (optional) Ã¢â€ â€™ injuries Ã¢â€ â€™ rates Ã¢â€ â€™ simulate
+.build_b2b_info_for_schedule_date <- function(schedule,
+                                              schedule_date_used,
+                                              force_refresh = FALSE,
+                                              mode = "adjacent_days",
+                                              prior_schedule = NULL) {
+  empty <- tibble(team = character(), game_date = as.Date(character()), is_b2b = logical())
+  if (is.null(schedule) || !is.data.frame(schedule) || nrow(schedule) == 0) return(empty)
+  if (!exists("detect_back_to_backs", mode = "function")) return(empty)
+
+  mode <- tolower(trimws(as.character(mode %||% "adjacent_days")))
+  if (!mode %in% c("adjacent_days", "day_only")) mode <- "adjacent_days"
+  sched_date <- as.Date(schedule_date_used)
+  if (is.na(sched_date)) return(empty)
+
+  .with_game_date <- function(df, fallback_date) {
+    x <- as_tibble(df)
+    if (!"game_date" %in% names(x)) x$game_date <- as.Date(fallback_date)
+    suppressWarnings({
+      if (!inherits(x$game_date, "Date")) x$game_date <- as.Date(x$game_date)
+    })
+    x$game_date <- as.Date(dplyr::coalesce(x$game_date, as.Date(fallback_date)))
+    x
+  }
+
+  sched_ctx <- .with_game_date(schedule, sched_date)
+  if (mode == "day_only") {
+    out <- tryCatch(detect_back_to_backs(sched_ctx), error = function(e) empty)
+    return(out %>% filter(game_date == sched_date))
+  }
+
+  prev_sched <- prior_schedule
+  if (is.null(prev_sched) && exists("safe_load_schedule", mode = "function")) {
+    prev_date <- as.Date(sched_date - 1)
+    prev_sched <- tryCatch(
+      safe_load_schedule(prev_date, force_refresh = isTRUE(force_refresh)),
+      error = function(e) NULL
+    )
+  }
+  if (!is.null(prev_sched) && is.data.frame(prev_sched) && nrow(prev_sched) > 0) {
+    sched_ctx <- bind_rows(.with_game_date(prev_sched, sched_date - 1), sched_ctx)
+  }
+
+  out <- tryCatch(detect_back_to_backs(sched_ctx), error = function(e) empty)
+  out %>% filter(game_date == sched_date)
+}
+
 score_games_today <- function(date = Sys.Date(),
                               n_sim = SIMULATION_COUNT,
                               force_refresh = FALSE,
@@ -3451,6 +4165,8 @@ score_games_today <- function(date = Sys.Date(),
                               only_live_games = FALSE,
                               allow_rollover = TRUE,
                               prop_minutes_allocator_mode = "bench_first",
+                              prop_rate_prior_mode = if (exists("PROP_RATE_PRIOR_MODE")) PROP_RATE_PRIOR_MODE else "global_minutes_weighted",
+                              b2b_context_mode = if (exists("PROP_B2B_CONTEXT_MODE")) PROP_B2B_CONTEXT_MODE else "adjacent_days",
                               snapshot_dir = file.path("data", "snapshots"),
                               runtime_context_cache = NULL,
                               runtime_context_cache_ttl_sec = NULL) {
@@ -3481,6 +4197,14 @@ score_games_today <- function(date = Sys.Date(),
     age_sec = NA_real_,
     ttl_sec = NA_real_
   )
+  prop_rate_prior_mode <- tolower(trimws(as.character(prop_rate_prior_mode %||% "global_minutes_weighted")))
+  if (!prop_rate_prior_mode %in% c("global_minutes_weighted", "role_minute_hier")) {
+    prop_rate_prior_mode <- "global_minutes_weighted"
+  }
+  b2b_context_mode <- tolower(trimws(as.character(b2b_context_mode %||% "adjacent_days")))
+  if (!b2b_context_mode %in% c("adjacent_days", "day_only")) {
+    b2b_context_mode <- "adjacent_days"
+  }
 
   .log_status_counts <- function(counts) {
     if (is.null(counts) || nrow(counts) == 0) return(invisible(NULL))
@@ -3696,7 +4420,11 @@ score_games_today <- function(date = Sys.Date(),
   if (!is.finite(cache_ttl) || cache_ttl < 0) cache_ttl <- 900
   runtime_context_meta$ttl_sec <- cache_ttl
 
-  cache_key <- sprintf("live_heavy_ctx_%s", as.character(schedule_date_used))
+  cache_key <- sprintf(
+    "live_heavy_ctx_%s_%s",
+    as.character(schedule_date_used),
+    gsub("[^A-Za-z0-9_]+", "_", tolower(as.character(prop_rate_prior_mode %||% "global_minutes_weighted")))
+  )
   runtime_context_meta$key <- cache_key
   cached_ctx <- NULL
   if (isTRUE(live_mode) && is.environment(runtime_context_cache) && exists(cache_key, envir = runtime_context_cache, inherits = FALSE)) {
@@ -3773,7 +4501,7 @@ score_games_today <- function(date = Sys.Date(),
     }
 
     if (nrow(logs) > 0) {
-      player_rates <- calc_player_rates(logs, injuries)
+      player_rates <- calc_player_rates(logs, injuries, rate_prior_mode = prop_rate_prior_mode)
       data_source <- "historical logs"
     } else if (isTRUE(require_logs)) {
       reason <- sprintf(
@@ -3858,8 +4586,27 @@ score_games_today <- function(date = Sys.Date(),
   }
 
   ## 6b) Detect back-to-backs (B4)
-  b2b_info <- if (exists("detect_back_to_backs", mode = "function")) {
+  b2b_info <- if (exists(".build_b2b_info_for_schedule_date", mode = "function")) {
+    tryCatch(
+      .build_b2b_info_for_schedule_date(
+        schedule = schedule_all,
+        schedule_date_used = schedule_date_used,
+        force_refresh = isTRUE(force_refresh),
+        mode = b2b_context_mode
+      ),
+      error = function(e) NULL
+    )
+  } else if (exists("detect_back_to_backs", mode = "function")) {
     tryCatch(detect_back_to_backs(schedule), error = function(e) NULL)
+  }
+  if (is.data.frame(b2b_info) && nrow(b2b_info) > 0) {
+    log_info(
+      "B2B context (%s): %d/%d team-date rows flagged on %s",
+      as.character(b2b_context_mode),
+      sum(as.logical(b2b_info$is_b2b), na.rm = TRUE),
+      nrow(b2b_info),
+      as.character(schedule_date_used)
+    )
   }
 
   ## 7) Print data coverage report
@@ -3950,6 +4697,33 @@ score_games_today <- function(date = Sys.Date(),
     team_market_health <- tryCatch(get_team_markets_health(), error = function(e) list())
   }
   if (is.null(team_market_health)) team_market_health <- list()
+
+  ## 7c) Build rolling resolved-data side-bias profile for props.
+  ## Uses only real resolved walk-forward rows; no synthetic backfills.
+  prop_side_bias_profile <- tryCatch(
+    .build_prop_side_bias_profile(as_of_date = schedule_date_used),
+    error = function(e) {
+      log_warn("Prop side-bias profile build failed: %s", conditionMessage(e))
+      list(enabled = FALSE, reason = conditionMessage(e), file = NA_character_, rows_used = 0L, bucket = tibble(), stat = tibble())
+    }
+  )
+  if (isTRUE(prop_side_bias_profile$enabled)) {
+    log_info(
+      "Prop side-bias profile loaded: rows=%d train=%d holdout=%d file=%s reference=%s lookback_days=%d allowed_stats=%s",
+      as.integer(prop_side_bias_profile$rows_used %||% 0L),
+      as.integer(prop_side_bias_profile$train_rows_used %||% NA_integer_),
+      as.integer(prop_side_bias_profile$holdout_rows_used %||% NA_integer_),
+      as.character(prop_side_bias_profile$file %||% NA_character_),
+      as.character(prop_side_bias_profile$reference_col %||% NA_character_),
+      as.integer(prop_side_bias_profile$lookback_days %||% NA_integer_),
+      paste(as.character(prop_side_bias_profile$allowed_stats %||% character()), collapse = ",")
+    )
+  } else {
+    log_info(
+      "Prop side-bias profile unavailable: %s",
+      as.character(prop_side_bias_profile$reason %||% "unavailable")
+    )
+  }
 
   ## 8) Simulate each game
   results <- list()
@@ -4093,7 +4867,8 @@ score_games_today <- function(date = Sys.Date(),
       corr_matrix = corr_matrix,
       prop_lines = game_props,
       calibration_method = CALIBRATION_METHOD,
-      n_sim = n_sim
+      n_sim = n_sim,
+      prop_side_bias_profile = prop_side_bias_profile
     )
 
     game_team_markets <- if (!is.null(team_markets) && nrow(team_markets) > 0) {
@@ -4147,7 +4922,8 @@ score_games_today <- function(date = Sys.Date(),
           team_markets = game_team_markets,
           player_state = live_player_state,
           corr_matrix = corr_matrix,
-          n_sim = n_sim
+          n_sim = n_sim,
+          prop_side_bias_profile = prop_side_bias_profile
         ),
         error = function(e) {
           log_warn("Live simulation failed for %s: %s", gid, conditionMessage(e))
@@ -4218,7 +4994,20 @@ score_games_today <- function(date = Sys.Date(),
     requested_date = date,
     schedule_date_used = schedule_date_used,
     availability_reason = NA_character_,
-    runtime_context_cache = runtime_context_meta
+    runtime_context_cache = runtime_context_meta,
+    prop_side_bias_profile_meta = list(
+      enabled = isTRUE(prop_side_bias_profile$enabled),
+      reason = as.character(prop_side_bias_profile$reason %||% ""),
+      file = as.character(prop_side_bias_profile$file %||% NA_character_),
+      rows_used = as.integer(prop_side_bias_profile$rows_used %||% 0L),
+      train_rows_used = as.integer(prop_side_bias_profile$train_rows_used %||% NA_integer_),
+      holdout_rows_used = as.integer(prop_side_bias_profile$holdout_rows_used %||% NA_integer_),
+      reference_col = as.character(prop_side_bias_profile$reference_col %||% NA_character_),
+      lookback_days = as.integer(prop_side_bias_profile$lookback_days %||% NA_integer_),
+      allowed_stats = as.character(prop_side_bias_profile$allowed_stats %||% character()),
+      guard = as_tibble(prop_side_bias_profile$guard %||% tibble()),
+      generated_utc = as.character(prop_side_bias_profile$generated_utc %||% NA_character_)
+    )
   )
 }
 

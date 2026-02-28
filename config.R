@@ -379,6 +379,10 @@ MINUTES_SD_DOUBTFUL     <- 8.0
 
 ## Back-to-back penalty (multiplier on per-minute rates, <1 = penalty)
 B2B_RATE_MULTIPLIER <- 0.97
+## B2B context builder for pregame/live scoring:
+## - adjacent_days: detect B2B using prior day + current slate
+## - day_only: current-slate only (legacy; often under-detects true B2Bs)
+PROP_B2B_CONTEXT_MODE <- "adjacent_days"
 
 ## Home court advantage (multiplier on per-minute rates)
 HOME_COURT_MULTIPLIER <- 1.01
@@ -392,6 +396,37 @@ ALTITUDE_VISITOR_PENALTY <- 0.98
 
 ## Set FALSE to skip prop analysis (game simulation only)
 RUN_PLAYER_PROPS <- TRUE
+## Rate-prior mode for points/rebounds raw model estimation.
+## - global_minutes_weighted: league-wide minutes-weighted prior
+## - role_minute_hier: role/minute-bucket hierarchical prior (recommended)
+PROP_RATE_PRIOR_MODE <- "role_minute_hier"
+## Low-minute bench prior uplift controls (data-driven quantile blend;
+## no hardcoded rates).
+PROP_LOW_MINUTE_PRIOR_QUANTILE <- 0.65
+PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT <- 0.35
+PROP_BENCH_18_26_PRIOR_QUANTILE <- 0.60
+PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT <- 0.20
+## Rolling resolved-data side-bias correction for prop under-skew.
+## Built from real resolved walk-forward rows each run (no synthetic data).
+PROP_SIDE_BIAS_ADJUST_ENABLE <- TRUE
+PROP_SIDE_BIAS_BACKTEST_DIR <- file.path("backtest", "results")
+PROP_SIDE_BIAS_LOOKBACK_DAYS <- 45L
+PROP_SIDE_BIAS_MIN_ROWS_BUCKET <- 80L
+PROP_SIDE_BIAS_MIN_ROWS_STAT <- 200L
+PROP_SIDE_BIAS_SHRINK_K <- 150L
+PROP_SIDE_BIAS_MAX_LOGIT_SHIFT <- 0.35
+PROP_SIDE_BIAS_REFERENCE_COL <- "prob_over_cal"
+PROP_SIDE_BIAS_TARGET_STATS <- c("points", "rebounds", "assists")
+## Out-of-sample guard: enable side-bias shift only for stats that are
+## non-worsening on recent holdout rows.
+PROP_SIDE_BIAS_GUARD_ENABLE <- TRUE
+PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS <- 7L
+PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT <- 80L
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS <- 0.0
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.0
+## Additional holdout guard: do not allow a shift if it worsens over/under
+## +EV side imbalance on rows with valid two-sided odds.
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE <- 0.0
 
 ## =============================================================================
 ## VALIDATION SCHEMA (Train/Validation/Test Splits)
@@ -929,6 +964,71 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(SHRINKAGE_TEAM_MARKETS) || SHRINKAGE_TEAM_MARKETS < 0 || SHRINKAGE_TEAM_MARKETS > 1) {
     errors <- c(errors, sprintf("SHRINKAGE_TEAM_MARKETS=%s is invalid. Must be in [0, 1].", SHRINKAGE_TEAM_MARKETS))
+  }
+  if (!is.character(PROP_B2B_CONTEXT_MODE) || length(PROP_B2B_CONTEXT_MODE) != 1 ||
+      !tolower(trimws(PROP_B2B_CONTEXT_MODE)) %in% c("adjacent_days", "day_only")) {
+    errors <- c(errors, sprintf("PROP_B2B_CONTEXT_MODE='%s' is invalid. Must be adjacent_days/day_only.", PROP_B2B_CONTEXT_MODE))
+  }
+  if (!is.character(PROP_RATE_PRIOR_MODE) || length(PROP_RATE_PRIOR_MODE) != 1 ||
+      !tolower(trimws(PROP_RATE_PRIOR_MODE)) %in% c("global_minutes_weighted", "role_minute_hier")) {
+    errors <- c(errors, sprintf("PROP_RATE_PRIOR_MODE='%s' is invalid. Must be global_minutes_weighted/role_minute_hier.", PROP_RATE_PRIOR_MODE))
+  }
+  if (!is.numeric(PROP_LOW_MINUTE_PRIOR_QUANTILE) || PROP_LOW_MINUTE_PRIOR_QUANTILE <= 0 || PROP_LOW_MINUTE_PRIOR_QUANTILE >= 1) {
+    errors <- c(errors, sprintf("PROP_LOW_MINUTE_PRIOR_QUANTILE=%s is invalid. Must be in (0,1).", PROP_LOW_MINUTE_PRIOR_QUANTILE))
+  }
+  if (!is.numeric(PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT) || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT < 0 || PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT > 1) {
+    errors <- c(errors, sprintf("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT=%s is invalid. Must be in [0,1].", PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT))
+  }
+  if (!is.numeric(PROP_BENCH_18_26_PRIOR_QUANTILE) || PROP_BENCH_18_26_PRIOR_QUANTILE <= 0 || PROP_BENCH_18_26_PRIOR_QUANTILE >= 1) {
+    errors <- c(errors, sprintf("PROP_BENCH_18_26_PRIOR_QUANTILE=%s is invalid. Must be in (0,1).", PROP_BENCH_18_26_PRIOR_QUANTILE))
+  }
+  if (!is.numeric(PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT) || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT < 0 || PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT > 1) {
+    errors <- c(errors, sprintf("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT=%s is invalid. Must be in [0,1].", PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT))
+  }
+  if (!is.logical(PROP_SIDE_BIAS_ADJUST_ENABLE) || length(PROP_SIDE_BIAS_ADJUST_ENABLE) != 1) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_ADJUST_ENABLE=%s is invalid. Must be TRUE/FALSE.", PROP_SIDE_BIAS_ADJUST_ENABLE))
+  }
+  if (!is.character(PROP_SIDE_BIAS_BACKTEST_DIR) || length(PROP_SIDE_BIAS_BACKTEST_DIR) != 1 || !nzchar(PROP_SIDE_BIAS_BACKTEST_DIR)) {
+    errors <- c(errors, "PROP_SIDE_BIAS_BACKTEST_DIR must be a single non-empty string.")
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_LOOKBACK_DAYS) || PROP_SIDE_BIAS_LOOKBACK_DAYS < 7) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_LOOKBACK_DAYS=%s is invalid. Must be >= 7.", PROP_SIDE_BIAS_LOOKBACK_DAYS))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_MIN_ROWS_BUCKET) || PROP_SIDE_BIAS_MIN_ROWS_BUCKET < 20) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_MIN_ROWS_BUCKET=%s is invalid. Must be >= 20.", PROP_SIDE_BIAS_MIN_ROWS_BUCKET))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_MIN_ROWS_STAT) || PROP_SIDE_BIAS_MIN_ROWS_STAT < 50) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_MIN_ROWS_STAT=%s is invalid. Must be >= 50.", PROP_SIDE_BIAS_MIN_ROWS_STAT))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_SHRINK_K) || PROP_SIDE_BIAS_SHRINK_K < 1) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_SHRINK_K=%s is invalid. Must be >= 1.", PROP_SIDE_BIAS_SHRINK_K))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_MAX_LOGIT_SHIFT) || PROP_SIDE_BIAS_MAX_LOGIT_SHIFT <= 0 || PROP_SIDE_BIAS_MAX_LOGIT_SHIFT > 1.5) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_MAX_LOGIT_SHIFT=%s is invalid. Must be in (0, 1.5].", PROP_SIDE_BIAS_MAX_LOGIT_SHIFT))
+  }
+  if (!is.character(PROP_SIDE_BIAS_REFERENCE_COL) || length(PROP_SIDE_BIAS_REFERENCE_COL) != 1 || !nzchar(PROP_SIDE_BIAS_REFERENCE_COL)) {
+    errors <- c(errors, "PROP_SIDE_BIAS_REFERENCE_COL must be a single non-empty string.")
+  }
+  if (!is.character(PROP_SIDE_BIAS_TARGET_STATS) || length(PROP_SIDE_BIAS_TARGET_STATS) < 1 || any(!nzchar(PROP_SIDE_BIAS_TARGET_STATS))) {
+    errors <- c(errors, "PROP_SIDE_BIAS_TARGET_STATS must be a non-empty character vector.")
+  }
+  if (!is.logical(PROP_SIDE_BIAS_GUARD_ENABLE) || length(PROP_SIDE_BIAS_GUARD_ENABLE) != 1) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_ENABLE=%s is invalid. Must be TRUE/FALSE.", PROP_SIDE_BIAS_GUARD_ENABLE))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS) || PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS < 1) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS=%s is invalid. Must be >= 1.", PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT) || PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT < 1) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT=%s is invalid. Must be >= 1.", PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS)) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS=%s is invalid. Must be numeric.", PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER)) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER=%s is invalid. Must be numeric.", PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER))
+  }
+  if (!is.numeric(PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE)) {
+    errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE=%s is invalid. Must be numeric.", PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE))
   }
   if (!is.logical(RESEARCH_PENDING_SHRINKAGE_ENABLE) || length(RESEARCH_PENDING_SHRINKAGE_ENABLE) != 1) {
     errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_ENABLE=%s is invalid. Must be TRUE/FALSE.", RESEARCH_PENDING_SHRINKAGE_ENABLE))
