@@ -2460,13 +2460,38 @@ simulate_game_nb <- function(player_rates,
         final_market_prob_under = market_anchor_under
       )
 
-    ## Determine effective shrinkage (higher when market-anchored)
+    ## Determine effective shrinkage.
+    ## Priority: (1) market-anchored override when no independent model signal,
+    ##           (2) dynamic season-progression shrinkage if enabled,
+    ##           (3) static SHRINKAGE fallback.
+    median_n_games <- suppressWarnings(
+      median(as.integer(player_rates$n_games), na.rm = TRUE)
+    )
     effective_shrinkage <- if (exists("SHRINKAGE_MARKET_ANCHORED") &&
-                              all(player_rates$n_games == 0)) {
+                               all(player_rates$n_games == 0)) {
       SHRINKAGE_MARKET_ANCHORED
+    } else if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE")) && is.finite(median_n_games)) {
+      base_s  <- if (exists("SHRINKAGE_BASE"))           SHRINKAGE_BASE           else SHRINKAGE
+      early_a <- if (exists("SHRINKAGE_EARLY_SEASON_ADJ")) SHRINKAGE_EARLY_SEASON_ADJ else 0
+      late_a  <- if (exists("SHRINKAGE_LATE_SEASON_ADJ"))  SHRINKAGE_LATE_SEASON_ADJ  else 0
+      e_cut   <- max(1L, as.integer(get0("SHRINKAGE_EARLY_GAMES_CUTOFF") %||% 20L))
+      l_cut   <- max(e_cut + 1L, as.integer(get0("SHRINKAGE_LATE_GAMES_CUTOFF") %||% 60L))
+      adj <- if (median_n_games < e_cut) {
+        early_a
+      } else if (median_n_games >= l_cut) {
+        late_a
+      } else {
+        t_frac <- (median_n_games - e_cut) / (l_cut - e_cut)
+        early_a * (1 - t_frac) + late_a * t_frac
+      }
+      max(0, min(1, base_s + adj))
     } else {
       SHRINKAGE
     }
+    log_info("Shrinkage: median_n_games=%d effective=%.3f dynamic=%s",
+             as.integer(median_n_games %||% NA_integer_),
+             effective_shrinkage,
+             if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE"))) "ON" else "OFF")
     pending_shrinkage_target <- effective_shrinkage
     if (exists("RESEARCH_PENDING_SHRINKAGE_ENABLE") &&
         isTRUE(RESEARCH_PENDING_SHRINKAGE_ENABLE) &&

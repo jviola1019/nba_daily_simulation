@@ -173,8 +173,10 @@ SHRINKAGE_MARKET_ANCHORED <- 0.85
 ## Dynamic shrinkage adjustments (professional: release model weight gradually)
 USE_DYNAMIC_SHRINKAGE <- TRUE
 SHRINKAGE_BASE <- 0.65
-SHRINKAGE_EARLY_SEASON_ADJ <- 0.10   # first 20 games: trust market more
-SHRINKAGE_LATE_SEASON_ADJ  <- -0.10  # after game 60: trust model more
+SHRINKAGE_EARLY_SEASON_ADJ <- 0.10   # < SHRINKAGE_EARLY_GAMES_CUTOFF games: trust market more
+SHRINKAGE_LATE_SEASON_ADJ  <- -0.10  # >= SHRINKAGE_LATE_GAMES_CUTOFF games: trust model more
+SHRINKAGE_EARLY_GAMES_CUTOFF <- 20L  # games below this → early-season adjustment
+SHRINKAGE_LATE_GAMES_CUTOFF  <- 60L  # games at/above this → late-season adjustment
 
 ## =============================================================================
 ## KELLY CRITERION & STAKING
@@ -650,6 +652,21 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(SHRINKAGE_MARKET_ANCHORED) || SHRINKAGE_MARKET_ANCHORED < 0 || SHRINKAGE_MARKET_ANCHORED > 1) {
     errors <- c(errors, sprintf("SHRINKAGE_MARKET_ANCHORED=%s is invalid. Must be 0-1.", SHRINKAGE_MARKET_ANCHORED))
+  }
+  if (!is.numeric(SHRINKAGE_BASE) || SHRINKAGE_BASE < 0 || SHRINKAGE_BASE > 1) {
+    errors <- c(errors, sprintf("SHRINKAGE_BASE=%s is invalid. Must be in [0, 1].", SHRINKAGE_BASE))
+  }
+  if (!is.numeric(SHRINKAGE_EARLY_SEASON_ADJ) || abs(SHRINKAGE_EARLY_SEASON_ADJ) > 0.3) {
+    errors <- c(errors, sprintf("SHRINKAGE_EARLY_SEASON_ADJ=%s out of range [-0.3, 0.3].", SHRINKAGE_EARLY_SEASON_ADJ))
+  }
+  if (!is.numeric(SHRINKAGE_LATE_SEASON_ADJ) || abs(SHRINKAGE_LATE_SEASON_ADJ) > 0.3) {
+    errors <- c(errors, sprintf("SHRINKAGE_LATE_SEASON_ADJ=%s out of range [-0.3, 0.3].", SHRINKAGE_LATE_SEASON_ADJ))
+  }
+  if (!is.numeric(SHRINKAGE_EARLY_GAMES_CUTOFF) || SHRINKAGE_EARLY_GAMES_CUTOFF < 1) {
+    errors <- c(errors, sprintf("SHRINKAGE_EARLY_GAMES_CUTOFF=%s invalid. Must be >= 1.", SHRINKAGE_EARLY_GAMES_CUTOFF))
+  }
+  if (!is.numeric(SHRINKAGE_LATE_GAMES_CUTOFF) || SHRINKAGE_LATE_GAMES_CUTOFF <= SHRINKAGE_EARLY_GAMES_CUTOFF) {
+    errors <- c(errors, sprintf("SHRINKAGE_LATE_GAMES_CUTOFF=%s must be > SHRINKAGE_EARLY_GAMES_CUTOFF=%s.", SHRINKAGE_LATE_GAMES_CUTOFF, SHRINKAGE_EARLY_GAMES_CUTOFF))
   }
   if (!is.numeric(KELLY_FRACTION) || KELLY_FRACTION <= 0 || KELLY_FRACTION > 0.5) {
     errors <- c(errors, sprintf("KELLY_FRACTION=%s is invalid. Must be (0, 0.5].", KELLY_FRACTION))

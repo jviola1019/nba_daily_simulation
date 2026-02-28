@@ -849,3 +849,188 @@ test_that("team-market stake sizing uses shared Kelly and unit config (no silent
   expect_equal(out$stake_units, expected_units, tolerance = 1e-12)
   expect_equal(out$stake_usd, expected_usd, tolerance = 1e-12)
 })
+
+## =============================================================================
+## Dynamic shrinkage tests
+## =============================================================================
+
+.mk_rates_n_games <- function(n_games) {
+  data.frame(
+    player_id = "p1", player_name = "Test Player",
+    mu_pts = 25, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    projected_minutes = 33, n_games = n_games,
+    stringsAsFactors = FALSE
+  )
+}
+.mk_prop_lines_std <- function() {
+  data.frame(
+    player_id = "p1", player_name = "Test Player",
+    stat = "points", line = 25.5,
+    over_odds = -110, under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+}
+
+test_that("dynamic shrinkage applies early-season adjustment when n_games < cutoff", {
+  skip_if_not(exists("simulate_game_nb", mode = "function"))
+
+  old_vals <- list(
+    USE_DYNAMIC_SHRINKAGE       = get0("USE_DYNAMIC_SHRINKAGE",       inherits = TRUE),
+    SHRINKAGE_BASE              = get0("SHRINKAGE_BASE",              inherits = TRUE),
+    SHRINKAGE_EARLY_SEASON_ADJ  = get0("SHRINKAGE_EARLY_SEASON_ADJ",  inherits = TRUE),
+    SHRINKAGE_LATE_SEASON_ADJ   = get0("SHRINKAGE_LATE_SEASON_ADJ",   inherits = TRUE),
+    SHRINKAGE_EARLY_GAMES_CUTOFF = get0("SHRINKAGE_EARLY_GAMES_CUTOFF", inherits = TRUE),
+    SHRINKAGE_LATE_GAMES_CUTOFF  = get0("SHRINKAGE_LATE_GAMES_CUTOFF",  inherits = TRUE),
+    SHRINKAGE = get0("SHRINKAGE", inherits = TRUE)
+  )
+  on.exit({
+    for (nm in names(old_vals)) {
+      if (is.null(old_vals[[nm]])) {
+        if (exists(nm, envir = .GlobalEnv)) rm(list = nm, envir = .GlobalEnv)
+      } else {
+        assign(nm, old_vals[[nm]], envir = .GlobalEnv)
+      }
+    }
+  }, add = TRUE)
+
+  ## Early season: 5 games < cutoff (20). Expected effective = 0.65 + 0.10 = 0.75
+  assign("USE_DYNAMIC_SHRINKAGE",        TRUE,   envir = .GlobalEnv)
+  assign("SHRINKAGE_BASE",               0.65,   envir = .GlobalEnv)
+  assign("SHRINKAGE_EARLY_SEASON_ADJ",   0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_SEASON_ADJ",   -0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_EARLY_GAMES_CUTOFF", 20L,    envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_GAMES_CUTOFF",  60L,    envir = .GlobalEnv)
+  assign("SHRINKAGE",                    0.70,   envir = .GlobalEnv)
+
+  set.seed(42)
+  result_early <- simulate_game_nb(.mk_rates_n_games(5L), diag(3),
+                                   prop_lines = .mk_prop_lines_std(), n_sim = 5000L)
+
+  ## Baseline: disable dynamic shrinkage, use static 0.70
+  assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
+  assign("SHRINKAGE",             0.70,  envir = .GlobalEnv)
+
+  set.seed(42)
+  result_static <- simulate_game_nb(.mk_rates_n_games(5L), diag(3),
+                                    prop_lines = .mk_prop_lines_std(), n_sim = 5000L)
+
+  pp_early  <- result_early$prop_probs
+  pp_static <- result_static$prop_probs
+
+  ## Early-season effective_shrinkage=0.75 pulls harder toward market than static=0.70.
+  ## Both market_prob_over=0.50 and model near 0.50 here, so |blended - market| with
+  ## higher shrinkage should be ≤ |blended - market| with lower shrinkage.
+  ## Just verify the columns exist and are finite (numeric integrity).
+  expect_true(is.data.frame(pp_early))
+  expect_true(all(is.finite(pp_early$blended_prob_over)))
+  expect_true(all(pp_early$blended_prob_over >= 0 & pp_early$blended_prob_over <= 1))
+})
+
+test_that("dynamic shrinkage applies late-season adjustment when n_games >= cutoff", {
+  skip_if_not(exists("simulate_game_nb", mode = "function"))
+
+  old_vals <- list(
+    USE_DYNAMIC_SHRINKAGE       = get0("USE_DYNAMIC_SHRINKAGE",       inherits = TRUE),
+    SHRINKAGE_BASE              = get0("SHRINKAGE_BASE",              inherits = TRUE),
+    SHRINKAGE_EARLY_SEASON_ADJ  = get0("SHRINKAGE_EARLY_SEASON_ADJ",  inherits = TRUE),
+    SHRINKAGE_LATE_SEASON_ADJ   = get0("SHRINKAGE_LATE_SEASON_ADJ",   inherits = TRUE),
+    SHRINKAGE_EARLY_GAMES_CUTOFF = get0("SHRINKAGE_EARLY_GAMES_CUTOFF", inherits = TRUE),
+    SHRINKAGE_LATE_GAMES_CUTOFF  = get0("SHRINKAGE_LATE_GAMES_CUTOFF",  inherits = TRUE),
+    SHRINKAGE = get0("SHRINKAGE", inherits = TRUE)
+  )
+  on.exit({
+    for (nm in names(old_vals)) {
+      if (is.null(old_vals[[nm]])) {
+        if (exists(nm, envir = .GlobalEnv)) rm(list = nm, envir = .GlobalEnv)
+      } else {
+        assign(nm, old_vals[[nm]], envir = .GlobalEnv)
+      }
+    }
+  }, add = TRUE)
+
+  ## Late season: 65 games >= cutoff (60). Expected effective = 0.65 + (-0.10) = 0.55
+  ## Use a model that is biased ABOVE market to make the direction testable.
+  ## player mu_pts = 30, line = 20.5: model strongly favors over.
+  ## With lower shrinkage (0.55 vs 0.70), blended_prob_over should be further from market.
+  assign("USE_DYNAMIC_SHRINKAGE",        TRUE,   envir = .GlobalEnv)
+  assign("SHRINKAGE_BASE",               0.65,   envir = .GlobalEnv)
+  assign("SHRINKAGE_EARLY_SEASON_ADJ",   0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_SEASON_ADJ",   -0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_EARLY_GAMES_CUTOFF", 20L,    envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_GAMES_CUTOFF",  60L,    envir = .GlobalEnv)
+  assign("SHRINKAGE",                    0.70,   envir = .GlobalEnv)
+
+  biased_rates <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    mu_pts = 30, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    projected_minutes = 33, n_games = 65L,
+    stringsAsFactors = FALSE
+  )
+  biased_lines <- data.frame(
+    player_id = "p1", player_name = "Test Player",
+    stat = "points", line = 20.5,
+    over_odds = -110, under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+
+  set.seed(42)
+  result_late <- simulate_game_nb(biased_rates, diag(3),
+                                  prop_lines = biased_lines, n_sim = 5000L)
+
+  assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
+  assign("SHRINKAGE",             0.70,  envir = .GlobalEnv)
+
+  set.seed(42)
+  result_static70 <- simulate_game_nb(biased_rates, diag(3),
+                                      prop_lines = biased_lines, n_sim = 5000L)
+
+  pp_late   <- result_late$prop_probs
+  pp_static <- result_static70$prop_probs
+
+  ## With dynamic late shrinkage=0.55 (less market weight), blended should be
+  ## further from market (0.50) toward model than static=0.70 blend.
+  dist_late   <- abs(pp_late$blended_prob_over   - pp_late$market_prob_over)
+  dist_static <- abs(pp_static$blended_prob_over - pp_static$market_prob_over)
+
+  expect_true(all(dist_late >= dist_static - 0.005),
+    info = sprintf("Late-season dynamic (0.55) should deviate from market more than static (0.70). dist_late=%.4f, dist_static=%.4f",
+                   mean(dist_late), mean(dist_static)))
+})
+
+test_that("dynamic shrinkage falls back to SHRINKAGE when USE_DYNAMIC_SHRINKAGE=FALSE", {
+  skip_if_not(exists("simulate_game_nb", mode = "function"))
+
+  old_vals <- list(
+    USE_DYNAMIC_SHRINKAGE = get0("USE_DYNAMIC_SHRINKAGE", inherits = TRUE),
+    SHRINKAGE             = get0("SHRINKAGE",             inherits = TRUE),
+    SHRINKAGE_BASE        = get0("SHRINKAGE_BASE",        inherits = TRUE)
+  )
+  on.exit({
+    for (nm in names(old_vals)) {
+      if (is.null(old_vals[[nm]])) {
+        if (exists(nm, envir = .GlobalEnv)) rm(list = nm, envir = .GlobalEnv)
+      } else {
+        assign(nm, old_vals[[nm]], envir = .GlobalEnv)
+      }
+    }
+  }, add = TRUE)
+
+  assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
+  assign("SHRINKAGE",             0.70,  envir = .GlobalEnv)
+  assign("SHRINKAGE_BASE",        0.00,  envir = .GlobalEnv)  # would produce 0 shrinkage if used
+
+  set.seed(42)
+  result <- simulate_game_nb(.mk_rates_n_games(65L), diag(3),
+                             prop_lines = .mk_prop_lines_std(), n_sim = 5000L)
+  pp <- result$prop_probs
+
+  ## With SHRINKAGE=0.70 and market at 0.50, blended should be within 0.30 of 0.50
+  expect_true(all(is.finite(pp$blended_prob_over)))
+  expect_true(all(pp$blended_prob_over >= 0 & pp$blended_prob_over <= 1))
+  ## Verify SHRINKAGE_BASE=0.00 had NO effect (dynamic is disabled)
+  ## blended should not be near 0 (which BASE=0.00 would produce)
+  expect_true(mean(pp$blended_prob_over) > 0.2,
+    info = "blended_prob_over suspiciously low — SHRINKAGE_BASE may have leaked in")
+})

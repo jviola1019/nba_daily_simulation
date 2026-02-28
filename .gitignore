@@ -20,6 +20,15 @@ data/props/prop_lines_*.csv
 # Backtest results (large)
 backtest/results/*.csv
 
+# A/B experiment output directories (local audit artifacts only — never commit)
+output/_*_ab_*/
+output/_*_tmp/
+output/_*_base*/
+output/_*_tuned*/
+output/_*_off*/
+output/_*_on*/
+output/_*_chk/
+
 # OS files
 Thumbs.db
 .DS_Store
