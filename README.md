@@ -68,6 +68,13 @@ Live loop output:
 - `output/live_latest.html` (overwrite-only)
 - `output/live_loop_latest.log` (overwrite-only)
 
+Live loop parity behavior (strict):
+- actionable live odds rows are shown only when parity checks pass
+  - player props: fresh + DraftKings-aligned source/book + synchronized live boxscore
+  - team markets: fresh + ESPN/DraftKings-aligned source/book
+- if parity fails, live odds rows are suppressed and the page automatically falls back to projection-only live panels (team/player projected finals)
+- this logic is applied in live rendering only; it does not alter daily pregame/evaluation outputs
+
 Nightly output retention mode:
 - default: writes to `output/nightly_latest` (overwrites latest artifacts)
 - set `NIGHTLY_KEEP_HISTORY=TRUE` to keep date-stamped folders
@@ -201,6 +208,7 @@ Invoke-WebRequest http://127.0.0.1:8080/qa | Select-Object -ExpandProperty Conte
 ## Data Layer and Providers
 
 - Player-prop ingestion (`PROP_LINE_SOURCES` priority chain):
+  - `bettingpros_scrape` (primary)
   - `rotowire_scrape` (RotoWire NBA player-props page scrape; multi-book lines)
     - includes per-book rows where available (`draftkings`, `fanduel`, `betmgm`, `caesars`, `betrivers`, etc.)
   - `draftkings_scrape` (website/API scrape fallback)
@@ -208,14 +216,14 @@ Invoke-WebRequest http://127.0.0.1:8080/qa | Select-Object -ExpandProperty Conte
   - `csv` (local offline import)
     - implicit fallback requires dated rows/files by default to avoid stale static CSV reuse
     - undated generic fallback `data/props/prop_lines.csv` is disabled unless `CSV_FALLBACK_ALLOW_UNDATED_GENERIC=TRUE`
-  - `snapshot_archive` (historical-only fallback for past dates)
   - if primary source is unavailable (e.g., `401`/`429`), the next validated source is promoted and logged
   - source-switch and feed-health events are written to `run_logs/feed_health_log.csv`
   - configurable all-book mode (`INCLUDE_ALL_BOOKMAKER_LINES=TRUE` default) to keep every market line per bookmaker
   - per-row `bookmaker` and `last_update_utc` stored
 - Team game lines source chain (`GAME_LINE_SOURCES`):
-  - `odds_api` team markets endpoint
-  - `espn` scoreboard odds feed (website line source, fallback/augment)
+  - `espn_summary` (default primary in current config)
+  - `espn` scoreboard odds feed (fallback)
+  - `odds_api` team markets endpoint (fallback when available)
 - Official game status ingestion (for filtering finals/live):
   - NBA official scoreboard endpoint (primary)
   - The Odds API scores endpoint (secondary)
@@ -233,13 +241,6 @@ Backfill historical caches:
 
 ```bash
 Rscript R/data_backfill.R --start=2025-10-01 --end=<YYYY-MM-DD>
-```
-
-Bootstrap 45 days of synthetic prop lines (after player-box cache is available):
-
-```bash
-Rscript R/data_backfill.R --start=2026-01-04 --end=2026-02-17 --provider=nba_official
-Rscript -e "source('config.R'); source('R/providers/provider_interface.R'); source('R/providers/provider_hoopr.R'); source('R/providers/provider_nba_official.R'); source('R/providers/provider_balldontlie.R'); source('R/providers/provider_synthetic_history.R'); backfill_synthetic_prop_lines(Sys.Date() - 45, Sys.Date() - 1)"
 ```
 
 Notes:
@@ -264,6 +265,11 @@ Run stops with actionable errors when:
 - all books are stale beyond TTL
 - historical logs are unavailable after provider retries when `REQUIRE_HISTORICAL_LOGS=TRUE`
 - rows are timestamp-missing and `PROP_MISSING_TIMESTAMP_FORCE_STALE=TRUE`
+
+Recommendation freshness guard (pregame recommendations):
+- controlled by `RECOMMENDATION_REQUIRE_FRESH_LINES` and `RECOMMENDATION_MAX_AGE_MINUTES`
+- excludes stale/over-age pregame recommendations from Best Recommendations
+- does not suppress Live In-Game recommendations; live remains governed by live parity/freshness rules
 
 No-games behavior:
 - if all prior slates are complete and no future playable slate with lines is found in the lookahead window, output states `No games available`
@@ -321,7 +327,7 @@ New modules:
 - `R/metrics_eval.R`
 
 Gating calibration safeguards:
-- retraining excludes low-fidelity sources via `GATING_CALIBRATION_EXCLUDE_SOURCES` (default includes `synthetic_historical`)
+- retraining excludes low-fidelity sources via `GATING_CALIBRATION_EXCLUDE_SOURCES` (real-source-only policy)
 - non-identity calibrators must beat identity by `GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT`
 - runtime shift guard falls back to raw pre-calibration probabilities when transforms over-shift or over-compress (`GATING_CALIBRATION_MAX_MEAN_SHIFT`, `GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT`, `GATING_CALIBRATION_MIN_SPREAD_RATIO`)
 
@@ -442,6 +448,12 @@ Run strict math/freshness audit against latest HTML + snapshot:
 Rscript scripts/audit_math.R --html=output/nba_latest.html
 ```
 
+Run strict over/under side-skew attribution audit (resolved-only, points/rebounds/assists):
+
+```bash
+Rscript scripts/audit_over_under_skew.R
+```
+
 Notes on test dates:
 - test runs default to `TEST_RUN_DATE = Sys.Date() - 1` (historical, never future-dated)
 - some fixture files intentionally use fixed historical sample dates to keep parser tests deterministic
@@ -479,8 +491,10 @@ Tests run without live API calls.
 
 ## Live Report Audit + Runbook
 
-- Audit findings and fixes: `docs/AUDIT_NBA_LIVE.md`
-- Operator runbook: `docs/RUNBOOK_NBA_LIVE.md`
+- Live loop audit: `docs/audits/AUDIT_LIVE_LOOP.md`
+- Daily evaluation contract audit: `docs/audits/AUDIT_DAILY_EVAL_CONTRACT.md`
+- Full system audit (latest): `docs/audits/AUDIT_FULL_SYSTEM_2026-02-28.md`
+- Professional upgrade roadmap (latest): `docs/audits/PLAN_PROFESSIONAL_UPDATES_2026-02-28.md`
 - Deployment guide (daily job + live loop): `docs/DEPLOYMENT.md`
 
 ## File/Entry-Point Map (Current)

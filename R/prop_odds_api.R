@@ -629,6 +629,99 @@ nba_fetch_live_player_boxscore <- function(game_id) {
   bind_rows(parse_side(home, home_abbrev), parse_side(away, away_abbrev))
 }
 
+espn_fetch_live_player_boxscore <- function(event_id) {
+  event_id <- as.character(event_id %||% "")
+  if (!nzchar(event_id)) return(tibble())
+  if (!requireNamespace("jsonlite", quietly = TRUE)) return(tibble())
+
+  summary_url <- sprintf(
+    "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=%s",
+    event_id
+  )
+  payload <- tryCatch(jsonlite::fromJSON(summary_url, simplifyVector = FALSE), error = function(e) NULL)
+  if (is.null(payload)) return(tibble())
+
+  box <- payload[["boxscore"]] %||% list()
+  sides <- box[["players"]] %||% list()
+  if (!is.list(sides) || length(sides) == 0) return(tibble())
+
+  .pull_stat <- function(vals, labels, keys) {
+    if (is.list(vals)) vals <- unlist(vals, use.names = FALSE)
+    if (is.list(labels)) labels <- unlist(labels, use.names = FALSE)
+    if (length(vals) == 0 || length(labels) == 0) return(NA_real_)
+    idx <- which(toupper(as.character(labels)) %in% toupper(as.character(keys)))
+    if (length(idx) == 0) return(NA_real_)
+    suppressWarnings(as.numeric(vals[[idx[[1]]]]))
+  }
+
+  rows <- list()
+  for (side in sides) {
+    if (!is.list(side)) next
+    team_node <- side[["team"]] %||% list()
+    if (!is.list(team_node)) team_node <- list()
+    team_abbr <- toupper(as.character(team_node[["abbreviation"]] %||% NA_character_))
+    stat_groups <- side[["statistics"]] %||% list()
+    if (!is.list(stat_groups) || length(stat_groups) == 0) next
+    for (grp in stat_groups) {
+      if (!is.list(grp)) next
+      labels <- grp[["labels"]] %||% character()
+      athletes <- grp[["athletes"]] %||% list()
+      if (!is.list(athletes) || length(athletes) == 0) next
+      for (a in athletes) {
+        if (!is.list(a)) next
+        av <- a[["athlete"]] %||% list()
+        if (!is.list(av)) av <- list()
+        vals <- a[["stats"]] %||% character()
+        if (is.list(vals)) vals <- unlist(vals, use.names = FALSE)
+        p_name <- as.character(av[["displayName"]] %||% av[["fullName"]] %||% NA_character_)
+        p_id <- as.character(av[["id"]] %||% NA_character_)
+        mins <- .pull_stat(vals, labels, c("MIN"))
+        if (is.na(mins)) {
+          min_idx <- which(toupper(as.character(labels)) == "MIN")
+          if (length(min_idx) > 0) {
+            mins <- .parse_minutes_to_decimal(vals[[min_idx[[1]]]])
+          }
+        }
+        rows[[length(rows) + 1L]] <- tibble(
+          player_id = p_id,
+          player_name = p_name,
+          team = team_abbr,
+          current_points = .pull_stat(vals, labels, c("PTS", "POINTS")),
+          current_rebounds = .pull_stat(vals, labels, c("REB", "REB_TOTAL", "TREB", "TOTAL REBOUNDS")),
+          current_assists = .pull_stat(vals, labels, c("AST", "ASSISTS")),
+          minutes_played = mins,
+          status = "active"
+        )
+      }
+    }
+  }
+
+  out <- if (length(rows) > 0) bind_rows(rows) else tibble()
+  if (nrow(out) == 0) return(out)
+  .safe_max_num <- function(x, fallback = NA_real_) {
+    vals <- suppressWarnings(as.numeric(x))
+    vals <- vals[is.finite(vals)]
+    if (length(vals) == 0) return(fallback)
+    max(vals, na.rm = TRUE)
+  }
+  out %>%
+    group_by(player_id, player_name, team) %>%
+    summarise(
+      current_points = .safe_max_num(current_points, fallback = 0),
+      current_rebounds = .safe_max_num(current_rebounds, fallback = 0),
+      current_assists = .safe_max_num(current_assists, fallback = 0),
+      minutes_played = .safe_max_num(minutes_played, fallback = NA_real_),
+      status = "active",
+      .groups = "drop"
+    ) %>%
+    mutate(
+      current_points = ifelse(is.finite(current_points), current_points, 0),
+      current_rebounds = ifelse(is.finite(current_rebounds), current_rebounds, 0),
+      current_assists = ifelse(is.finite(current_assists), current_assists, 0),
+      minutes_played = ifelse(is.finite(minutes_played), minutes_played, NA_real_)
+    )
+}
+
 ## ESPN scoreboard fallback for official game status
 espn_list_scores <- function(date = Sys.Date()) {
   date <- as.Date(date)
@@ -1325,15 +1418,192 @@ espn_load_team_markets <- function(date = Sys.Date(), event_ids = NULL) {
   out
 }
 
+.espn_pick_line_odds_node <- function(node, line_keys = c("line"), odds_keys = c("odds")) {
+  x <- node %||% list()
+  if (!is.list(x)) x <- list()
+  candidate <- x$live %||% x$close %||% x$open %||% x
+
+  .pick_first <- function(src, keys) {
+    for (k in keys) {
+      v <- src[[k]]
+      if (!is.null(v) && length(v) > 0) return(v)
+    }
+    NA_character_
+  }
+
+  list(
+    line = .parse_line_string(.pick_first(candidate, line_keys)),
+    odds = .parse_american_odd_string(.pick_first(candidate, odds_keys))
+  )
+}
+
+espn_load_team_markets_summary <- function(date = Sys.Date(), event_ids = NULL, schedule = NULL) {
+  date <- as.Date(date)
+  if (!requireNamespace("jsonlite", quietly = TRUE)) return(tibble())
+
+  date_yyyymmdd <- format(date, "%Y%m%d")
+  scoreboard_url <- sprintf(
+    "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s",
+    date_yyyymmdd
+  )
+  scoreboard <- tryCatch(jsonlite::fromJSON(scoreboard_url, simplifyVector = FALSE), error = function(e) NULL)
+  events <- scoreboard$events %||% list()
+  if (!is.list(events) || length(events) == 0) return(tibble())
+
+  abbrev_fn <- if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev else identity
+  .team_key <- function(home, away) {
+    h <- toupper(trimws(as.character(home %||% NA_character_)))
+    a <- toupper(trimws(as.character(away %||% NA_character_)))
+    ifelse(is.na(h) | is.na(a) | !nzchar(h) | !nzchar(a), NA_character_, paste(sort(c(h, a)), collapse = "|"))
+  }
+
+  scoreboard_tbl <- bind_rows(lapply(events, function(ev) {
+    comp <- (ev$competitions %||% list())[[1]] %||% list()
+    competitors <- comp$competitors %||% list()
+    home <- competitors[vapply(competitors, function(x) identical(tolower(as.character(x$homeAway %||% "")), "home"), logical(1))]
+    away <- competitors[vapply(competitors, function(x) identical(tolower(as.character(x$homeAway %||% "")), "away"), logical(1))]
+    home <- if (length(home) > 0) home[[1]] else list()
+    away <- if (length(away) > 0) away[[1]] else list()
+    home_abbr <- toupper(as.character(abbrev_fn(home$team$abbreviation %||% home$team$displayName %||% home$team$name %||% NA_character_)))
+    away_abbr <- toupper(as.character(abbrev_fn(away$team$abbreviation %||% away$team$displayName %||% away$team$name %||% NA_character_)))
+    tibble(
+      event_id = as.character(ev$id %||% comp$id %||% NA_character_),
+      commence_time_utc = as.character(comp$date %||% ev$date %||% NA_character_),
+      home_team = home_abbr,
+      away_team = away_abbr,
+      .team_key = .team_key(home_abbr, away_abbr)
+    )
+  }))
+
+  scoreboard_tbl <- scoreboard_tbl %>%
+    filter(!is.na(event_id), nzchar(event_id), !is.na(.team_key), nzchar(.team_key))
+  if (nrow(scoreboard_tbl) == 0) return(tibble())
+
+  if (!is.null(schedule) && is.data.frame(schedule) && nrow(schedule) > 0 &&
+      all(c("home_team", "away_team") %in% names(schedule))) {
+    wanted_keys <- unique(.team_key(schedule$home_team, schedule$away_team))
+    wanted_keys <- wanted_keys[!is.na(wanted_keys) & nzchar(wanted_keys)]
+    if (length(wanted_keys) > 0) {
+      scoreboard_tbl <- scoreboard_tbl %>% filter(.team_key %in% wanted_keys)
+    }
+  }
+
+  if (!is.null(event_ids)) {
+    ids <- unique(as.character(event_ids))
+    ids <- ids[!is.na(ids) & nzchar(ids)]
+    if (length(ids) > 0) {
+      scoreboard_tbl <- scoreboard_tbl %>% filter(event_id %in% ids)
+    }
+  }
+  if (nrow(scoreboard_tbl) == 0) return(tibble())
+
+  status_ts <- as.character(format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
+  rows <- list()
+  for (i in seq_len(nrow(scoreboard_tbl))) {
+    eid <- as.character(scoreboard_tbl$event_id[[i]])
+    summary_url <- sprintf(
+      "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=%s",
+      eid
+    )
+    payload <- tryCatch(jsonlite::fromJSON(summary_url, simplifyVector = FALSE), error = function(e) NULL)
+    if (is.null(payload)) next
+    pc <- payload[["pickcenter"]]
+    if (!is.list(pc) || length(pc) == 0 || !is.list(pc[[1]])) next
+    pick <- pc[[1]]
+
+    bookmaker <- as.character(
+      pick$provider$displayName %||%
+        pick$provider$name %||%
+        "espn_summary_odds"
+    )
+
+    home_team <- as.character(scoreboard_tbl$home_team[[i]])
+    away_team <- as.character(scoreboard_tbl$away_team[[i]])
+    commence <- as.character(scoreboard_tbl$commence_time_utc[[i]])
+
+    ml_home <- .espn_pick_line_odds_node(pick$moneyline$home, line_keys = c("line"), odds_keys = c("odds"))$odds
+    ml_away <- .espn_pick_line_odds_node(pick$moneyline$away, line_keys = c("line"), odds_keys = c("odds"))$odds
+    if (is.na(ml_home)) ml_home <- .parse_american_odd_string(pick$homeTeamOdds$moneyLine %||% NA_character_)
+    if (is.na(ml_away)) ml_away <- .parse_american_odd_string(pick$awayTeamOdds$moneyLine %||% NA_character_)
+
+    sp_home <- .espn_pick_line_odds_node(pick$pointSpread$home, line_keys = c("line"), odds_keys = c("odds"))
+    sp_away <- .espn_pick_line_odds_node(pick$pointSpread$away, line_keys = c("line"), odds_keys = c("odds"))
+    if (is.na(sp_home$odds)) sp_home$odds <- .parse_american_odd_string(pick$homeTeamOdds$spreadOdds %||% NA_character_)
+    if (is.na(sp_away$odds)) sp_away$odds <- .parse_american_odd_string(pick$awayTeamOdds$spreadOdds %||% NA_character_)
+
+    tot_over <- .espn_pick_line_odds_node(pick$total$over, line_keys = c("line"), odds_keys = c("odds"))
+    tot_under <- .espn_pick_line_odds_node(pick$total$under, line_keys = c("line"), odds_keys = c("odds"))
+    if (is.na(tot_over$line)) tot_over$line <- .parse_line_string(pick$overUnder %||% NA_character_)
+    if (is.na(tot_under$line)) tot_under$line <- .parse_line_string(pick$overUnder %||% NA_character_)
+
+    if (!is.na(ml_home)) {
+      rows[[length(rows) + 1L]] <- tibble(
+        event_id = eid, game_id = eid, commence_time_utc = commence,
+        home_team = home_team, away_team = away_team,
+        market_type = "h2h", side = "home", line = NA_real_, odds = ml_home,
+        bookmaker = bookmaker, last_update_utc = status_ts, source = "espn_summary_odds"
+      )
+    }
+    if (!is.na(ml_away)) {
+      rows[[length(rows) + 1L]] <- tibble(
+        event_id = eid, game_id = eid, commence_time_utc = commence,
+        home_team = home_team, away_team = away_team,
+        market_type = "h2h", side = "away", line = NA_real_, odds = ml_away,
+        bookmaker = bookmaker, last_update_utc = status_ts, source = "espn_summary_odds"
+      )
+    }
+    if (!is.na(sp_home$line) || !is.na(sp_home$odds)) {
+      rows[[length(rows) + 1L]] <- tibble(
+        event_id = eid, game_id = eid, commence_time_utc = commence,
+        home_team = home_team, away_team = away_team,
+        market_type = "spreads", side = "home", line = sp_home$line, odds = sp_home$odds,
+        bookmaker = bookmaker, last_update_utc = status_ts, source = "espn_summary_odds"
+      )
+    }
+    if (!is.na(sp_away$line) || !is.na(sp_away$odds)) {
+      rows[[length(rows) + 1L]] <- tibble(
+        event_id = eid, game_id = eid, commence_time_utc = commence,
+        home_team = home_team, away_team = away_team,
+        market_type = "spreads", side = "away", line = sp_away$line, odds = sp_away$odds,
+        bookmaker = bookmaker, last_update_utc = status_ts, source = "espn_summary_odds"
+      )
+    }
+    if (!is.na(tot_over$line) || !is.na(tot_over$odds)) {
+      rows[[length(rows) + 1L]] <- tibble(
+        event_id = eid, game_id = eid, commence_time_utc = commence,
+        home_team = home_team, away_team = away_team,
+        market_type = "totals", side = "over", line = tot_over$line, odds = tot_over$odds,
+        bookmaker = bookmaker, last_update_utc = status_ts, source = "espn_summary_odds"
+      )
+    }
+    if (!is.na(tot_under$line) || !is.na(tot_under$odds)) {
+      rows[[length(rows) + 1L]] <- tibble(
+        event_id = eid, game_id = eid, commence_time_utc = commence,
+        home_team = home_team, away_team = away_team,
+        market_type = "totals", side = "under", line = tot_under$line, odds = tot_under$odds,
+        bookmaker = bookmaker, last_update_utc = status_ts, source = "espn_summary_odds"
+      )
+    }
+  }
+
+  out <- if (length(rows) > 0) bind_rows(rows) else tibble()
+  if (nrow(out) == 0) return(out)
+  out %>%
+    distinct(
+      event_id, game_id, market_type, side, line, odds,
+      bookmaker, source, .keep_all = TRUE
+    )
+}
+
 load_team_markets_multi_source <- function(date = Sys.Date(),
                                            event_ids = NULL,
                                            schedule = NULL,
                                            force_refresh = FALSE,
                                            live_mode = FALSE,
-                                           sources = if (exists("GAME_LINE_SOURCES")) GAME_LINE_SOURCES else c("odds_api", "espn")) {
-  src_order <- unique(tolower(as.character(sources %||% c("odds_api", "espn"))))
-  src_order <- src_order[src_order %in% c("odds_api", "espn")]
-  if (length(src_order) == 0) src_order <- c("odds_api", "espn")
+                                           sources = if (exists("GAME_LINE_SOURCES")) GAME_LINE_SOURCES else c("espn_summary", "espn", "odds_api")) {
+  src_order <- unique(tolower(as.character(sources %||% c("espn_summary", "espn", "odds_api"))))
+  src_order <- src_order[src_order %in% c("odds_api", "espn", "espn_summary")]
+  if (length(src_order) == 0) src_order <- c("espn_summary", "espn", "odds_api")
 
   .norm_tm_team <- function(x) {
     vals <- as.character(x %||% NA_character_)
@@ -1460,6 +1730,17 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
       espn = tryCatch(
         ## ESPN event IDs differ from Odds API IDs; align by schedule after load.
         espn_load_team_markets(date = as.Date(date), event_ids = NULL),
+        error = function(e) {
+          log_warn("Team markets source '%s' failed: %s", src, conditionMessage(e))
+          tibble()
+        }
+      ),
+      espn_summary = tryCatch(
+        espn_load_team_markets_summary(
+          date = as.Date(date),
+          event_ids = NULL,
+          schedule = schedule
+        ),
         error = function(e) {
           log_warn("Team markets source '%s' failed: %s", src, conditionMessage(e))
           tibble()

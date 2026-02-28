@@ -50,6 +50,39 @@ test_that("live in-game enablement defaults on for standard runs and can be disa
   expect_true(isTRUE(.live_in_game_enabled(live_mode = TRUE)))
 })
 
+test_that("live odds parity gate suppresses untrusted live prop odds rows", {
+  skip_if_not(exists(".assess_live_odds_parity", mode = "function"))
+
+  old_enforce <- if (exists("LIVE_ODDS_PARITY_ENFORCE", inherits = TRUE)) get("LIVE_ODDS_PARITY_ENFORCE", envir = .GlobalEnv) else TRUE
+  old_age <- if (exists("LIVE_ODDS_PARITY_MAX_AGE_MIN", inherits = TRUE)) get("LIVE_ODDS_PARITY_MAX_AGE_MIN", envir = .GlobalEnv) else 5
+  on.exit({
+    assign("LIVE_ODDS_PARITY_ENFORCE", old_enforce, envir = .GlobalEnv)
+    assign("LIVE_ODDS_PARITY_MAX_AGE_MIN", old_age, envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("LIVE_ODDS_PARITY_ENFORCE", TRUE, envir = .GlobalEnv)
+  assign("LIVE_ODDS_PARITY_MAX_AGE_MIN", 5, envir = .GlobalEnv)
+
+  live_df <- tibble::tibble(
+    game_id = c("g1", "g1"),
+    live_type = c("player_prop_live", "team_market_live"),
+    bookmaker = c("BettingPros Consensus", "Draft Kings"),
+    source = c("bettingpros_scrape", "espn_summary_odds"),
+    age_minutes = c(2, 2),
+    is_stale = c(FALSE, FALSE)
+  )
+  results <- list(
+    results = list(
+      g1 = list(game_id = "g1", live_boxscore_available = TRUE)
+    )
+  )
+
+  out <- .assess_live_odds_parity(live_df, results = results, ref_time = Sys.time())
+  expect_true(is.list(out))
+  expect_true(nrow(as_tibble(out$table)) == 1L)
+  expect_true(all(as.character(as_tibble(out$table)$live_type) == "team_market_live"))
+  expect_true(length(out$blockers) >= 1L)
+})
+
 test_that("late live prop refresh overlays only live-event rows deterministically", {
   skip_if_not(exists(".refresh_live_event_prop_lines_late", mode = "function"))
 

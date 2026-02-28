@@ -220,3 +220,137 @@ test_that("evaluate_prop_predictions errors on missing columns", {
   df <- data.frame(pred = 0.5, actual = 1)
   expect_error(evaluate_prop_predictions(df), "market")
 })
+
+## =============================================================================
+## Recommendation freshness guard tests
+## =============================================================================
+
+test_that("pregame recommendations exclude stale/over-age rows when freshness guard is enabled", {
+  old_guard <- if (exists("RECOMMENDATION_REQUIRE_FRESH_LINES", inherits = TRUE)) get("RECOMMENDATION_REQUIRE_FRESH_LINES", envir = .GlobalEnv) else TRUE
+  old_max_age <- if (exists("RECOMMENDATION_MAX_AGE_MINUTES", inherits = TRUE)) get("RECOMMENDATION_MAX_AGE_MINUTES", envir = .GlobalEnv) else 15
+  old_missing_stale <- if (exists("PROP_MISSING_TIMESTAMP_FORCE_STALE", inherits = TRUE)) get("PROP_MISSING_TIMESTAMP_FORCE_STALE", envir = .GlobalEnv) else TRUE
+  on.exit({
+    assign("RECOMMENDATION_REQUIRE_FRESH_LINES", old_guard, envir = .GlobalEnv)
+    assign("RECOMMENDATION_MAX_AGE_MINUTES", old_max_age, envir = .GlobalEnv)
+    assign("PROP_MISSING_TIMESTAMP_FORCE_STALE", old_missing_stale, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("RECOMMENDATION_REQUIRE_FRESH_LINES", TRUE, envir = .GlobalEnv)
+  assign("RECOMMENDATION_MAX_AGE_MINUTES", 15, envir = .GlobalEnv)
+  assign("PROP_MISSING_TIMESTAMP_FORCE_STALE", TRUE, envir = .GlobalEnv)
+
+  ref_time <- as.POSIXct("2026-02-28 20:00:00", tz = "UTC")
+  player_tbl <- tibble::tibble(
+    game_id = c("g1", "g2", "g3"),
+    stat_type = c("points", "points", "points"),
+    line = c(20.5, 19.5, 18.5),
+    player_name = c("Fresh Player", "Old Player", "Flagged Stale"),
+    odds_over = c(-110, -110, -110),
+    odds_under = c(-110, -110, -110),
+    market_prob_over = c(0.50, 0.50, 0.50),
+    market_prob_under = c(0.50, 0.50, 0.50),
+    prob_over_recal = c(0.56, 0.56, 0.56),
+    prob_under_recal = c(0.44, 0.44, 0.44),
+    ev_over = c(0.04, 0.04, 0.04),
+    ev_under = c(-0.02, -0.02, -0.02),
+    stake_units_over = c(0.01, 0.01, 0.01),
+    stake_units_under = c(NA_real_, NA_real_, NA_real_),
+    stake_usd_over = c(1, 1, 1),
+    stake_usd_under = c(NA_real_, NA_real_, NA_real_),
+    bookmaker = c("draftkings", "draftkings", "draftkings"),
+    last_update_utc = c("2026-02-28T19:55:00Z", "2026-02-28T19:30:00Z", "2026-02-28T19:59:00Z"),
+    is_stale = c(FALSE, FALSE, TRUE)
+  )
+
+  out <- .build_recommendation_table(
+    player_table = player_tbl,
+    team_table = tibble::tibble(),
+    live_table = tibble::tibble(),
+    execution_enabled = TRUE,
+    staking_enabled = TRUE,
+    disabled_markets = tibble::tibble(game_id = character(), market_key = character()),
+    ref_time = ref_time
+  )
+
+  expect_equal(nrow(out), 1L)
+  expect_true(any(grepl("Fresh Player", out$selection, fixed = TRUE)))
+  expect_false(any(grepl("Old Player", out$selection, fixed = TRUE)))
+  expect_false(any(grepl("Flagged Stale", out$selection, fixed = TRUE)))
+})
+
+test_that("recommendation freshness guard can be disabled and does not filter live scope", {
+  old_guard <- if (exists("RECOMMENDATION_REQUIRE_FRESH_LINES", inherits = TRUE)) get("RECOMMENDATION_REQUIRE_FRESH_LINES", envir = .GlobalEnv) else TRUE
+  old_max_age <- if (exists("RECOMMENDATION_MAX_AGE_MINUTES", inherits = TRUE)) get("RECOMMENDATION_MAX_AGE_MINUTES", envir = .GlobalEnv) else 15
+  on.exit({
+    assign("RECOMMENDATION_REQUIRE_FRESH_LINES", old_guard, envir = .GlobalEnv)
+    assign("RECOMMENDATION_MAX_AGE_MINUTES", old_max_age, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  ref_time <- as.POSIXct("2026-02-28 20:00:00", tz = "UTC")
+  player_tbl <- tibble::tibble(
+    game_id = "g1",
+    stat_type = "assists",
+    line = 6.5,
+    player_name = "Old Player",
+    odds_over = -110,
+    odds_under = -110,
+    market_prob_over = 0.5,
+    market_prob_under = 0.5,
+    prob_over_recal = 0.57,
+    prob_under_recal = 0.43,
+    ev_over = 0.05,
+    ev_under = -0.03,
+    stake_units_over = 0.01,
+    stake_units_under = NA_real_,
+    stake_usd_over = 1,
+    stake_usd_under = NA_real_,
+    bookmaker = "draftkings",
+    last_update_utc = "2026-02-28T19:30:00Z",
+    is_stale = FALSE
+  )
+  live_tbl <- tibble::tibble(
+    game_id = "live1",
+    market_type = "player_points_live",
+    side = "over",
+    line = 22.5,
+    odds = -110,
+    market_prob = 0.5,
+    blended_prob = 0.6,
+    ev = 0.03,
+    edge = 0.10,
+    stake_units = 0.01,
+    stake_usd = 1,
+    selection = "Live Player POINTS Over 22.5",
+    bookmaker = "draftkings",
+    last_update_utc = "2026-02-28T18:00:00Z",
+    is_stale = TRUE,
+    live_type = "live_player_prop"
+  )
+
+  assign("RECOMMENDATION_REQUIRE_FRESH_LINES", FALSE, envir = .GlobalEnv)
+  assign("RECOMMENDATION_MAX_AGE_MINUTES", 15, envir = .GlobalEnv)
+  out_disabled <- .build_recommendation_table(
+    player_table = player_tbl,
+    team_table = tibble::tibble(),
+    live_table = live_tbl,
+    execution_enabled = TRUE,
+    staking_enabled = TRUE,
+    disabled_markets = tibble::tibble(game_id = character(), market_key = character()),
+    ref_time = ref_time
+  )
+  expect_true(nrow(out_disabled) >= 2L)
+  expect_true(any(out_disabled$scope == "live"))
+
+  assign("RECOMMENDATION_REQUIRE_FRESH_LINES", TRUE, envir = .GlobalEnv)
+  out_enabled <- .build_recommendation_table(
+    player_table = player_tbl,
+    team_table = tibble::tibble(),
+    live_table = live_tbl,
+    execution_enabled = TRUE,
+    staking_enabled = TRUE,
+    disabled_markets = tibble::tibble(game_id = character(), market_key = character()),
+    ref_time = ref_time
+  )
+  expect_false(any(grepl("Old Player", out_enabled$selection, fixed = TRUE)))
+  expect_true(any(out_enabled$scope == "live"))
+})

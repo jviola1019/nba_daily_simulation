@@ -65,6 +65,7 @@ test_that("daily_stats_update runs all evaluation domains and writes eval_latest
 
   parsed <- jsonlite::fromJSON(file.path(td, "output", "eval_latest.json"), simplifyVector = FALSE)
   expect_equal(as.character(parsed$run_date), "2026-02-24")
+  expect_equal(as.character(parsed$mode), "run_day")
   expect_equal(as.character(parsed$eval_window_start), "2026-02-19")
   expect_equal(as.character(parsed$eval_window_end), "2026-02-20")
   expect_equal(as.character(parsed$latest_resolved_archive_date), "2026-02-20")

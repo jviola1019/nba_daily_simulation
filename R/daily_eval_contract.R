@@ -122,6 +122,7 @@ daily_stats_update <- function(run_date,
                                keep_history = FALSE,
                                history_retention = 200L,
                                run_eval_fn = NULL,
+                               mode = "run_day",
                                log_fn = message) {
   run_date <- suppressWarnings(as.Date(run_date))
   if (length(run_date) != 1L || is.na(run_date)) stop("daily_stats_update: invalid run_date")
@@ -228,6 +229,7 @@ daily_stats_update <- function(run_date,
     schema_version = 1L,
     generated_utc = generated_utc,
     run_date = as.character(run_date),
+    mode = as.character(mode %||% "run_day"),
     eval_window_start = as.character(eval_start_date),
     eval_window_end = eval_end_chr,
     eval_window_resolved_only = TRUE,

@@ -250,14 +250,18 @@ ODDS_CACHE_TTL_MINUTES_LIVE <- 1
 ## Bookmaker row staleness threshold (hard-stop if all books stale)
 ## Website-mode default freshness threshold.
 ODDS_STALENESS_TTL_MINUTES <- 15
+## Recommendation freshness guard (pregame recommendations only).
+## When enabled, recommendations with stale or over-age prices are excluded.
+RECOMMENDATION_REQUIRE_FRESH_LINES <- TRUE
+RECOMMENDATION_MAX_AGE_MINUTES <- ODDS_STALENESS_TTL_MINUTES
 ## Missing provider timestamps are conservatively marked stale by default.
 PROP_MISSING_TIMESTAMP_FORCE_STALE <- TRUE
 ## Hide completed/final games from active report tables
 LIVE_HIDE_FINISHED_GAMES <- TRUE
-## Compute Live In-Game simulations even in non-watch runs when games are in progress.
-## This does not change watch-loop behavior; it only enables the live completion model
-## during normal scheduled runs so the website stays current on active slates.
-LIVE_IN_GAME_ENABLE_STANDARD_RUNS <- TRUE
+## Compute Live In-Game simulations during normal scheduled runs.
+## Keep this FALSE by default so `run_day.R` stays focused on pregame + evaluation.
+## `scripts/run_live_loop.R` still enables live simulation via live_mode=TRUE.
+LIVE_IN_GAME_ENABLE_STANDARD_RUNS <- FALSE
 ## Refresh prop lines for currently live events as late as possible (after logs/rates)
 ## to reduce line-age in the Live In-Game panel without affecting slate discovery logic.
 LIVE_IN_GAME_REFRESH_PROPS_LATE <- TRUE
@@ -306,8 +310,8 @@ CSV_FALLBACK_ALLOW_UNDATED_GENERIC <- FALSE
 ## per market key using ODDS_API_BOOKMAKERS priority (FALSE).
 INCLUDE_ALL_BOOKMAKER_LINES <- TRUE
 ## Multi-source game-line ingestion priority for team markets.
-## Supported: "odds_api", "espn"
-GAME_LINE_SOURCES <- c("espn", "odds_api")
+## Supported: "odds_api", "espn", "espn_summary"
+GAME_LINE_SOURCES <- c("espn_summary", "espn", "odds_api")
 ## Feed health and source-switch governance log.
 FEED_HEALTH_LOG_FILE <- file.path("run_logs", "feed_health_log.csv")
 ## Require historical player logs before running projections. When TRUE,
@@ -596,6 +600,7 @@ LIVE_LOOP_MAX_CYCLES_DEFAULT <- 0L
 ## In-process heavy-context cache (logs/rates/correlation) for lightweight live loop.
 ## Live markets/lines are still fetched fresh each cycle.
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS <- 900L
+LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE <- file.path(OUTPUT_DIR, "live_heavy_context_cache.rds")
 
 ## Always-on site: injury cache refresh interval (minutes).
 ## In serve mode, force injury re-fetch after this many minutes even if
@@ -607,6 +612,10 @@ LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
 ## Refresh the full active slate's prop lines again right before simulation so
 ## daily pregame EV/model-vs-market comparisons use fresher odds.
 ACTIVE_SLATE_REFRESH_PROPS_LATE <- TRUE
+## Live odds parity gate (render-time): if live odds are not fresh/trusted and
+## synchronized to live state, suppress live betting rows and show projections only.
+LIVE_ODDS_PARITY_ENFORCE <- TRUE
+LIVE_ODDS_PARITY_MAX_AGE_MIN <- 5
 
 ## =============================================================================
 ## MONITORING
@@ -698,6 +707,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(ODDS_STALENESS_TTL_MINUTES) || ODDS_STALENESS_TTL_MINUTES <= 0) {
     errors <- c(errors, sprintf("ODDS_STALENESS_TTL_MINUTES=%s is invalid. Must be > 0.", ODDS_STALENESS_TTL_MINUTES))
   }
+  if (!is.logical(RECOMMENDATION_REQUIRE_FRESH_LINES) || length(RECOMMENDATION_REQUIRE_FRESH_LINES) != 1) {
+    errors <- c(errors, sprintf("RECOMMENDATION_REQUIRE_FRESH_LINES=%s is invalid. Must be TRUE/FALSE.", RECOMMENDATION_REQUIRE_FRESH_LINES))
+  }
+  if (!is.numeric(RECOMMENDATION_MAX_AGE_MINUTES) || RECOMMENDATION_MAX_AGE_MINUTES <= 0) {
+    errors <- c(errors, sprintf("RECOMMENDATION_MAX_AGE_MINUTES=%s is invalid. Must be > 0.", RECOMMENDATION_MAX_AGE_MINUTES))
+  }
   if (!is.logical(PROP_MISSING_TIMESTAMP_FORCE_STALE) || length(PROP_MISSING_TIMESTAMP_FORCE_STALE) != 1) {
     errors <- c(errors, sprintf("PROP_MISSING_TIMESTAMP_FORCE_STALE=%s is invalid. Must be TRUE/FALSE.", PROP_MISSING_TIMESTAMP_FORCE_STALE))
   }
@@ -758,7 +773,7 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(GAME_LINE_SOURCES) || length(GAME_LINE_SOURCES) < 1) {
     errors <- c(errors, "GAME_LINE_SOURCES must be a non-empty character vector.")
   } else {
-    allowed_sources <- c("odds_api", "espn")
+    allowed_sources <- c("odds_api", "espn", "espn_summary")
     bad_sources <- setdiff(tolower(GAME_LINE_SOURCES), allowed_sources)
     if (length(bad_sources) > 0) {
       errors <- c(errors, sprintf("GAME_LINE_SOURCES has unsupported source(s): %s", paste(bad_sources, collapse = ", ")))
@@ -785,6 +800,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.logical(ACTIVE_SLATE_REFRESH_PROPS_LATE) || length(ACTIVE_SLATE_REFRESH_PROPS_LATE) != 1) {
     errors <- c(errors, sprintf("ACTIVE_SLATE_REFRESH_PROPS_LATE=%s is invalid. Must be TRUE/FALSE.", ACTIVE_SLATE_REFRESH_PROPS_LATE))
   }
+  if (!is.logical(LIVE_ODDS_PARITY_ENFORCE) || length(LIVE_ODDS_PARITY_ENFORCE) != 1) {
+    errors <- c(errors, sprintf("LIVE_ODDS_PARITY_ENFORCE=%s is invalid. Must be TRUE/FALSE.", LIVE_ODDS_PARITY_ENFORCE))
+  }
+  if (!is.numeric(LIVE_ODDS_PARITY_MAX_AGE_MIN) || LIVE_ODDS_PARITY_MAX_AGE_MIN <= 0) {
+    errors <- c(errors, sprintf("LIVE_ODDS_PARITY_MAX_AGE_MIN=%s is invalid. Must be > 0.", LIVE_ODDS_PARITY_MAX_AGE_MIN))
+  }
   if (!is.numeric(WATCH_POLL_SECONDS_DEFAULT) || WATCH_POLL_SECONDS_DEFAULT < 15) {
     warnings <- c(warnings, sprintf("WATCH_POLL_SECONDS_DEFAULT=%s is low. Recommend >= 15 to avoid request churn.", WATCH_POLL_SECONDS_DEFAULT))
   }
@@ -799,6 +820,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS) || LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS < 0) {
     errors <- c(errors, sprintf("LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS=%s is invalid. Must be >= 0.", LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS))
+  }
+  if (!is.character(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE) || length(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE) != 1 || !nzchar(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE)) {
+    errors <- c(errors, "LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE must be a single non-empty path string.")
   }
   if (!is.numeric(LIVE_BASE_PPM) || LIVE_BASE_PPM <= 0) {
     errors <- c(errors, sprintf("LIVE_BASE_PPM=%s is invalid. Must be > 0.", LIVE_BASE_PPM))

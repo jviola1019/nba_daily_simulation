@@ -1,6 +1,6 @@
 # Audit: Lightweight Live Loop
 
-Date: 2026-02-25
+Date: 2026-02-28
 
 ## Objective
 
@@ -12,6 +12,8 @@ Provide a lightweight live refresh path that updates the live view continuously 
 - New renderer: `render_live_latest_html()` in `NBAmarket.R`
 - New output: `output/live_latest.html` (overwrite-only)
 - New log: `output/live_loop_latest.log` (overwrite-only)
+- Parity gate + projection fallback in live renderer (`NBAmarket.R`)
+- Bounded heavy-context cache for live loop reuse (`scripts/run_live_loop.R`)
 
 ## What the Live Loop Does (and Does Not Do)
 
@@ -56,7 +58,9 @@ Evidence:
 
 - `Live Summary` panel
 - `Live Loop Timing` panel (step timings)
+- `Live Odds Parity` panel (domain-level pass/fail and enforced rule)
 - `Live Freshness Split` panel (feed age vs pipeline latency)
+- `Live Projection Snapshot` (team + player projected finals)
 - `Live Skew Diagnostic` panel:
   - +EV counts by side/stat
   - feed-age bucket relationship
@@ -66,11 +70,15 @@ Evidence:
 - `Live Model vs Market Gap Buckets` panel
 - `Live In-Game Rows` table (live-only; unresolved)
 
+Parity fallback behavior:
+- When parity requirements are not met (stale/non-trusted/non-synchronized rows), live odds rows are suppressed.
+- Team/player projection panels remain available so the live page stays informative without publishing unsynchronized odds rows.
+
 ## Real Validation Run (this pass)
 
 Command:
 
-- `Rscript scripts/run_live_loop.R --once --date=2026-02-25`
+- `Rscript scripts/run_live_loop.R --once --date=2026-02-28`
 
 Result:
 
@@ -78,9 +86,9 @@ Result:
 - `output/live_latest.html` written
 - `output/live_loop_latest.log` written
 - cycle summary (from console/log):
-  - `score_live_elapsed_sec ~ 3.05`
-  - `render_elapsed_sec ~ 1.17`
-  - `cycle_total_elapsed_sec ~ 4.22`
+  - `score_live_elapsed_sec ~ 3.87`
+  - `render_elapsed_sec ~ 2.00`
+  - `cycle_total_elapsed_sec ~ 5.87`
   - `fast_exit_no_live=TRUE` (no in-progress games; fast-exit before heavy context build)
 
 This snapshot had `live_rows=0`, so the live page correctly rendered the empty-state message with timing/diagnostic panels still present.
@@ -90,11 +98,15 @@ This snapshot had `live_rows=0`, so the live page correctly rendered the empty-s
 - `tests/testthat/test-live-loop.R`
   - one-shot overwrite behavior (stubbed scorer/renderer)
   - renderer smoke test for timing/skew panels
+  - projection-only fallback assertion when parity suppression triggers
+- `tests/testthat/test-live-math-renderer.R`
+  - parity gate suppression test for untrusted/stale live rows
 
 ## Validation Commands (this pass)
 
 - `Rscript -e "testthat::test_file('tests/testthat/test-live-loop.R', reporter='summary')"` -> PASS
-- `Rscript scripts/run_live_loop.R --once --date=2026-02-25` -> PASS
+- `Rscript -e "testthat::test_file('tests/testthat/test-live-math-renderer.R', reporter='summary')"` -> PASS
+- `Rscript scripts/run_live_loop.R --once --date=2026-02-28` -> PASS
 
 ## Notes / Remaining Truthful Limits
 

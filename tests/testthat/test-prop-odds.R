@@ -112,6 +112,63 @@ test_that("load_prop_odds returns NULL for empty string API key", {
   expect_null(result)
 })
 
+test_that("load_team_markets_multi_source supports espn_summary source fallback", {
+  skip_if_not(exists("load_team_markets_multi_source", mode = "function"))
+
+  old_summary <- if (exists("espn_load_team_markets_summary", mode = "function")) {
+    get("espn_load_team_markets_summary", mode = "function")
+  } else {
+    NULL
+  }
+
+  assign("espn_load_team_markets_summary", function(date = Sys.Date(), event_ids = NULL, schedule = NULL) {
+    tibble::tibble(
+      event_id = "401999999",
+      game_id = "401999999",
+      commence_time_utc = "2099-01-01T00:00:00Z",
+      home_team = "BOS",
+      away_team = "MIA",
+      market_type = c("h2h", "h2h"),
+      side = c("home", "away"),
+      line = c(NA_real_, NA_real_),
+      odds = c(-120, 100),
+      bookmaker = "draft kings",
+      last_update_utc = "2099-01-01T00:00:00Z",
+      source = "espn_summary_odds"
+    )
+  }, envir = .GlobalEnv)
+
+  on.exit({
+    if (is.null(old_summary)) {
+      if (exists("espn_load_team_markets_summary", envir = .GlobalEnv, inherits = FALSE)) {
+        rm("espn_load_team_markets_summary", envir = .GlobalEnv)
+      }
+    } else {
+      assign("espn_load_team_markets_summary", old_summary, envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  schedule <- tibble::tibble(
+    game_id = "sched_g1",
+    home_team = "BOS",
+    away_team = "MIA"
+  )
+
+  out <- load_team_markets_multi_source(
+    date = as.Date("2099-01-01"),
+    event_ids = "sched_g1",
+    schedule = schedule,
+    force_refresh = TRUE,
+    live_mode = TRUE,
+    sources = c("espn_summary")
+  )
+
+  expect_true(is.data.frame(out))
+  expect_equal(nrow(out), 2L)
+  expect_true(all(as.character(out$game_id) == "sched_g1"))
+  expect_true(all(tolower(as.character(out$source)) == "espn_summary_odds"))
+})
+
 ## =============================================================================
 ## load_prop_odds_from_csv tests
 ## =============================================================================

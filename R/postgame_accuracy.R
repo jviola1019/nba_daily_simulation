@@ -255,8 +255,8 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
     transmute(
       player_id = as.character(player_id),
       team_abbrev_rate = postgame_norm_team(team),
-      projected_minutes = suppressWarnings(as.numeric(projected_minutes)),
-      injury_status = as.character(injury_status %||% NA_character_)
+      projected_minutes_rate = suppressWarnings(as.numeric(projected_minutes)),
+      injury_status_rate = as.character(injury_status %||% NA_character_)
     ) %>%
     distinct(player_id, .keep_all = TRUE)
 
@@ -282,6 +282,8 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
     if (!"player_id" %in% names(pp)) pp$player_id <- NA_character_
     if (!"player_name" %in% names(pp)) pp$player_name <- NA_character_
     if (!"team" %in% names(pp)) pp$team <- NA_character_
+    if (!"projected_minutes" %in% names(pp)) pp$projected_minutes <- NA_real_
+    if (!"injury_status" %in% names(pp)) pp$injury_status <- NA_character_
     if (!"line" %in% names(pp)) pp$line <- NA_real_
     if (!"prob_over" %in% names(pp)) pp$prob_over <- NA_real_
     if (!"prob_over_cal" %in% names(pp)) pp$prob_over_cal <- NA_real_
@@ -365,6 +367,14 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
       left_join(rates, by = "player_id") %>%
       mutate(
         team_abbrev = dplyr::coalesce(team_abbrev, team_abbrev_rate),
+        projected_minutes = dplyr::coalesce(
+          suppressWarnings(as.numeric(projected_minutes)),
+          suppressWarnings(as.numeric(projected_minutes_rate))
+        ),
+        injury_status = dplyr::coalesce(
+          as.character(injury_status %||% NA_character_),
+          as.character(injury_status_rate %||% NA_character_)
+        ),
         opponent_abbrev = ifelse(team_abbrev == home_team, away_team,
                                  ifelse(team_abbrev == away_team, home_team, NA_character_)),
         blend_weight_market = pmax(pmin(suppressWarnings(as.numeric(blend_weight_market)), 1), 0),

@@ -53,6 +53,61 @@ args <- commandArgs(trailingOnly = TRUE)
   invisible(path)
 }
 
+.collect_runtime_context_cache_entries <- function(cache_env) {
+  if (!is.environment(cache_env)) return(list())
+  keys <- ls(envir = cache_env, all.names = FALSE)
+  if (length(keys) == 0) return(list())
+  out <- list()
+  for (k in keys) {
+    v <- get(k, envir = cache_env, inherits = FALSE)
+    if (!is.list(v)) next
+    req <- c("created_at", "schedule_date_used", "season", "logs", "injuries", "player_rates", "corr_matrix")
+    if (!all(req %in% names(v))) next
+    out[[k]] <- v
+  }
+  out
+}
+
+.load_runtime_context_cache <- function(cache_env, cache_file, ttl_sec = 900) {
+  if (!is.environment(cache_env)) return(list(loaded = 0L, path = cache_file))
+  if (is.null(cache_file) || !nzchar(as.character(cache_file)) || !file.exists(cache_file)) {
+    return(list(loaded = 0L, path = cache_file))
+  }
+  payload <- tryCatch(readRDS(cache_file), error = function(e) NULL)
+  entries <- payload$entries %||% payload
+  if (!is.list(entries) || length(entries) == 0) return(list(loaded = 0L, path = cache_file))
+  ttl_sec <- suppressWarnings(as.numeric(ttl_sec))
+  if (!is.finite(ttl_sec) || ttl_sec < 0) ttl_sec <- 900
+
+  now_ts <- Sys.time()
+  loaded <- 0L
+  for (nm in names(entries)) {
+    ent <- entries[[nm]]
+    if (!is.list(ent) || is.null(ent$created_at)) next
+    age_sec <- suppressWarnings(as.numeric(difftime(now_ts, ent$created_at, units = "secs")))
+    if (!is.finite(age_sec) || age_sec > ttl_sec) next
+    assign(nm, ent, envir = cache_env)
+    loaded <- loaded + 1L
+  }
+  list(loaded = as.integer(loaded), path = cache_file)
+}
+
+.save_runtime_context_cache <- function(cache_env, cache_file) {
+  if (!is.environment(cache_env)) return(invisible(FALSE))
+  if (is.null(cache_file) || !nzchar(as.character(cache_file))) return(invisible(FALSE))
+  entries <- .collect_runtime_context_cache_entries(cache_env)
+  if (length(entries) == 0L) return(invisible(FALSE))
+  dir.create(dirname(cache_file), recursive = TRUE, showWarnings = FALSE)
+  tmp <- paste0(cache_file, ".tmp")
+  saveRDS(list(saved_at_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"), entries = entries), tmp)
+  ok <- file.rename(tmp, cache_file)
+  if (!isTRUE(ok)) {
+    file.copy(tmp, cache_file, overwrite = TRUE)
+    unlink(tmp, force = TRUE)
+  }
+  invisible(TRUE)
+}
+
 .load_live_loop_dependencies <- function() {
   root <- .LIVE_LOOP_PROJECT_ROOT %||% getwd()
   cfg <- file.path(root, "config.R")
@@ -237,6 +292,14 @@ run_live_loop <- function(run_date = Sys.Date(),
   interval_seconds <- max(15L, as.integer(interval_seconds))
   max_cycles <- max(0L, as.integer(max_cycles))
   runtime_context_cache <- new.env(parent = emptyenv())
+  cache_ttl_sec <- suppressWarnings(as.numeric(LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS %||% 900))
+  if (!is.finite(cache_ttl_sec) || cache_ttl_sec < 0) cache_ttl_sec <- 900
+  cache_file <- as.character(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE %||% file.path("output", "live_heavy_context_cache.rds"))
+  cache_load <- .load_runtime_context_cache(runtime_context_cache, cache_file = cache_file, ttl_sec = cache_ttl_sec)
+  if (!isTRUE(quiet) && as.integer(cache_load$loaded %||% 0L) > 0L) {
+    cat(sprintf("Loaded %d live heavy-context cache entr%s from %s\n",
+                as.integer(cache_load$loaded), ifelse(as.integer(cache_load$loaded) == 1L, "y", "ies"), as.character(cache_file)))
+  }
 
   cyc <- 0L
   repeat {
@@ -247,8 +310,10 @@ run_live_loop <- function(run_date = Sys.Date(),
       refresh_seconds = interval_seconds,
       force_refresh = TRUE,
       quiet = quiet,
-      runtime_context_cache = runtime_context_cache
+      runtime_context_cache = runtime_context_cache,
+      runtime_context_cache_ttl_sec = cache_ttl_sec
     )
+    .save_runtime_context_cache(runtime_context_cache, cache_file = cache_file)
     if (isTRUE(once)) break
     if (max_cycles > 0L && cyc >= max_cycles) break
     Sys.sleep(interval_seconds)

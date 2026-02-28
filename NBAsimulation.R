@@ -3575,30 +3575,50 @@ simulate_live_game_state <- function(player_rates,
     }
   }
 
+  ## Always compute live team score projections from player remainder simulation,
+  ## even when no live team betting markets are available.
+  home_rem <- rep(0, n_sim)
+  away_rem <- rep(0, n_sim)
+  for (i in seq_len(nrow(work))) {
+    pid <- work$player_id[i]
+    draws <- sim_list[[pid]][, "points"] - work$current_points[i]
+    if (identical(work$team[i], home_team)) home_rem <- home_rem + draws
+    if (identical(work$team[i], away_team)) away_rem <- away_rem + draws
+  }
+
+  # Residual guard for incomplete player coverage.
+  home_ppm <- home_score / elapsed_minutes
+  away_ppm <- away_score / elapsed_minutes
+  home_rem_base <- pmax(home_ppm * (sec_rem / 60), 0)
+  away_rem_base <- pmax(away_ppm * (sec_rem / 60), 0)
+  home_resid <- pmax(home_rem_base - mean(home_rem, na.rm = TRUE), 0)
+  away_resid <- pmax(away_rem_base - mean(away_rem, na.rm = TRUE), 0)
+  if (home_resid > 0) home_rem <- home_rem + rpois(n_sim, lambda = home_resid)
+  if (away_resid > 0) away_rem <- away_rem + rpois(n_sim, lambda = away_resid)
+
+  final_home <- home_score + pmax(home_rem, 0)
+  final_away <- away_score + pmax(away_rem, 0)
+  live_team_projection <- tibble(
+    home_team = as.character(home_team),
+    away_team = as.character(away_team),
+    home_score_current = suppressWarnings(as.numeric(home_score)),
+    away_score_current = suppressWarnings(as.numeric(away_score)),
+    expected_home_final = suppressWarnings(as.numeric(mean(final_home, na.rm = TRUE))),
+    expected_away_final = suppressWarnings(as.numeric(mean(final_away, na.rm = TRUE))),
+    p10_home_final = suppressWarnings(as.numeric(stats::quantile(final_home, 0.10, names = FALSE, na.rm = TRUE))),
+    p90_home_final = suppressWarnings(as.numeric(stats::quantile(final_home, 0.90, names = FALSE, na.rm = TRUE))),
+    p10_away_final = suppressWarnings(as.numeric(stats::quantile(final_away, 0.10, names = FALSE, na.rm = TRUE))),
+    p90_away_final = suppressWarnings(as.numeric(stats::quantile(final_away, 0.90, names = FALSE, na.rm = TRUE))),
+    expected_total_final = suppressWarnings(as.numeric(mean(final_home + final_away, na.rm = TRUE))),
+    expected_margin_home = suppressWarnings(as.numeric(mean(final_home - final_away, na.rm = TRUE))),
+    period = suppressWarnings(as.integer(period)),
+    seconds_remaining = suppressWarnings(as.numeric(sec_rem)),
+    score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
+    clock_state = .format_live_clock_state(period, sec_rem)
+  )
+
   live_team_market_probs <- tibble()
   if (!is.null(team_markets) && nrow(team_markets) > 0) {
-    home_rem <- rep(0, n_sim)
-    away_rem <- rep(0, n_sim)
-    for (i in seq_len(nrow(work))) {
-      pid <- work$player_id[i]
-      draws <- sim_list[[pid]][, "points"] - work$current_points[i]
-      if (identical(work$team[i], home_team)) home_rem <- home_rem + draws
-      if (identical(work$team[i], away_team)) away_rem <- away_rem + draws
-    }
-
-    # Residual guard for incomplete player coverage.
-    home_ppm <- home_score / elapsed_minutes
-    away_ppm <- away_score / elapsed_minutes
-    home_rem_base <- pmax(home_ppm * (sec_rem / 60), 0)
-    away_rem_base <- pmax(away_ppm * (sec_rem / 60), 0)
-    home_resid <- pmax(home_rem_base - mean(home_rem, na.rm = TRUE), 0)
-    away_resid <- pmax(away_rem_base - mean(away_rem, na.rm = TRUE), 0)
-    if (home_resid > 0) home_rem <- home_rem + rpois(n_sim, lambda = home_resid)
-    if (away_resid > 0) away_rem <- away_rem + rpois(n_sim, lambda = away_resid)
-
-    final_home <- home_score + pmax(home_rem, 0)
-    final_away <- away_score + pmax(away_rem, 0)
-
     # Reuse team market scoring logic by creating synthetic sim_list.
     live_game_result <- list(sim_list = list(home = cbind(points = final_home), away = cbind(points = final_away)))
     live_game_players <- tibble(player_id = c("home", "away"), team = c(home_team, away_team))
@@ -3623,6 +3643,7 @@ simulate_live_game_state <- function(player_rates,
   list(
     live_prop_probs = live_prop_probs,
     live_team_market_probs = live_team_market_probs,
+    live_team_projection = live_team_projection,
     live_player_summary = live_player_summary,
     sim_list = sim_list,
     seconds_remaining = sec_rem,
@@ -3731,6 +3752,9 @@ load_official_game_status <- function(date = Sys.Date(), schedule = NULL) {
   if (!"away_team_abbrev" %in% names(out)) {
     out$away_team_abbrev <- if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev(out$away_team) else out$away_team
   }
+  if (!"event_id" %in% names(out)) {
+    out$event_id <- NA_character_
+  }
   if (!"status_raw" %in% names(out)) {
     out$status_raw <- NA_character_
   }
@@ -3822,8 +3846,10 @@ attach_schedule_status <- function(schedule, date = Sys.Date()) {
   by_event <- statuses %>%
     filter(!is.na(event_id), nzchar(event_id)) %>%
     arrange(.source_rank, desc(.status_time)) %>%
+    mutate(official_game_id_event = event_id) %>%
     dplyr::select(
       event_id,
+      official_game_id_event,
       status_rank_event = .source_rank,
       game_status,
       status_detail,
@@ -3843,6 +3869,7 @@ attach_schedule_status <- function(schedule, date = Sys.Date()) {
     arrange(.source_rank, desc(.status_time)) %>%
     dplyr::select(
       .team_key,
+      official_game_id_team = event_id,
       status_rank_team = .source_rank,
       game_status_team = game_status,
       status_detail_team = status_detail,
@@ -3863,6 +3890,22 @@ attach_schedule_status <- function(schedule, date = Sys.Date()) {
     left_join(by_team, by = ".team_key") %>%
     mutate(
       .prefer_team = is.na(status_rank_event) | (!is.na(status_rank_team) & status_rank_team < status_rank_event),
+      official_game_id = if_else(
+        .prefer_team & !is.na(official_game_id_team),
+        official_game_id_team,
+        coalesce(official_game_id_event, official_game_id_team, game_id)
+      ),
+      official_game_id_nba = if_else(
+        grepl("^\\d{10}$", as.character(official_game_id), perl = TRUE),
+        as.character(official_game_id),
+        NA_character_
+      ),
+      official_game_id_espn = if_else(
+        !is.na(status_source_team) & status_source_team == "espn_scoreboard" &
+          !is.na(official_game_id_team) & nzchar(as.character(official_game_id_team)),
+        as.character(official_game_id_team),
+        NA_character_
+      ),
       game_status = if_else(.prefer_team & !is.na(game_status_team), game_status_team, coalesce(game_status, game_status_team, "unknown")),
       status_detail = if_else(.prefer_team & !is.na(status_detail_team), status_detail_team, coalesce(status_detail, status_detail_team, game_status)),
       status_source = if_else(.prefer_team & !is.na(status_source_team), status_source_team, coalesce(status_source, status_source_team)),
@@ -4467,6 +4510,7 @@ score_games_today <- function(date = Sys.Date(),
     live_mode = isTRUE(live_mode)
   )
   if (is.null(prop_lines)) prop_lines <- tibble()
+  prop_lines_loaded_utc <- Sys.time()
 
   if (!isTRUE(live_mode) && nrow(prop_lines) == 0 && isTRUE(allow_rollover)) {
     line_scan_start <- schedule_date_used
@@ -4752,19 +4796,30 @@ score_games_today <- function(date = Sys.Date(),
 
   ## 7a) Refresh prop lines for in-progress games as late as possible (live panel latency reduction)
   if (isTRUE(live_ingame_enabled) && isTRUE(has_live_games_now)) {
-    late_refresh <- .refresh_live_event_prop_lines_late(
-      prop_lines = prop_lines,
-      schedule = schedule,
-      schedule_date_used = schedule_date_used,
-      force_refresh = force_refresh,
-      live_mode = live_mode
-    )
-    prop_lines <- late_refresh$prop_lines %||% prop_lines
-    live_ingame_meta$late_prop_refresh_attempted <- isTRUE(late_refresh$attempted)
-    live_ingame_meta$late_prop_refresh_rows <- as.integer(late_refresh$refreshed_rows %||% 0L)
-    live_ingame_meta$late_prop_refresh_message <- as.character(late_refresh$message %||% "")
-    if (isTRUE(late_refresh$attempted)) {
-      log_info("Live prop refresh (late): %s", as.character(late_refresh$message %||% ""))
+    if (isTRUE(live_mode) && isTRUE(only_live_games)) {
+      age_sec <- suppressWarnings(as.numeric(difftime(Sys.time(), prop_lines_loaded_utc, units = "secs")))
+      live_ingame_meta$late_prop_refresh_attempted <- FALSE
+      live_ingame_meta$late_prop_refresh_rows <- 0L
+      live_ingame_meta$late_prop_refresh_message <- sprintf(
+        "Skipped late live prop refresh in live-only mode (already fetched once this cycle; age_sec=%.1f).",
+        ifelse(is.finite(age_sec), age_sec, NA_real_)
+      )
+      log_info("%s", as.character(live_ingame_meta$late_prop_refresh_message))
+    } else {
+      late_refresh <- .refresh_live_event_prop_lines_late(
+        prop_lines = prop_lines,
+        schedule = schedule,
+        schedule_date_used = schedule_date_used,
+        force_refresh = force_refresh,
+        live_mode = live_mode
+      )
+      prop_lines <- late_refresh$prop_lines %||% prop_lines
+      live_ingame_meta$late_prop_refresh_attempted <- isTRUE(late_refresh$attempted)
+      live_ingame_meta$late_prop_refresh_rows <- as.integer(late_refresh$refreshed_rows %||% 0L)
+      live_ingame_meta$late_prop_refresh_message <- as.character(late_refresh$message %||% "")
+      if (isTRUE(late_refresh$attempted)) {
+        log_info("Live prop refresh (late): %s", as.character(late_refresh$message %||% ""))
+      }
     }
   } else {
     live_ingame_meta$late_prop_refresh_message <- "No in-progress games for late refresh."
@@ -5009,14 +5064,54 @@ score_games_today <- function(date = Sys.Date(),
       )
 
       live_player_state <- tibble()
-      if (exists("nba_fetch_live_player_boxscore", mode = "function")) {
-        live_player_state <- tryCatch(
-          nba_fetch_live_player_boxscore(gid),
-          error = function(e) {
-            log_warn("Live boxscore fetch failed for %s: %s", gid, conditionMessage(e))
-            tibble()
+      live_boxscore_id_candidates <- unique(as.character(c(
+        schedule$official_game_id_nba[g] %||% NA_character_,
+        schedule$official_game_id[g] %||% NA_character_,
+        gid
+      )))
+      live_boxscore_id_candidates <- live_boxscore_id_candidates[
+        !is.na(live_boxscore_id_candidates) & nzchar(live_boxscore_id_candidates)
+      ]
+      live_boxscore_id_candidates <- live_boxscore_id_candidates[
+        grepl("^\\d{10}$", live_boxscore_id_candidates, perl = TRUE)
+      ]
+
+      if (exists("nba_fetch_live_player_boxscore", mode = "function") && length(live_boxscore_id_candidates) > 0L) {
+        for (candidate_id in live_boxscore_id_candidates) {
+          live_player_state <- tryCatch(
+            nba_fetch_live_player_boxscore(candidate_id),
+            error = function(e) {
+              log_warn("Live boxscore fetch failed for %s: %s", candidate_id, conditionMessage(e))
+              tibble()
+            }
+          )
+          if (nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
+            if (!identical(as.character(candidate_id), as.character(gid))) {
+              log_info("Live boxscore ID remap: schedule game_id=%s -> official_game_id=%s", as.character(gid), as.character(candidate_id))
+            }
+            break
           }
-        )
+        }
+      }
+
+      if ((is.null(live_player_state) || nrow(as_tibble(live_player_state %||% tibble())) == 0L) &&
+          exists("espn_fetch_live_player_boxscore", mode = "function")) {
+        espn_candidates <- unique(as.character(c(
+          schedule$official_game_id_espn[g] %||% NA_character_,
+          schedule$official_game_id[g] %||% NA_character_,
+          gid
+        )))
+        espn_candidates <- espn_candidates[!is.na(espn_candidates) & nzchar(espn_candidates)]
+        for (espn_id in espn_candidates) {
+          live_player_state <- tryCatch(
+            espn_fetch_live_player_boxscore(espn_id),
+            error = function(e) tibble()
+          )
+          if (nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
+            log_info("Live boxscore fallback: ESPN summary event=%s", as.character(espn_id))
+            break
+          }
+        }
       }
       live_boxscore_rows <- as.integer(nrow(as_tibble(live_player_state %||% tibble())))
       if (live_boxscore_rows > 0L) {
@@ -5044,6 +5139,7 @@ score_games_today <- function(date = Sys.Date(),
 
       game_result$live_prop_probs <- live_result$live_prop_probs
       game_result$live_team_market_probs <- live_result$live_team_market_probs
+      game_result$live_team_projection <- live_result$live_team_projection %||% tibble()
       game_result$live_player_summary <- live_result$live_player_summary
       game_result$live_seconds_remaining <- live_result$seconds_remaining %||% NA_real_
       game_result$live_boxscore_rows <- as.integer(live_result$player_state_rows %||% live_boxscore_rows %||% 0L)

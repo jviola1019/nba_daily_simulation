@@ -6,6 +6,7 @@
   - Generates `output/nba_latest.html`
   - Refreshes cumulative Overall Accuracy + evaluation artifacts daily (`output/eval_latest.json`)
   - Applies governance (`publish_policy.R`) and fail-closed execution/staking logic
+  - Standard daily mode keeps heavy live simulation off by default (`LIVE_IN_GAME_ENABLE_STANDARD_RUNS=FALSE`)
 - Lightweight live loop: `Rscript scripts/run_live_loop.R`
   - Generates `output/live_latest.html`
   - Runs live scoring/render only
@@ -116,6 +117,10 @@ Behavior:
   - `evaluate_model`
   - postgame accuracy processing
 - Renders timing and freshness split (feed age vs pipeline latency) plus live skew diagnostics
+- Applies parity gate for actionable live odds:
+  - player props must be fresh + DraftKings-aligned + synchronized live boxscore
+  - team markets must be fresh + ESPN/DraftKings-aligned
+- If parity cannot be maintained, odds rows are suppressed and the live page falls back to projection-only panels (team/player projected finals)
 - Writes explicit loop telemetry to `output/live_loop_latest.log`:
   - `scoring_scope=only_live_games`
   - `fast_exit_no_live=TRUE/FALSE`
@@ -198,6 +203,25 @@ Existing always-on app option:
 
 - `Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080`
 - This remains available, but the new lightweight live loop is the lower-latency option for live-only refreshes.
+
+## Automation Quickstart (Daily + Live)
+
+Daily job (once per day):
+
+```bash
+Rscript run_day.R
+```
+
+Continuous live loop (during game windows):
+
+```bash
+Rscript scripts/run_live_loop.R --interval=60 --max_cycles=0
+```
+
+Operational split:
+
+1. `run_day.R` drives pregame recommendations, governance badge/state, backtest refresh, and Overall Accuracy evaluation artifacts.
+2. `scripts/run_live_loop.R` drives unresolved in-game monitoring only and must not be used to replace daily evaluation/statistics updates.
 
 ## Security / Ops Practices
 

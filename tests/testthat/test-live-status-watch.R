@@ -47,7 +47,7 @@ test_that("attach_schedule_status prioritizes official NBA status by team key", 
 
   assign("nba_list_scores_official", function(date = Sys.Date()) {
     tibble::tibble(
-      event_id = "nba_game_1",
+      event_id = "0022500001",
       home_team = "Boston Celtics",
       away_team = "Miami Heat",
       home_team_abbrev = "BOS",
@@ -95,6 +95,10 @@ test_that("attach_schedule_status prioritizes official NBA status by team key", 
   expect_true(out$is_finished[[1]])
   expect_equal(out$status_source[[1]], "nba_official_scoreboard")
   expect_equal(out$game_status[[1]], "final")
+  expect_true("official_game_id" %in% names(out))
+  expect_true("official_game_id_nba" %in% names(out))
+  expect_equal(as.character(out$official_game_id[[1]]), "0022500001")
+  expect_equal(as.character(out$official_game_id_nba[[1]]), "0022500001")
 })
 
 test_that("scrape_prop_lines skips hard-stop in live mode and allow_empty", {
