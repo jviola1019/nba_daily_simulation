@@ -1,73 +1,54 @@
-# Verification of AUDIT_FULL_SYSTEM_2026-02-28 (as of 2026-02-28)
+# Verification of 2026-02-28 Audit + State-Gate Root Cause
 
-## Audit File + Commit Provenance
-- Target audit file: `docs/audits/AUDIT_FULL_SYSTEM_2026-02-28.md`
-- Commit containing target file: `af31081`
-- Verification status: file present in `HEAD` and content reviewed.
+## Scope
+- Verified the latest full script end-to-end against existing audit findings (`under-skew`, `team markets`, governance gates).
+- Real data only; no threshold changes; no publish-policy bypass.
 
-## Topic Verification Checklist
+## Root Cause: Why Execution/Staking Were Disabled
+- Observed pre-fix state in `output/nba_latest.html`: `Publish=B`, `Execution=OFF`, `Staking=OFF`.
+- Exact gate trigger from `output/full_results_latest.rds` / `output/latest_snapshot.json`:
+  - `Required market coverage 80.0% is below 95.0%.`
+  - Coverage table showed one missing game had `game_status=in_progress` and no team markets, producing 4/5 coverage.
+- Defect:
+  - Coverage denominator included in-progress/live games even though live games are intentionally excluded from pregame recommendations/tables.
 
-### 1) Validation Commands and Test Status
-- Full suite command: `Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"`
-  - Result: PASS (executed in this verification pass).
-- HTML institutional QA command: `Rscript -e "testthat::test_file('tests/testthat/test-latest-html-institutional-qa.R', reporter='summary')"`
-  - Result: PASS.
-- Math audit command: `Rscript scripts/audit_math.R --html=output/nba_latest.html`
-  - Result: PASS critical checks.
+## Fix Applied
+- File: `R/publish_policy.R`
+  - Added `.pp_schedule_is_live()` to classify live/in-progress schedule rows.
+  - Updated `.pp_calc_game_market_coverage()` to exclude live/in-progress games from coverage denominator.
+- File: `tests/testthat/test-publish-policy.R`
+  - Added regression test: `evaluate_publish_policy excludes in-progress games from coverage denominator`.
 
-### 2) Governance State (Latest Active Run)
-- Source: `output/nba_latest.html` metadata rows.
-- Verified values:
-  - Publish state: `State A - Full Publish (Execution Ready)`
-  - Execution enabled: `yes`
-  - Staking enabled: `yes`
-  - Run timestamp present: `2026-02-28 03:40:23 EST`
+## Validation Runs
+1. `Rscript -e "testthat::test_file('tests/testthat/test-publish-policy.R', reporter='summary')"`
+   - Result: PASS
+2. `Rscript run_day.R 2026-02-28`
+   - Result: PASS
+   - Final state: `Publish=A`, `Execution=ENABLED`, `Staking=ENABLED`
+3. `Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"`
+   - Result: PASS (full suite)
+4. `Rscript scripts/evaluate_model.R --start=2026-02-19 --end=2026-02-28 --domain=player_props --out=output/eval_latest/player_props`
+   - Result: PASS (`n=1302`)
+5. `Rscript scripts/evaluate_model.R --start=2026-02-19 --end=2026-02-28 --domain=team_markets --out=output/eval_latest/team_markets`
+   - Result: PASS (`n=102`)
+6. `Rscript scripts/evaluate_model.R --start=2026-02-19 --end=2026-02-28 --domain=overall --out=output/eval_latest`
+   - Result: PASS (`n=1404`)
+7. `Rscript scripts/audit_ev_balance.R`
+   - Result: PASS, updated `docs/audits/AUDIT_EV_BALANCE_2026-02-28.md`
+8. `Rscript scripts/audit_over_under_skew.R`
+   - Result: PASS, updated `docs/audits/AUDIT_OVER_UNDER_SKEW_2026-02-28.md`
 
-### 3) Historical No-Active-Game Fail-Closed Behavior
-- Commands re-run and verified:
-  - `Rscript run_day.R 2026-02-19`
-  - `Rscript run_day.R 2026-02-20`
-  - `Rscript run_day.R 2026-02-24`
-- Result: strict historical mode with no active games, publish fail-closed to `B` as expected.
+## Current Metrics Snapshot (Post-Fix)
+- Player props (`output/eval_latest/player_props/metrics_summary.csv`):
+  - blended vs market deltas: Brier `-0.00311`, LogLoss `-0.00633`, ECE `-0.02149`
+- Team markets (`output/eval_latest/team_markets/metrics_summary.csv`):
+  - model/blended vs market deltas: Brier `+0.01004`, LogLoss `+0.02436`, ECE `+0.03260`
+- Over/under skew (`output/audit_ev_side_split_latest.csv`):
+  - assists under/over +EV ratio `1.49`
+  - points under/over +EV ratio `2.07`
+  - rebounds under/over +EV ratio `1.44`
 
-### 4) Core Evaluation Metrics (2026-02-19..2026-02-28)
-- Sources:
-  - `output/eval_latest/metrics_summary.csv` (overall)
-  - `output/eval_latest/player_props/metrics_summary.csv`
-  - `output/eval_latest/team_markets/metrics_summary.csv`
-- Verified against audit claims:
-  - Overall blended Brier/LogLoss/ECE: `0.24317556 / 0.67915768 / 0.02138514`
-  - Player props blended delta vs market (Brier/LogLoss/ECE): `-0.00281369 / -0.00567185 / -0.02246784`
-  - Team markets model delta vs market (Brier/LogLoss/ECE): `+0.01141435 / +0.02738225 / +0.03438653`
-- Status: consistent with audit conclusions.
-
-### 5) Statistical Test Claims
-- Source:
-  - `output/eval_latest/player_props/stat_tests.csv`
-  - `output/eval_latest/team_markets/stat_tests.csv`
-- Verified highlights:
-  - Player props paired logloss model vs market p-value: `0.03338515`.
-  - Player props sign test model vs market p-value: `0.00328704`.
-  - Team markets paired logloss model vs market p-value: `0.09353832` (not significant).
-- Status: consistent with audit conclusions.
-
-### 6) EV/Side-Skew Claims
-- Source:
-  - `output/audit_ev_side_split_latest.csv`
-  - `output/audit_ou_side_roi_latest.csv`
-  - `output/audit_ou_tests_latest.csv`
-- Verified highlights:
-  - Positive-EV under/over ratio: assists `1.489`, points `2.070`, rebounds `1.439`.
-  - Points side realized ROI: over `-0.06556`, under `+0.04812`.
-- Status: consistent with audit conclusions.
-
-### 7) Integrity + Hygiene
-- `.tmp_*` accumulation check: `0`.
-- Historical source probe (`scripts/test_historical_sources.R`):
-  - BettingPros viable without paid key.
-  - Paid historical endpoints unavailable without keys/plan.
-- Status: consistent with audit conclusions.
-
-## Notes
-- The target audit document remains accurate with current artifacts for all major quantitative/governance claims.
-- Runtime provider fallback warnings still occur in active runs (non-fatal), consistent with stated P1 ingestion alignment debt.
+## Status
+- Governance gate defect that disabled execution/staking is fixed and regression-covered.
+- Execution/staking now correctly reflect policy outcome.
+- Remaining quantitative gaps (team-market underperformance, persistent under-heavy +EV mix) remain active and are tracked in the remediation plan.

@@ -213,6 +213,33 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   )
 }
 
+.pp_schedule_is_live <- function(schedule) {
+  if (is.null(schedule) || nrow(schedule) == 0) return(logical(0))
+  sch <- as_tibble(schedule)
+  out <- rep(FALSE, nrow(sch))
+
+  if ("is_live" %in% names(sch)) {
+    live_raw <- sch$is_live
+    live_chr <- tolower(trimws(as.character(live_raw)))
+    out <- out | as.logical(live_raw %||% FALSE)
+    out <- out | live_chr %in% c("true", "t", "1", "yes", "y")
+  }
+
+  status_cols <- intersect(c("game_status", "status", "status_raw"), names(sch))
+  if (length(status_cols) > 0) {
+    status_mat <- do.call(cbind, lapply(status_cols, function(nm) tolower(trimws(as.character(sch[[nm]] %||% NA_character_)))))
+    status_chr <- apply(status_mat, 1, function(row) {
+      hit <- row[!is.na(row) & nzchar(row)]
+      if (length(hit) == 0) return(NA_character_)
+      hit[[1]]
+    })
+    out <- out | status_chr %in% c("in_progress", "live")
+  }
+
+  out[is.na(out)] <- FALSE
+  out
+}
+
 .pp_calc_game_market_coverage <- function(schedule,
                                           player_props,
                                           team_markets,
@@ -223,6 +250,11 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   if (is.null(schedule) || nrow(schedule) == 0) return(tibble())
   sch <- as_tibble(schedule)
   if (!"game_id" %in% names(sch)) return(tibble())
+  live_flags <- .pp_schedule_is_live(sch)
+  if (length(live_flags) == nrow(sch)) {
+    sch <- sch[!live_flags, , drop = FALSE]
+  }
+  if (nrow(sch) == 0) return(tibble())
   gids <- unique(as.character(sch$game_id))
 
   rows <- lapply(gids, function(gid) {

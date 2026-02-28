@@ -116,6 +116,83 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
   expect_true(is.data.frame(pol$coverage_by_game))
 })
 
+test_that("evaluate_publish_policy excludes in-progress games from coverage denominator", {
+  skip_if_not(exists("evaluate_publish_policy", mode = "function"))
+
+  old_cov <- if (exists("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", inherits = TRUE)) get("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", envir = .GlobalEnv) else 0.95
+  old_req_bt <- if (exists("PUBLISH_REQUIRE_BACKTEST_CSV", inherits = TRUE)) get("PUBLISH_REQUIRE_BACKTEST_CSV", envir = .GlobalEnv) else TRUE
+  on.exit({
+    assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", old_cov, envir = .GlobalEnv)
+    assign("PUBLISH_REQUIRE_BACKTEST_CSV", old_req_bt, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", 0.95, envir = .GlobalEnv)
+  assign("PUBLISH_REQUIRE_BACKTEST_CSV", FALSE, envir = .GlobalEnv)
+
+  prop_rows <- function(game_id) {
+    tibble::tibble(
+      game_id = game_id,
+      event_id = game_id,
+      player_id = c("p1", "p1", "p1"),
+      player_name = c("P One", "P One", "P One"),
+      stat_type = c("points", "rebounds", "assists"),
+      stat = c("points", "rebounds", "assists"),
+      line = c(20.5, 7.5, 5.5),
+      over_odds = c(-110, -110, -110),
+      under_odds = c(-110, -110, -110),
+      odds_over = c(-110, -110, -110),
+      odds_under = c(-110, -110, -110),
+      market_prob_over = c(0.5, 0.5, 0.5),
+      market_prob_under = c(0.5, 0.5, 0.5),
+      blended_prob_over = c(0.54, 0.55, 0.56),
+      ev_over = c(0.01, 0.01, 0.01),
+      ev_under = c(-0.01, -0.01, -0.01),
+      bookmaker = c("draftkings", "draftkings", "draftkings")
+    )
+  }
+
+  results <- list(
+    schedule = tibble::tibble(
+      game_id = c("g_live", "g_sched"),
+      home_team = c("BOS", "LAL"),
+      away_team = c("MIA", "DEN"),
+      game_status = c("in_progress", "scheduled"),
+      is_live = c(TRUE, FALSE)
+    ),
+    results = list(
+      g_live = list(game_id = "g_live", prop_probs = prop_rows("g_live")),
+      g_sched = list(game_id = "g_sched", prop_probs = prop_rows("g_sched"))
+    ),
+    team_markets_raw = tibble::tibble(
+      game_id = rep("g_sched", 3),
+      event_id = rep("g_sched", 3),
+      market_type = c("team_totals", "spreads", "h2h"),
+      side = c("over", "home", "home"),
+      line = c(110.5, -3.5, NA_real_),
+      odds = c(-110, -110, -110),
+      market_prob = c(0.5, 0.5, 0.5),
+      blended_prob = c(0.55, 0.55, 0.55),
+      ev = c(0.01, 0.01, 0.01),
+      bookmaker = "draftkings"
+    ),
+    team_market_table = tibble::tibble(),
+    live_market_table = tibble::tibble()
+  )
+
+  pol <- evaluate_publish_policy(
+    results = results,
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
+    user_supplied_date = TRUE,
+    backtest_meta = list(rows = 0L, resolved_rows = 0L)
+  )
+
+  expect_equal(pol$coverage_pct, 1)
+  expect_equal(nrow(pol$coverage_by_game), 1)
+  expect_equal(as.character(pol$coverage_by_game$game_id[[1]]), "g_sched")
+  expect_equal(pol$state, "A")
+})
+
 test_that("evaluate_publish_policy returns State C on structural validation failure", {
   skip_if_not(exists("evaluate_publish_policy", mode = "function"))
 

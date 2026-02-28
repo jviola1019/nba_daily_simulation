@@ -1,90 +1,62 @@
-# Professional Upgrade Plan (Post-Audit)
+# Professional Remediation Plan (Post Verification)
 
-## Goal
-- Raise professional reliability and statistical quality while preserving strict governance:
-  - no synthetic lines/outcomes
-  - no gate-threshold relaxation
-  - publish/execution controlled by `publish_policy.R`
-  - deterministic overwrite-oriented outputs
+## Rules Lock (Non-Negotiable)
+- [x] Real data only (no synthetic odds/outcomes).
+- [x] No governance-threshold relaxation.
+- [x] Publish state driven only by `publish_policy.R`.
+- [x] Deterministic overwrite-oriented artifacts.
+- [x] Execution/staking fail-closed when state is not `A`.
 
-## Phase 1 (Immediate, 1-2 sprints)
+## Baseline After Verification
+- [x] Execution/staking disablement root cause diagnosed and fixed (in-progress rows removed from market-coverage denominator).
+- [x] Current active run returns `A` with execution/staking enabled.
+- [x] Full test suite passes.
+- [x] Domain evaluations refreshed for `2026-02-19..2026-02-28`.
 
-1. Ingestion key alignment hardening (P1)
-- Objective: remove ID fallback warnings and reduce cross-source mismatch risk.
-- Design: add deterministic event-key reconciliation layer (`schedule_event_id`, normalized teams, commence bucket) and traceable match-reason columns.
-- Statistical advantage: lowers silent row loss and improves coverage integrity.
-- Validation: zero `Prop source IDs not aligned...` warnings on stable fixtures; new tests for join-key collision and false-match rejection.
+## Sprint Checklist
 
-2. Team-market quality recovery (P1)
-- Objective: close Brier/LogLoss gap vs market in `team_markets`.
-- Design: domain-specific feature and calibration audit for `h2h/spreads/totals`; keep published-probability semantics strict (`blended_prob_over` primary for team eval).
-- Statistical advantage: expected reduction in team-market Brier and LogLoss from current `+0.0114` / `+0.0274` deltas vs market.
-- Validation: resolved-only replay on fixed row set with paired bootstrap + Wilcoxon; require non-worsening confidence intervals before release.
+### P0 Governance + Pipeline Integrity
+- [x] Coverage gate denominator aligned to pregame-only games.
+- [x] Regression test added for in-progress exclusion.
+- [ ] Remove recurring non-fatal source-ID fallback warnings by hardening event matching (game_id + normalized teams + start-time tolerance).
+  - Acceptance: no `Prop source IDs not aligned...` warnings on stable fixtures.
 
-3. Evaluation artifact contract unification (P2)
-- Objective: eliminate ambiguity between `eval_latest.json` run-day window and explicit CLI windows.
-- Design: write `eval_latest.json` via shared evaluator entrypoint with explicit `mode=run_day|manual` and per-domain window stamps.
-- Statistical advantage: prevents stale-window misinterpretation in ops decisions.
-- Validation: DOM + JSON tests assert same domain/window in HTML metadata and machine-readable stamp.
+### P1 Team Markets (Primary Quant Gap)
+- [ ] Deepen team-market feature/cali review by market type (`h2h`, `spreads`, `totals`) on fixed resolved row sets.
+  - Current baseline: model lags market on `h2h/spreads`, beats on `totals`; aggregate still behind market.
+- [ ] Add market-type-specific calibration diagnostics to release gate report.
+  - Acceptance: non-worsening aggregate deltas and improved `h2h/spreads` logloss CI vs current baseline.
+- [ ] Add source-quality split in evaluation (`espn fallback` vs primary where available).
+  - Acceptance: explicit blocker when sample is fallback-heavy.
 
-4. Output hygiene partitioning (P2)
-- Objective: reduce `output/` operational noise without deleting governed latest artifacts.
-- Design: move ad-hoc analytics under `output/audits/` + bounded retention (`N` latest per audit family).
-- Statistical advantage: faster operator inspection, lower accidental artifact confusion.
-- Validation: no-file-growth tests extended to audit families; overwrite defaults preserved.
+### P1 Under-Skew / Side-Balance
+- [ ] Run controlled exact-row A/B on points/rebounds raw-rate priors (low-minute bench buckets) with current allocator fixed.
+  - Acceptance: no worsening of Brier/LogLoss per stat; reduced under/over +EV imbalance where feasible.
+- [ ] Add stale-line attenuation guard for pregame recommendation ranking only (no probability fabrication).
+  - Acceptance: under-skew reduces in stale buckets; fresh-line performance not degraded.
+- [ ] Keep side-shift guard strict per stat (apply only when holdout delta is non-worsening).
+  - Acceptance: guard blocks rebounds regressions while preserving points gains.
 
-## Phase 2 (Quality Lift, 2-4 sprints)
+### P1 Live vs Pregame Separation + Performance
+- [ ] Reconfirm `run_live_loop` path is lightweight-only and does not trigger heavy daily evaluation/backtest code.
+- [ ] Instrument cycle-time breakdown (fetch/normalize/score/render) and enforce target budget for non-live fast-exit.
+  - Acceptance: deterministic logs with cycle duration and data-age metrics each run.
 
-1. Side-skew control framework for props (P1)
-- Objective: address persistent under-heavy positive-EV concentration while preserving true edge.
-- Design: resolved-only rolling monitor with per-stat guardrails:
-  - side share drift z-score
-  - stale/fresh split attribution
-  - per-stat non-worsening gate for side-adjustment transforms
-- Statistical advantage: stabilize side distribution without sacrificing points-side uplift gains.
-- Validation: A/B exact-row replays; require non-worsening LogLoss and Brier per stat and no integrity regression.
+### P2 Output/Docs Hygiene
+- [ ] Consolidate ad-hoc audit outputs under a bounded `output/audits/` retention policy.
+- [ ] Keep runbooks concise: one daily main-site command, one live-loop command, one verification command set.
 
-2. Calibration modernization under strict gates (P1)
-- Objective: improve compressed slopes (notably points/rebounds blended slope < 0.75 in audit).
-- Design: compare existing calibrator to alternatives already supported in code path; select by deterministic walk-forward objective and shift guards.
-- Statistical advantage: better reliability (slope/intercept, ECE) and less over-compression.
-- Validation: holdout-only acceptance with fixed seed and explicit CI reporting.
+## Validation Protocol for Closing This Sprint
+- [x] `Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"`
+- [x] `Rscript run_day.R 2026-02-28`
+- [x] `Rscript scripts/evaluate_model.R --start=2026-02-19 --end=2026-02-28 --domain=player_props --out=output/eval_latest/player_props`
+- [x] `Rscript scripts/evaluate_model.R --start=2026-02-19 --end=2026-02-28 --domain=team_markets --out=output/eval_latest/team_markets`
+- [x] `Rscript scripts/evaluate_model.R --start=2026-02-19 --end=2026-02-28 --domain=overall --out=output/eval_latest`
+- [x] `Rscript scripts/audit_ev_balance.R`
+- [x] `Rscript scripts/audit_over_under_skew.R`
+- [x] DOM check on `output/nba_latest.html`: publish/execution/staking coherence, no raw schema leakage, no duplicate headers.
 
-3. Team-market sample and source transparency panel expansion (P1)
-- Objective: keep low-`n` uncertainty explicit and actionable.
-- Design: add domain panel with market-type/source/book/coverage splits plus blocker severity.
-- Statistical advantage: reduces false confidence from thin sample windows.
-- Validation: panel counts reconcile exactly to resolved dataset and evaluation rows.
-
-## Phase 3 (Production Hardening, 3-6 sprints)
-
-1. Live active-game parity testing pack (P1)
-- Objective: validate live simulation quality on true in-progress windows.
-- Design: capture deterministic live snapshots (scoreboard + odds + boxscore timestamps), replay through live scorer, compare projection error calibration.
-- Statistical advantage: measurable live precision instead of no-live-slate smoke-only confidence.
-- Validation: replay harness with per-minute MAE/Brier tracking and parity pass criteria.
-
-2. Provider redundancy for no-paid-key mode (P1)
-- Objective: improve resilience when paid APIs unavailable.
-- Design: formalize scraping merge precedence and health scoring across BettingPros/ESPN/other allowed public endpoints.
-- Statistical advantage: better continuity and lower stale odds probability.
-- Validation: source-failover integration tests with deterministic fixture playback.
-
-3. Continuous quality scorecard (P2)
-- Objective: one-page daily SRE+Quant status.
-- Design: daily generated scorecard from eval + audits:
-  - core metrics
-  - stale/fresh deltas
-  - side-balance
-  - governance state
-  - blocker list
-- Statistical advantage: faster regression detection and release gating.
-- Validation: scorecard generated every run, with schema-locked tests.
-
-## Acceptance Gates for Plan Completion
-- Player props maintain non-worsening Brier/LogLoss vs current baseline on resolved-only replays.
-- Team markets show directional improvement toward market benchmark with CI-supported gains.
-- Live loop validated on true in-progress snapshots with parity-compliant data.
-- No governance regressions and no threshold relaxations.
-- All new behavior covered by deterministic tests and documented runbook updates.
-
+## Exit Criteria
+- [ ] Team-market aggregate no longer materially trails market on resolved window (or blocker documented with evidence and source limitations).
+- [ ] Under-skew diagnostics show controlled, explained imbalance with no hidden pipeline defect.
+- [ ] Execution/staking remain policy-truthful (`A` only) across current active run.
