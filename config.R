@@ -155,6 +155,12 @@ BACKTEST_PUSH_POLICY <- "exclude"
 BACKTEST_INTEGRITY_SAMPLE_N <- 50L
 BACKTEST_INTEGRITY_LOG_FILE <- file.path("run_logs", "integrity_audit_log.csv")
 
+## Live prop snapshot logging — opt-in infrastructure for live vs pregame comparison.
+## When enabled, each simulate_live_game_state() call appends prop rows (with timestamp)
+## to a dated CSV in LIVE_PROP_LOG_DIR. Disabled by default to avoid disk growth.
+LIVE_PROP_LOG_ENABLE <- FALSE
+LIVE_PROP_LOG_DIR    <- file.path("run_logs", "live_props")
+
 ## =============================================================================
 ## MARKET INTEGRATION / SHRINKAGE
 ## =============================================================================
@@ -1090,6 +1096,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.character(BACKTEST_INTEGRITY_LOG_FILE) || length(BACKTEST_INTEGRITY_LOG_FILE) != 1 || !nzchar(BACKTEST_INTEGRITY_LOG_FILE)) {
     errors <- c(errors, "BACKTEST_INTEGRITY_LOG_FILE must be a single non-empty string.")
+  }
+  if (!is.logical(LIVE_PROP_LOG_ENABLE) || length(LIVE_PROP_LOG_ENABLE) != 1) {
+    errors <- c(errors, "LIVE_PROP_LOG_ENABLE must be TRUE/FALSE.")
+  }
+  if (!is.character(LIVE_PROP_LOG_DIR) || !nzchar(LIVE_PROP_LOG_DIR)) {
+    errors <- c(errors, "LIVE_PROP_LOG_DIR must be a non-empty string.")
   }
   if (!is.logical(SHRINKAGE_USE_BENCHMARK_BOOK) || length(SHRINKAGE_USE_BENCHMARK_BOOK) != 1) {
     errors <- c(errors, sprintf("SHRINKAGE_USE_BENCHMARK_BOOK=%s is invalid. Must be TRUE/FALSE.", SHRINKAGE_USE_BENCHMARK_BOOK))

@@ -3446,6 +3446,36 @@ simulate_live_game_state <- function(player_rates,
         prob_over_model_for_blend = prob_over
       )
 
+    ## Live path: dynamic shrinkage (mirrors pregame path logic)
+    .live_median_n_games <- suppressWarnings(
+      median(as.integer(player_rates$n_games), na.rm = TRUE)
+    )
+    effective_shrinkage <- if (exists("SHRINKAGE_MARKET_ANCHORED") &&
+                               all(player_rates$n_games == 0)) {
+      SHRINKAGE_MARKET_ANCHORED
+    } else if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE")) && is.finite(.live_median_n_games)) {
+      base_s  <- if (exists("SHRINKAGE_BASE"))           SHRINKAGE_BASE           else SHRINKAGE
+      early_a <- if (exists("SHRINKAGE_EARLY_SEASON_ADJ")) SHRINKAGE_EARLY_SEASON_ADJ else 0
+      late_a  <- if (exists("SHRINKAGE_LATE_SEASON_ADJ"))  SHRINKAGE_LATE_SEASON_ADJ  else 0
+      e_cut   <- max(1L, as.integer(get0("SHRINKAGE_EARLY_GAMES_CUTOFF") %||% 20L))
+      l_cut   <- max(e_cut + 1L, as.integer(get0("SHRINKAGE_LATE_GAMES_CUTOFF") %||% 60L))
+      adj <- if (.live_median_n_games < e_cut) {
+        early_a
+      } else if (.live_median_n_games >= l_cut) {
+        late_a
+      } else {
+        t_frac <- (.live_median_n_games - e_cut) / (l_cut - e_cut)
+        early_a * (1 - t_frac) + late_a * t_frac
+      }
+      max(0, min(1, base_s + adj))
+    } else {
+      SHRINKAGE
+    }
+    log_info("Live shrinkage: median_n_games=%d effective=%.3f dynamic=%s",
+             as.integer(.live_median_n_games %||% NA_integer_),
+             effective_shrinkage,
+             if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE"))) "ON" else "OFF")
+
     live_prop_probs <- .apply_prop_side_bias_adjustment(
       prop_df = live_prop_probs,
       player_rates = player_rates,
@@ -3468,8 +3498,8 @@ simulate_live_game_state <- function(player_rates,
         market_prob_under = no_vig_prob_under,
         final_market_prob_over = market_prob_over,
         final_market_prob_under = market_prob_under,
-        blended_prob_over = shrink_probability_toward_market(prob_over_model_for_blend, market_prob_over, SHRINKAGE),
-        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, SHRINKAGE),
+        blended_prob_over = shrink_probability_toward_market(prob_over_model_for_blend, market_prob_over, effective_shrinkage),
+        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, effective_shrinkage),
         ev_over = expected_value_units(blended_prob_over, over_odds),
         ev_under = expected_value_units(blended_prob_under, under_odds),
         edge_over = blended_prob_over - market_prob_over,
@@ -3487,6 +3517,62 @@ simulate_live_game_state <- function(player_rates,
         live_type = "player_prop_live"
       ) %>%
       dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair)
+
+    ## Live path: post-shrinkage gating calibration (mirrors pregame path)
+    if (nrow(live_prop_probs) > 0 &&
+        exists("apply_gating_calibration_vector", mode = "function")) {
+      live_prop_probs <- live_prop_probs %>%
+        mutate(
+          prob_over_recal = tryCatch(
+            apply_gating_calibration_vector(
+              pred = blended_prob_over,
+              stat_type = stat,
+              preferred_method = {
+                pm <- tolower(trimws(as.character(
+                  get0("GATING_CALIBRATION_PREFERRED_METHOD") %||% "")))
+                if (nzchar(pm)) pm else NULL
+              }
+            ),
+            error = function(e) blended_prob_over
+          ),
+          prob_under_recal = 1 - prob_over_recal,
+          ev_over    = expected_value_units(prob_over_recal,  over_odds),
+          ev_under   = expected_value_units(prob_under_recal, under_odds),
+          edge_over  = prob_over_recal  - market_prob_over,
+          edge_under = prob_under_recal - market_prob_under,
+          stake_over  = conservative_kelly_stake(prob_over_recal,  over_odds,  KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
+          stake_under = conservative_kelly_stake(prob_under_recal, under_odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
+          stake_units_over  = compute_stake_units(stake_over,  if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
+          stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
+          stake_usd_over  = compute_stake_usd(stake_units_over,  if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
+          stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25)
+        )
+    } else if (nrow(live_prop_probs) > 0) {
+      live_prop_probs <- live_prop_probs %>%
+        mutate(prob_over_recal = blended_prob_over, prob_under_recal = blended_prob_under)
+    }
+
+    ## Live prop snapshot logging (opt-in; off by default)
+    if (nrow(live_prop_probs) > 0 &&
+        exists("LIVE_PROP_LOG_ENABLE") && isTRUE(LIVE_PROP_LOG_ENABLE)) {
+      log_dir <- if (exists("LIVE_PROP_LOG_DIR") && nzchar(LIVE_PROP_LOG_DIR)) {
+        LIVE_PROP_LOG_DIR
+      } else {
+        file.path("run_logs", "live_props")
+      }
+      if (!dir.exists(log_dir)) dir.create(log_dir, recursive = TRUE)
+      .log_date <- format(
+        suppressWarnings(as.Date(gs$game_date %||% gs$date %||% NA_character_)) %||% Sys.Date(),
+        "%Y-%m-%d"
+      )
+      log_file <- file.path(log_dir, sprintf("live_props_%s.csv", .log_date))
+      log_row <- live_prop_probs %>%
+        mutate(logged_at_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+               game_date_log = .log_date)
+      write.table(log_row, log_file, sep = ",", row.names = FALSE,
+                  col.names = !file.exists(log_file), append = file.exists(log_file),
+                  quote = TRUE)
+    }
   }
 
   live_team_market_probs <- tibble()

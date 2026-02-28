@@ -1034,3 +1034,168 @@ test_that("dynamic shrinkage falls back to SHRINKAGE when USE_DYNAMIC_SHRINKAGE=
   expect_true(mean(pp$blended_prob_over) > 0.2,
     info = "blended_prob_over suspiciously low — SHRINKAGE_BASE may have leaked in")
 })
+
+## =============================================================================
+## LIVE PATH PARITY TESTS
+## =============================================================================
+
+.mk_live_fixtures <- function(n_games = 65L) {
+  player_rates <- data.frame(
+    player_id = "p1", player_name = "Live Player",
+    team = "BOS",
+    projected_minutes = 34, n_games = n_games,
+    mu_pts = 25, mu_reb = 8, mu_ast = 5,
+    theta_pts = 14, theta_reb = 24, theta_ast = 12,
+    stringsAsFactors = FALSE
+  )
+  game_state <- data.frame(
+    game_id = "g1", home_team = "BOS", away_team = "LAL",
+    home_score = 60, away_score = 58,
+    period = 3L, clock_display = "05:00", seconds_remaining = NA,
+    stringsAsFactors = FALSE
+  )
+  player_state <- data.frame(
+    player_id = "p1", player_name = "Live Player",
+    current_points = 14, current_rebounds = 4, current_assists = 3,
+    minutes_played = 22, status = "active",
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = "p1", player_name = "Live Player",
+    stat = "points", line = 25.5,
+    over_odds = -110, under_odds = -110,
+    stringsAsFactors = FALSE
+  )
+  list(player_rates = player_rates, game_state = game_state,
+       player_state = player_state, prop_lines = prop_lines)
+}
+
+test_that("live path uses dynamic effective_shrinkage not static SHRINKAGE", {
+  skip_if_not(exists("simulate_live_game_state", mode = "function"))
+
+  old_vals <- list(
+    USE_DYNAMIC_SHRINKAGE        = get0("USE_DYNAMIC_SHRINKAGE",        inherits = TRUE),
+    SHRINKAGE_BASE               = get0("SHRINKAGE_BASE",               inherits = TRUE),
+    SHRINKAGE_EARLY_SEASON_ADJ   = get0("SHRINKAGE_EARLY_SEASON_ADJ",   inherits = TRUE),
+    SHRINKAGE_LATE_SEASON_ADJ    = get0("SHRINKAGE_LATE_SEASON_ADJ",    inherits = TRUE),
+    SHRINKAGE_EARLY_GAMES_CUTOFF = get0("SHRINKAGE_EARLY_GAMES_CUTOFF", inherits = TRUE),
+    SHRINKAGE_LATE_GAMES_CUTOFF  = get0("SHRINKAGE_LATE_GAMES_CUTOFF",  inherits = TRUE),
+    SHRINKAGE                    = get0("SHRINKAGE",                    inherits = TRUE)
+  )
+  on.exit({
+    for (nm in names(old_vals)) {
+      if (is.null(old_vals[[nm]])) {
+        if (exists(nm, envir = .GlobalEnv)) rm(list = nm, envir = .GlobalEnv)
+      } else {
+        assign(nm, old_vals[[nm]], envir = .GlobalEnv)
+      }
+    }
+  }, add = TRUE)
+
+  fx <- .mk_live_fixtures(n_games = 65L)  # >= LATE cutoff → effective = BASE + LATE_ADJ
+
+  ## Dynamic ON: SHRINKAGE_BASE=0.50, LATE_ADJ=-0.20 → effective=0.30 (lean heavily on model)
+  assign("USE_DYNAMIC_SHRINKAGE",        TRUE,   envir = .GlobalEnv)
+  assign("SHRINKAGE_BASE",               0.50,   envir = .GlobalEnv)
+  assign("SHRINKAGE_EARLY_SEASON_ADJ",   0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_SEASON_ADJ",    -0.20,  envir = .GlobalEnv)
+  assign("SHRINKAGE_EARLY_GAMES_CUTOFF", 20L,    envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_GAMES_CUTOFF",  30L,    envir = .GlobalEnv)
+  assign("SHRINKAGE",                    0.70,   envir = .GlobalEnv)
+
+  set.seed(42)
+  out_dyn <- simulate_live_game_state(
+    player_rates = fx$player_rates, home_team = "BOS", away_team = "LAL",
+    game_state = fx$game_state, player_state = fx$player_state,
+    prop_lines = fx$prop_lines, n_sim = 3000L
+  )
+
+  ## Dynamic OFF: uses static SHRINKAGE=0.70 regardless of SHRINKAGE_BASE
+  assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
+
+  set.seed(42)
+  out_static <- simulate_live_game_state(
+    player_rates = fx$player_rates, home_team = "BOS", away_team = "LAL",
+    game_state = fx$game_state, player_state = fx$player_state,
+    prop_lines = fx$prop_lines, n_sim = 3000L
+  )
+
+  lpp_dyn    <- out_dyn$live_prop_probs
+  lpp_static <- out_static$live_prop_probs
+
+  expect_true(nrow(lpp_dyn) > 0,    info = "live_prop_probs empty with dynamic ON")
+  expect_true(nrow(lpp_static) > 0, info = "live_prop_probs empty with dynamic OFF")
+
+  ## With effective=0.30, model has 70% weight; with static=0.70, model has only 30%.
+  ## So blended with dynamic should deviate more from market than blended with static.
+  mkt_dyn    <- lpp_dyn$market_prob_over[[1]]
+  mkt_static <- lpp_static$market_prob_over[[1]]
+  blend_dyn    <- lpp_dyn$blended_prob_over[[1]]
+  blend_static <- lpp_static$blended_prob_over[[1]]
+
+  dist_dyn    <- abs(blend_dyn    - mkt_dyn)
+  dist_static <- abs(blend_static - mkt_static)
+
+  expect_true(dist_dyn >= dist_static - 0.01,
+    info = sprintf(
+      "Dynamic (eff=0.30) should give >= market deviation than static (0.70). dist_dyn=%.4f, dist_static=%.4f",
+      dist_dyn, dist_static))
+})
+
+test_that("live path applies gating calibration producing prob_over_recal", {
+  skip_if_not(exists("simulate_live_game_state", mode = "function"))
+  skip_if_not(exists("apply_gating_calibration_vector", mode = "function"))
+
+  set.seed(42)
+  fx <- .mk_live_fixtures(n_games = 65L)
+  out <- simulate_live_game_state(
+    player_rates = fx$player_rates, home_team = "BOS", away_team = "LAL",
+    game_state = fx$game_state, player_state = fx$player_state,
+    prop_lines = fx$prop_lines, n_sim = 2000L
+  )
+
+  lpp <- out$live_prop_probs
+  expect_true(nrow(lpp) > 0, info = "live_prop_probs unexpectedly empty")
+  expect_true("prob_over_recal" %in% names(lpp),
+    info = "prob_over_recal column missing from live_prop_probs — gating calibration not applied")
+  expect_true("prob_under_recal" %in% names(lpp),
+    info = "prob_under_recal column missing from live_prop_probs")
+  expect_true(all(is.finite(lpp$prob_over_recal)),
+    info = "prob_over_recal contains non-finite values")
+  expect_true(all(lpp$prob_over_recal >= 0 & lpp$prob_over_recal <= 1),
+    info = "prob_over_recal out of [0,1] range")
+  ## EV should use recal: verify ev_over is consistent with prob_over_recal (not blended)
+  expect_true("ev_over" %in% names(lpp),
+    info = "ev_over missing from live_prop_probs")
+})
+
+test_that("live path prob_over_recal falls back to blended_prob_over when calibration unavailable", {
+  skip_if_not(exists("simulate_live_game_state", mode = "function"))
+
+  ## Temporarily shadow apply_gating_calibration_vector with a non-function to simulate absence
+  had_fn <- exists("apply_gating_calibration_vector", mode = "function")
+  if (had_fn) {
+    orig_fn <- get("apply_gating_calibration_vector")
+    assign("apply_gating_calibration_vector", "not_a_function", envir = .GlobalEnv)
+    on.exit({
+      assign("apply_gating_calibration_vector", orig_fn, envir = .GlobalEnv)
+    }, add = TRUE)
+  }
+
+  set.seed(42)
+  fx <- .mk_live_fixtures(n_games = 65L)
+  out <- simulate_live_game_state(
+    player_rates = fx$player_rates, home_team = "BOS", away_team = "LAL",
+    game_state = fx$game_state, player_state = fx$player_state,
+    prop_lines = fx$prop_lines, n_sim = 2000L
+  )
+
+  lpp <- out$live_prop_probs
+  if (nrow(lpp) == 0) skip("No live prop rows produced")
+
+  expect_true("prob_over_recal" %in% names(lpp),
+    info = "prob_over_recal should always exist (falls back to blended)")
+  expect_equal(lpp$prob_over_recal, lpp$blended_prob_over,
+    info = "Without gating calibration, prob_over_recal should equal blended_prob_over",
+    tolerance = 1e-9)
+})

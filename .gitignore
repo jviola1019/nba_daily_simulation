@@ -20,6 +20,9 @@ data/props/prop_lines_*.csv
 # Backtest results (large)
 backtest/results/*.csv
 
+# Live prop snapshot logs (local audit only — never commit)
+run_logs/live_props/
+
 # A/B experiment output directories (local audit artifacts only — never commit)
 output/_*_ab_*/
 output/_*_tmp/
