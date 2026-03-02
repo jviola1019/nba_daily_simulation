@@ -584,3 +584,43 @@ test_that("Publish state and execution indicator match pipeline publish_policy o
     expect_length(gate_reasons, 0)
   }
 })
+
+## =============================================================================
+## HTML Single-Artifact Structural Invariants
+## =============================================================================
+
+test_that("HTML is a single-document artifact (no multi-run concatenation)", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  html <- fx$html
+
+  doctype_count <- length(gregexpr("<!DOCTYPE", html, ignore.case = TRUE)[[1]])
+  expect_equal(doctype_count, 1L, info = "Exactly one <!DOCTYPE> declaration")
+
+  html_open_count <- length(gregexpr("<html[^>]*>", html, ignore.case = TRUE)[[1]])
+  expect_equal(html_open_count, 1L, info = "Exactly one <html> open tag")
+
+  body_open_count <- length(gregexpr("<body[^>]*>", html, ignore.case = TRUE)[[1]])
+  expect_equal(body_open_count, 1L, info = "Exactly one <body> open tag")
+})
+
+test_that("Tab navigation has no duplicate panels", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+
+  nav_nodes <- xml2::xml_find_all(fx$doc, "//nav[contains(@class, 'tabs')]")
+  expect_lte(length(nav_nodes), 1L, info = "At most one <nav class='tabs'> element")
+
+  tab_buttons <- xml2::xml_find_all(fx$doc, "//button[contains(@class, 'tab')][@data-panel]")
+  panel_ids <- xml2::xml_attr(tab_buttons, "data-panel")
+  panel_ids <- panel_ids[!is.na(panel_ids) & nzchar(panel_ids)]
+  expect_equal(length(panel_ids), length(unique(panel_ids)),
+               info = sprintf("Duplicate tab data-panel values: %s",
+                              paste(panel_ids[duplicated(panel_ids)], collapse = ", ")))
+
+  for (pid in unique(panel_ids)) {
+    section <- xml2::xml_find_first(fx$doc, sprintf("//section[@id='%s']", pid))
+    expect_false(inherits(section, "xml_missing"),
+                 info = sprintf("Tab data-panel='%s' has no matching <section id='%s'>", pid, pid))
+  }
+})

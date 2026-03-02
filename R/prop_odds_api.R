@@ -278,6 +278,183 @@ normalize_player_props_schema <- function(props, events = NULL) {
     )
 }
 
+.norm_prop_team_abbrev <- function(x) {
+  vals <- as.character(x %||% NA_character_)
+  vals[!nzchar(trimws(vals))] <- NA_character_
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    vals <- vapply(vals, function(v) {
+      if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
+      v_trim <- toupper(trimws(v))
+      if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
+      out <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
+      if (is.na(out) || !nzchar(trimws(out))) NA_character_ else out
+    }, character(1))
+  }
+  vals <- toupper(trimws(vals))
+  vals[!nzchar(vals)] <- NA_character_
+  vals
+}
+
+.prop_matchup_key <- function(home_team, away_team) {
+  h <- .norm_prop_team_abbrev(home_team)
+  a <- .norm_prop_team_abbrev(away_team)
+  vapply(seq_along(h), function(i) {
+    hi <- h[[i]]
+    ai <- a[[i]]
+    if (is.na(hi) || is.na(ai)) return(NA_character_)
+    paste(sort(c(hi, ai)), collapse = "|")
+  }, character(1))
+}
+
+.prop_required_stats <- function() {
+  vals <- if (exists("PUBLISH_REQUIRED_PLAYER_MARKETS")) {
+    tolower(as.character(PUBLISH_REQUIRED_PLAYER_MARKETS))
+  } else {
+    c("points", "rebounds", "assists")
+  }
+  vals <- vals[!is.na(vals) & nzchar(vals)]
+  unique(vals)
+}
+
+.prop_supplement_missing_market_rows <- function(primary_rows,
+                                                 supplemental_rows,
+                                                 required_stats = .prop_required_stats()) {
+  primary <- normalize_player_props_schema(primary_rows)
+  supplemental <- normalize_player_props_schema(supplemental_rows)
+  required_stats <- unique(tolower(as.character(required_stats %||% character())))
+  required_stats <- required_stats[required_stats %in% c("points", "rebounds", "assists")]
+  if (nrow(primary) == 0 || nrow(supplemental) == 0 || length(required_stats) == 0) {
+    attr(primary, "supplement_rows_added") <- 0L
+    attr(primary, "supplement_missing_after") <- 0L
+    return(primary)
+  }
+
+  .norm_player <- function(x) {
+    y <- tolower(trimws(as.character(x %||% NA_character_)))
+    y <- gsub("[^a-z0-9 ]", "", y)
+    y <- gsub("\\s+", " ", y)
+    y
+  }
+  .line_key <- function(x) {
+    v <- suppressWarnings(as.numeric(x))
+    out <- ifelse(is.na(v), NA_character_, formatC(round(v, 3), format = "f", digits = 3))
+    as.character(out)
+  }
+
+  primary <- primary %>%
+    mutate(
+      .matchup_key = .prop_matchup_key(home_team, away_team),
+      .stat_key = tolower(as.character(stat_type)),
+      .player_key = .norm_player(player_name),
+      .line_key = .line_key(line),
+      .book_key = tolower(trimws(as.character(bookmaker)))
+    )
+
+  supplemental <- supplemental %>%
+    mutate(
+      .matchup_key = .prop_matchup_key(home_team, away_team),
+      .stat_key = tolower(as.character(stat_type)),
+      .player_key = .norm_player(player_name),
+      .line_key = .line_key(line),
+      .book_key = tolower(trimws(as.character(bookmaker)))
+    ) %>%
+    filter(
+      !is.na(.matchup_key), nzchar(.matchup_key),
+      !is.na(.stat_key), .stat_key %in% required_stats,
+      !is.na(.player_key), nzchar(.player_key),
+      !is.na(line), !is.na(odds_over), !is.na(odds_under)
+    )
+
+  if (nrow(supplemental) == 0) {
+    out <- primary %>% dplyr::select(-starts_with("."))
+    attr(out, "supplement_rows_added") <- 0L
+    attr(out, "supplement_missing_after") <- 0L
+    return(out)
+  }
+
+  coverage_before <- primary %>%
+    filter(!is.na(.matchup_key), nzchar(.matchup_key), .stat_key %in% required_stats) %>%
+    distinct(.matchup_key, .stat_key)
+  matchup_keys <- sort(unique(coverage_before$.matchup_key))
+
+  missing_tbl <- bind_rows(lapply(matchup_keys, function(k) {
+    present <- coverage_before$.stat_key[coverage_before$.matchup_key == k]
+    miss <- setdiff(required_stats, present)
+    if (length(miss) == 0) return(tibble())
+    tibble(.matchup_key = k, .stat_key = miss)
+  }))
+
+  if (nrow(missing_tbl) == 0) {
+    out <- primary %>% dplyr::select(-starts_with("."))
+    attr(out, "supplement_rows_added") <- 0L
+    attr(out, "supplement_missing_after") <- 0L
+    return(out)
+  }
+
+  matchup_map <- primary %>%
+    filter(!is.na(.matchup_key), nzchar(.matchup_key)) %>%
+    group_by(.matchup_key) %>%
+    summarise(
+      .event_id_primary = dplyr::first(event_id[!is.na(event_id) & nzchar(event_id)] %||% NA_character_),
+      .game_id_primary = dplyr::first(game_id[!is.na(game_id) & nzchar(game_id)] %||% NA_character_),
+      .home_team_primary = dplyr::first(home_team[!is.na(home_team) & nzchar(home_team)] %||% NA_character_),
+      .away_team_primary = dplyr::first(away_team[!is.na(away_team) & nzchar(away_team)] %||% NA_character_),
+      .commence_primary = dplyr::first(commence_time_utc[!is.na(commence_time_utc) & nzchar(commence_time_utc)] %||% NA_character_),
+      .groups = "drop"
+    )
+
+  candidate <- supplemental %>%
+    semi_join(missing_tbl, by = c(".matchup_key", ".stat_key")) %>%
+    left_join(matchup_map, by = ".matchup_key") %>%
+    mutate(
+      event_id = coalesce(.event_id_primary, event_id),
+      game_id = coalesce(.game_id_primary, game_id),
+      home_team = coalesce(.home_team_primary, home_team),
+      away_team = coalesce(.away_team_primary, away_team),
+      commence_time_utc = coalesce(.commence_primary, commence_time_utc)
+    ) %>%
+    dplyr::select(
+      -starts_with(".event_id_primary"),
+      -starts_with(".game_id_primary"),
+      -starts_with(".home_team_primary"),
+      -starts_with(".away_team_primary"),
+      -starts_with(".commence_primary")
+    )
+
+  if (nrow(candidate) == 0) {
+    out <- primary %>% dplyr::select(-starts_with("."))
+    attr(out, "supplement_rows_added") <- 0L
+    attr(out, "supplement_missing_after") <- as.integer(nrow(missing_tbl))
+    return(out)
+  }
+
+  primary <- primary %>% mutate(.merge_key = paste(.matchup_key, .player_key, .stat_key, .line_key, .book_key, sep = "|"))
+  candidate <- candidate %>% mutate(.merge_key = paste(.matchup_key, .player_key, .stat_key, .line_key, .book_key, sep = "|"))
+  candidate_add <- candidate %>% filter(!(.merge_key %in% primary$.merge_key))
+
+  out <- bind_rows(primary, candidate_add) %>%
+    arrange(.matchup_key, .player_key, .stat_key, line, .book_key, source) %>%
+    dplyr::select(-starts_with("."))
+
+  coverage_after <- out %>%
+    mutate(
+      .matchup_key = .prop_matchup_key(home_team, away_team),
+      .stat_key = tolower(as.character(stat_type))
+    ) %>%
+    filter(!is.na(.matchup_key), nzchar(.matchup_key), .stat_key %in% required_stats) %>%
+    distinct(.matchup_key, .stat_key)
+  missing_after <- bind_rows(lapply(matchup_keys, function(k) {
+    present <- coverage_after$.stat_key[coverage_after$.matchup_key == k]
+    miss <- setdiff(required_stats, present)
+    if (length(miss) == 0) return(tibble())
+    tibble(.matchup_key = k, .stat_key = miss)
+  }))
+
+  attr(out, "supplement_rows_added") <- as.integer(nrow(candidate_add))
+  attr(out, "supplement_missing_after") <- as.integer(nrow(missing_after))
+  out
+}
+
 qa_filter_player_props <- function(props,
                                    stale_ttl_minutes = if (exists("ODDS_STALENESS_TTL_MINUTES")) ODDS_STALENESS_TTL_MINUTES else 120) {
   if (is.null(props) || nrow(props) == 0) {
@@ -3050,6 +3227,9 @@ load_prop_odds_from_odds_api_archive <- function(date = Sys.Date(),
           last_update_utc <- format(max(upd_ts), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
         }
       }
+      ## Capture opening line creation time when available (for CLV analysis)
+      opening_created_raw <- (sel$opening_line %||% list())$created %||% NA_character_
+      line_opened_utc <- .bettingpros_to_iso_utc(opening_created_raw)
 
       book_name <- if (length(books_lookup[[bid]]) > 0 && nzchar(as.character(books_lookup[[bid]]))) {
         as.character(books_lookup[[bid]])
@@ -3072,6 +3252,7 @@ load_prop_odds_from_odds_api_archive <- function(date = Sys.Date(),
         odds_under = suppressWarnings(as.numeric(u_row$odds[[1]])),
         bookmaker = book_name,
         last_update_utc = as.character(last_update_utc),
+        line_opened_utc = as.character(line_opened_utc),
         source = source_tag
       )
     }
@@ -3751,9 +3932,65 @@ scrape_prop_lines <- function(book = "DraftKings",
     if (nrow(filtered) > 0 || isTRUE(ids_aligned)) {
       result <- filtered
     } else {
-      log_warn("Prop source IDs not aligned to schedule IDs; retaining rows for name-based matching")
+      log_debug("Prop source IDs not aligned to schedule IDs; retaining rows for team-based alignment upstream")
     }
   }
+
+  ## Deterministic pregame supplement: preserve primary rows, only fill
+  ## matchup-level missing stats from secondary scraped sources.
+  supplement_added <- 0L
+  supplement_sources <- character()
+  if (!isTRUE(live_mode) &&
+      !is.na(selected_source) &&
+      identical(as.character(selected_source), "bettingpros_scrape")) {
+    supplement_order <- source_order[source_order %in% c("rotowire_scrape", "draftkings_scrape")]
+    supplement_order <- supplement_order[supplement_order != "bettingpros_scrape"]
+    if (length(supplement_order) > 0) {
+      api_events <- tryCatch(get_odds_api_events(), error = function(e) NULL)
+      if ((is.null(api_events) || nrow(api_events) == 0) && nzchar(api_key %||% "")) {
+        api_events <- tryCatch(theodds_list_events(date = date, api_key = api_key), error = function(e) NULL)
+      }
+
+      for (supp_src in supplement_order) {
+        supp_rows <- if (identical(supp_src, "rotowire_scrape")) {
+          tryCatch(scrape_prop_lines_rotowire(date = date, events = api_events), error = function(e) {
+            log_warn("Prop supplement source rotowire_scrape failed: %s", conditionMessage(e))
+            NULL
+          })
+        } else if (identical(supp_src, "draftkings_scrape")) {
+          tryCatch(scrape_prop_lines_dk(date), error = function(e) {
+            log_warn("Prop supplement source draftkings_scrape failed: %s", conditionMessage(e))
+            NULL
+          })
+        } else {
+          NULL
+        }
+        if (is.null(supp_rows) || nrow(supp_rows) == 0) next
+
+        merged <- .prop_supplement_missing_market_rows(
+          primary_rows = result,
+          supplemental_rows = supp_rows
+        )
+        added_n <- suppressWarnings(as.integer(attr(merged, "supplement_rows_added") %||% 0L))
+        missing_after <- suppressWarnings(as.integer(attr(merged, "supplement_missing_after") %||% NA_integer_))
+        if (is.finite(added_n) && added_n > 0) {
+          result <- merged
+          supplement_added <- supplement_added + added_n
+          supplement_sources <- unique(c(supplement_sources, supp_src))
+        }
+        if (is.finite(missing_after) && missing_after == 0L) break
+      }
+    }
+  }
+
+  if (supplement_added > 0L) {
+    log_info(
+      "Prop supplement merge added %d rows from %s for missing matchup-stat coverage",
+      supplement_added,
+      paste(supplement_sources, collapse = ",")
+    )
+  }
+
   result <- result %>%
     mutate(
       stat = stat_type,

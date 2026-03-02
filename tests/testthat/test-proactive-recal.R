@@ -270,3 +270,53 @@ test_that("latest run artifact exposes proactive recalibration meta flags for HT
     expect_true(nzchar(idx_path))
   }
 })
+
+## =============================================================================
+## End-to-end trigger + log tests
+## =============================================================================
+
+test_that("should_trigger_auto_retraining fires on State B with predictive drift", {
+  state <- .source_run_day_source_only_for_tests()
+  on.exit(.restore_run_day_source_only_for_tests(state), add = TRUE)
+  skip_if_not(exists("should_trigger_auto_retraining", mode = "function"))
+
+  assign("AUTO_RETRAIN_ON_GOVERNANCE_FAIL", TRUE, envir = .GlobalEnv)
+  assign("AUTO_RETRAIN_MAX_ATTEMPTS", 1L, envir = .GlobalEnv)
+
+  policy_b <- list(state = "B")
+  expect_true(should_trigger_auto_retraining(policy_b, "predictive_drift", attempt_n = 0L))
+  expect_true(should_trigger_auto_retraining(policy_b, "calibration_drift", attempt_n = 0L))
+  expect_true(should_trigger_auto_retraining(policy_b, "market_alignment_drift", attempt_n = 0L))
+
+  expect_false(should_trigger_auto_retraining(policy_b, "coverage", attempt_n = 0L))
+  expect_false(should_trigger_auto_retraining(policy_b, "predictive_drift", attempt_n = 1L))
+
+  policy_a <- list(state = "A")
+  expect_false(should_trigger_auto_retraining(policy_a, "predictive_drift", attempt_n = 0L))
+})
+
+test_that("retraining log write + read round-trips correctly", {
+  state <- .source_run_day_source_only_for_tests()
+  on.exit(.restore_run_day_source_only_for_tests(state), add = TRUE)
+  skip_if_not(exists("run_retraining_pipeline", mode = "function"))
+
+  td <- tempfile("retrain_log_e2e_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  log_path <- file.path(td, "retraining_log.csv")
+
+  assign("AUTO_RETRAIN_LOG_FILE", log_path, envir = .GlobalEnv)
+  .write_retrain_log_fixture(log_path, list(
+    timestamp_utc = as.character(Sys.time()),
+    success = TRUE,
+    models = 3L,
+    train_rows = 100L,
+    resolved_rows = 80L,
+    message = "test entry"
+  ))
+
+  expect_true(file.exists(log_path))
+  log_df <- utils::read.csv(log_path, stringsAsFactors = FALSE)
+  expect_gte(nrow(log_df), 1L)
+  expect_true("success" %in% names(log_df))
+})

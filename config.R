@@ -245,7 +245,7 @@ ODDS_PROVIDER <- "theodds"
 ## Per-event cache TTL in minutes (avoid re-fetching within this window)
 ODDS_CACHE_TTL_MINUTES <- 5
 ## Live mode cache TTL in minutes (used by --watch polling)
-ODDS_CACHE_TTL_MINUTES_LIVE <- 1
+ODDS_CACHE_TTL_MINUTES_LIVE <- 5
 
 ## Bookmaker row staleness threshold (hard-stop if all books stale)
 ## Website-mode default freshness threshold.
@@ -463,6 +463,20 @@ PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.0
 ## Additional holdout guard: do not allow a shift if it worsens over/under
 ## +EV side imbalance on rows with valid two-sided odds.
 PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE <- 0.0
+## Per-stat guard scale search (largest non-worsening scale wins).
+PROP_SIDE_BIAS_GUARD_SCALE_GRID <- c(1.0, 0.75, 0.5, 0.35, 0.25, 0.15, 0.1)
+## Post-gating slope recalibration layer.
+## Applies a Platt-style logistic correction to published probabilities
+## to address compressed calibration slopes (0.47-0.79 vs ideal 1.0).
+## Disabled by default; enable after measuring slopes on resolved data.
+SLOPE_RECAL_ENABLE <- FALSE
+## Per-stat slope/intercept overrides (logit space: logit_corrected = intercept + slope * logit(p)).
+## Set via the audit calibration slope measurements. A slope of 1.0 and intercept of 0.0 = no change.
+SLOPE_RECAL_PARAMS <- list(
+  points   = list(slope = 1.0, intercept = 0.0),
+  rebounds = list(slope = 1.0, intercept = 0.0),
+  assists  = list(slope = 1.0, intercept = 0.0)
+)
 
 ## =============================================================================
 ## VALIDATION SCHEMA (Train/Validation/Test Splits)
@@ -621,6 +635,8 @@ WATCH_POLL_SECONDS_DEFAULT <- 120
 WATCH_MAX_CYCLES_DEFAULT <- 0   # 0 = run until no active games remain
 LIVE_REFRESH_SECONDS <- 60L
 LIVE_LOOP_MAX_CYCLES_DEFAULT <- 0L
+LIVE_LOOP_FORCE_REFRESH <- FALSE
+LIVE_SIMULATION_COUNT <- 4000L
 ## In-process heavy-context cache (logs/rates/correlation) for lightweight live loop.
 ## Live markets/lines are still fetched fresh each cycle.
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS <- 900L
@@ -640,6 +656,7 @@ ACTIVE_SLATE_REFRESH_PROPS_LATE <- TRUE
 ## synchronized to live state, suppress live betting rows and show projections only.
 LIVE_ODDS_PARITY_ENFORCE <- TRUE
 LIVE_ODDS_PARITY_MAX_AGE_MIN <- 5
+LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE <- 0.75
 
 ## =============================================================================
 ## MONITORING
@@ -830,6 +847,10 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(LIVE_ODDS_PARITY_MAX_AGE_MIN) || LIVE_ODDS_PARITY_MAX_AGE_MIN <= 0) {
     errors <- c(errors, sprintf("LIVE_ODDS_PARITY_MAX_AGE_MIN=%s is invalid. Must be > 0.", LIVE_ODDS_PARITY_MAX_AGE_MIN))
   }
+  if (!is.numeric(LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE) ||
+      LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE < 0 || LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE > 1) {
+    errors <- c(errors, sprintf("LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE=%s is invalid. Must be in [0,1].", LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE))
+  }
   if (!is.numeric(WATCH_POLL_SECONDS_DEFAULT) || WATCH_POLL_SECONDS_DEFAULT < 15) {
     warnings <- c(warnings, sprintf("WATCH_POLL_SECONDS_DEFAULT=%s is low. Recommend >= 15 to avoid request churn.", WATCH_POLL_SECONDS_DEFAULT))
   }
@@ -838,6 +859,15 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(LIVE_REFRESH_SECONDS) || LIVE_REFRESH_SECONDS < 15) {
     warnings <- c(warnings, sprintf("LIVE_REFRESH_SECONDS=%s is low. Recommend >= 15 to avoid request churn.", LIVE_REFRESH_SECONDS))
+  }
+  if (!is.logical(LIVE_LOOP_FORCE_REFRESH) || length(LIVE_LOOP_FORCE_REFRESH) != 1) {
+    errors <- c(errors, sprintf("LIVE_LOOP_FORCE_REFRESH=%s is invalid. Must be TRUE/FALSE.", LIVE_LOOP_FORCE_REFRESH))
+  }
+  if (!is.numeric(LIVE_SIMULATION_COUNT) || LIVE_SIMULATION_COUNT < 1000) {
+    errors <- c(errors, sprintf("LIVE_SIMULATION_COUNT=%s is invalid. Must be >= 1000.", LIVE_SIMULATION_COUNT))
+  }
+  if (is.numeric(LIVE_SIMULATION_COUNT) && is.numeric(SIMULATION_COUNT) && LIVE_SIMULATION_COUNT > SIMULATION_COUNT) {
+    warnings <- c(warnings, sprintf("LIVE_SIMULATION_COUNT=%s exceeds SIMULATION_COUNT=%s. This may slow live loop.", LIVE_SIMULATION_COUNT, SIMULATION_COUNT))
   }
   if (!is.numeric(LIVE_LOOP_MAX_CYCLES_DEFAULT) || LIVE_LOOP_MAX_CYCLES_DEFAULT < 0) {
     errors <- c(errors, sprintf("LIVE_LOOP_MAX_CYCLES_DEFAULT=%s is invalid. Must be >= 0.", LIVE_LOOP_MAX_CYCLES_DEFAULT))
@@ -1132,6 +1162,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE)) {
     errors <- c(errors, sprintf("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE=%s is invalid. Must be numeric.", PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE))
   }
+  if (!is.numeric(PROP_SIDE_BIAS_GUARD_SCALE_GRID) ||
+      length(PROP_SIDE_BIAS_GUARD_SCALE_GRID) < 1 ||
+      any(!is.finite(PROP_SIDE_BIAS_GUARD_SCALE_GRID)) ||
+      any(PROP_SIDE_BIAS_GUARD_SCALE_GRID <= 0 | PROP_SIDE_BIAS_GUARD_SCALE_GRID > 1)) {
+    errors <- c(errors, "PROP_SIDE_BIAS_GUARD_SCALE_GRID must be a numeric vector in (0,1].")
+  }
   if (!is.logical(RESEARCH_PENDING_SHRINKAGE_ENABLE) || length(RESEARCH_PENDING_SHRINKAGE_ENABLE) != 1) {
     errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_ENABLE=%s is invalid. Must be TRUE/FALSE.", RESEARCH_PENDING_SHRINKAGE_ENABLE))
   }
@@ -1266,5 +1302,7 @@ if (interactive() || getOption("nba_sim.show_config", default = FALSE)) {
   cat(sprintf("  Live hide final: %s\n", ifelse(LIVE_HIDE_FINISHED_GAMES, "TRUE", "FALSE")))
   cat(sprintf("  Watch poll sec:  %d\n", WATCH_POLL_SECONDS_DEFAULT))
   cat(sprintf("  Live refresh sec:%d\n", as.integer(LIVE_REFRESH_SECONDS)))
+  cat(sprintf("  Live sims:       %s\n", format(as.integer(LIVE_SIMULATION_COUNT), big.mark = ",")))
+  cat(sprintf("  Live force ref.: %s\n", ifelse(isTRUE(LIVE_LOOP_FORCE_REFRESH), "TRUE", "FALSE")))
   cat("============================================\n\n")
 }

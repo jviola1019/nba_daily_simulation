@@ -610,7 +610,7 @@ nba_prop_csv_dir <- function() {
       arrange(stat, minute_bucket)
   }
 
-  .apply_shift_rows <- function(df_eval, bucket_tbl_in, stat_tbl_in) {
+  .apply_shift_rows <- function(df_eval, bucket_tbl_in, stat_tbl_in, stat_scale_tbl = NULL) {
     if (nrow(df_eval) == 0L) return(tibble())
     b_tbl <- as_tibble(bucket_tbl_in) %>%
       transmute(
@@ -625,13 +625,31 @@ nba_prop_csv_dir <- function() {
         shift_stat = suppressWarnings(as.numeric(shift_logit)),
         n_stat = suppressWarnings(as.integer(n))
       )
+    scale_tbl <- tibble()
+    if (is.data.frame(stat_scale_tbl) &&
+        nrow(stat_scale_tbl) > 0L &&
+        all(c("stat", "shift_scale") %in% names(stat_scale_tbl))) {
+      scale_tbl <- as_tibble(stat_scale_tbl) %>%
+        transmute(
+          stat = tolower(as.character(stat)),
+          shift_scale = suppressWarnings(as.numeric(shift_scale))
+        ) %>%
+        filter(!is.na(stat), nzchar(stat), is.finite(shift_scale)) %>%
+        distinct(stat, .keep_all = TRUE)
+    }
     out <- as_tibble(df_eval) %>%
       left_join(b_tbl, by = c("stat", "minute_bucket")) %>%
-      left_join(s_tbl, by = "stat") %>%
+      left_join(s_tbl, by = "stat")
+    if (nrow(scale_tbl) > 0L) {
+      out <- out %>% left_join(scale_tbl, by = "stat")
+    }
+    if (!"shift_scale" %in% names(out)) out$shift_scale <- 1.0
+    out <- out %>%
       mutate(
+        shift_scale = ifelse(is.finite(shift_scale), pmin(pmax(shift_scale, 0), 1), 1.0),
         .use_bucket = !is.na(shift_bucket) & is.finite(shift_bucket) & !is.na(n_bucket) & n_bucket >= min_bucket_n,
         .use_stat = !.use_bucket & !is.na(shift_stat) & is.finite(shift_stat) & !is.na(n_stat) & n_stat >= min_stat_n,
-        shift_logit = ifelse(.use_bucket, shift_bucket, ifelse(.use_stat, shift_stat, 0))
+        shift_logit = ifelse(.use_bucket, shift_bucket, ifelse(.use_stat, shift_stat, 0)) * shift_scale
       )
     p0 <- suppressWarnings(as.numeric(out$pred))
     p1 <- p0
@@ -644,6 +662,65 @@ nba_prop_csv_dir <- function() {
     out$brier_base <- (p0 - y)^2
     out$brier_adj <- (p1 - y)^2
     out
+  }
+
+  .summarize_holdout <- function(df_rows) {
+    if (nrow(df_rows) == 0L) {
+      return(tibble(
+        holdout_n = 0L,
+        holdout_n_eff = NA_real_,
+        delta_logloss = NA_real_,
+        delta_brier = NA_real_,
+        holdout_odds_n = 0L,
+        base_pos_over_n = 0L,
+        base_pos_under_n = 0L,
+        adj_pos_over_n = 0L,
+        adj_pos_under_n = 0L,
+        base_ev_imbalance = NA_real_,
+        adj_ev_imbalance = NA_real_,
+        delta_ev_imbalance = NA_real_
+      ))
+    }
+    h <- as_tibble(df_rows) %>%
+      mutate(
+        over_odds = suppressWarnings(as.numeric(over_odds)),
+        under_odds = suppressWarnings(as.numeric(under_odds)),
+        .has_odds_pair = is.finite(over_odds) & is.finite(under_odds),
+        .w = pmax(suppressWarnings(as.numeric(fit_weight)), 0.01),
+        .ev_over_base = ifelse(.has_odds_pair, expected_value_units(pred, over_odds), NA_real_),
+        .ev_under_base = ifelse(.has_odds_pair, expected_value_units(1 - pred, under_odds), NA_real_),
+        .ev_over_adj = ifelse(.has_odds_pair, expected_value_units(pred_adj, over_odds), NA_real_),
+        .ev_under_adj = ifelse(.has_odds_pair, expected_value_units(1 - pred_adj, under_odds), NA_real_)
+      )
+    holdout_odds_n <- sum(h$.has_odds_pair, na.rm = TRUE)
+    base_pos_over_n <- sum(h$.has_odds_pair & h$.ev_over_base > 0, na.rm = TRUE)
+    base_pos_under_n <- sum(h$.has_odds_pair & h$.ev_under_base > 0, na.rm = TRUE)
+    adj_pos_over_n <- sum(h$.has_odds_pair & h$.ev_over_adj > 0, na.rm = TRUE)
+    adj_pos_under_n <- sum(h$.has_odds_pair & h$.ev_under_adj > 0, na.rm = TRUE)
+    base_ev_imbalance <- if (holdout_odds_n > 0L) {
+      abs(base_pos_over_n - base_pos_under_n) / holdout_odds_n
+    } else {
+      NA_real_
+    }
+    adj_ev_imbalance <- if (holdout_odds_n > 0L) {
+      abs(adj_pos_over_n - adj_pos_under_n) / holdout_odds_n
+    } else {
+      NA_real_
+    }
+    tibble(
+      holdout_n = as.integer(nrow(h)),
+      holdout_n_eff = sum(h$.w, na.rm = TRUE),
+      delta_logloss = ifelse(sum(h$.w, na.rm = TRUE) > 0, stats::weighted.mean(h$logloss_adj - h$logloss_base, h$.w, na.rm = TRUE), mean(h$logloss_adj - h$logloss_base, na.rm = TRUE)),
+      delta_brier = ifelse(sum(h$.w, na.rm = TRUE) > 0, stats::weighted.mean(h$brier_adj - h$brier_base, h$.w, na.rm = TRUE), mean(h$brier_adj - h$brier_base, na.rm = TRUE)),
+      holdout_odds_n = as.integer(holdout_odds_n),
+      base_pos_over_n = as.integer(base_pos_over_n),
+      base_pos_under_n = as.integer(base_pos_under_n),
+      adj_pos_over_n = as.integer(adj_pos_over_n),
+      adj_pos_under_n = as.integer(adj_pos_under_n),
+      base_ev_imbalance = suppressWarnings(as.numeric(base_ev_imbalance)),
+      adj_ev_imbalance = suppressWarnings(as.numeric(adj_ev_imbalance)),
+      delta_ev_imbalance = suppressWarnings(as.numeric(adj_ev_imbalance - base_ev_imbalance))
+    )
   }
 
   guard_enable <- exists("PROP_SIDE_BIAS_GUARD_ENABLE") && isTRUE(PROP_SIDE_BIAS_GUARD_ENABLE)
@@ -662,11 +739,17 @@ nba_prop_csv_dir <- function() {
   guard_max_dimb <- suppressWarnings(as.numeric(
     if (exists("PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE")) PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE else 0
   ))
+  guard_scale_grid <- suppressWarnings(as.numeric(
+    if (exists("PROP_SIDE_BIAS_GUARD_SCALE_GRID")) PROP_SIDE_BIAS_GUARD_SCALE_GRID else c(1.0, 0.75, 0.5, 0.35, 0.25, 0.15, 0.1)
+  ))
   if (!is.finite(holdout_days) || holdout_days < 1L) holdout_days <- 7L
   if (!is.finite(holdout_min_n) || holdout_min_n < 1L) holdout_min_n <- 80L
   if (!is.finite(guard_max_dll)) guard_max_dll <- 0
   if (!is.finite(guard_max_dbrier)) guard_max_dbrier <- 0
   if (!is.finite(guard_max_dimb)) guard_max_dimb <- 0
+  guard_scale_grid <- unique(guard_scale_grid[is.finite(guard_scale_grid) & guard_scale_grid > 0 & guard_scale_grid <= 1])
+  guard_scale_grid <- sort(guard_scale_grid, decreasing = TRUE)
+  if (length(guard_scale_grid) == 0L) guard_scale_grid <- c(1.0, 0.5, 0.25, 0.1)
 
   train_df <- work
   holdout_df <- work[0, , drop = FALSE]
@@ -688,6 +771,7 @@ nba_prop_csv_dir <- function() {
       holdout_n = as.integer(NA),
       delta_logloss = NA_real_,
       delta_brier = NA_real_,
+      guard_shift_scale = NA_real_,
       allow = TRUE,
       reason = "guard_disabled"
     )
@@ -699,6 +783,7 @@ nba_prop_csv_dir <- function() {
           holdout_n = 0L,
           delta_logloss = NA_real_,
           delta_brier = NA_real_,
+          guard_shift_scale = 0,
           allow = FALSE,
           reason = "no_train_rows"
         )
@@ -709,62 +794,143 @@ nba_prop_csv_dir <- function() {
           holdout_n = 0L,
           delta_logloss = NA_real_,
           delta_brier = NA_real_,
+          guard_shift_scale = 0,
           allow = FALSE,
           reason = "no_holdout_rows"
         )
       allowed_stats <- character()
     } else {
-      h <- .apply_shift_rows(holdout_df, bucket_tbl, stat_tbl) %>%
-        mutate(
-          over_odds = suppressWarnings(as.numeric(over_odds)),
-          under_odds = suppressWarnings(as.numeric(under_odds)),
-          .has_odds_pair = is.finite(over_odds) & is.finite(under_odds),
-          .w = pmax(suppressWarnings(as.numeric(fit_weight)), 0.01)
-        ) %>%
-        mutate(
-          .ev_over_base = ifelse(.has_odds_pair, expected_value_units(pred, over_odds), NA_real_),
-          .ev_under_base = ifelse(.has_odds_pair, expected_value_units(1 - pred, under_odds), NA_real_),
-          .ev_over_adj = ifelse(.has_odds_pair, expected_value_units(pred_adj, over_odds), NA_real_),
-          .ev_under_adj = ifelse(.has_odds_pair, expected_value_units(1 - pred_adj, under_odds), NA_real_)
-        ) %>%
-        group_by(stat) %>%
-        summarise(
-          holdout_n = n(),
-          holdout_n_eff = sum(.w, na.rm = TRUE),
-          delta_logloss = ifelse(sum(.w, na.rm = TRUE) > 0, stats::weighted.mean(logloss_adj - logloss_base, .w, na.rm = TRUE), mean(logloss_adj - logloss_base, na.rm = TRUE)),
-          delta_brier = ifelse(sum(.w, na.rm = TRUE) > 0, stats::weighted.mean(brier_adj - brier_base, .w, na.rm = TRUE), mean(brier_adj - brier_base, na.rm = TRUE)),
-          holdout_odds_n = sum(.has_odds_pair, na.rm = TRUE),
-          base_pos_over_n = sum(.has_odds_pair & .ev_over_base > 0, na.rm = TRUE),
-          base_pos_under_n = sum(.has_odds_pair & .ev_under_base > 0, na.rm = TRUE),
-          adj_pos_over_n = sum(.has_odds_pair & .ev_over_adj > 0, na.rm = TRUE),
-          adj_pos_under_n = sum(.has_odds_pair & .ev_under_adj > 0, na.rm = TRUE),
-          base_ev_imbalance = ifelse(holdout_odds_n > 0, abs(base_pos_over_n - base_pos_under_n) / holdout_odds_n, NA_real_),
-          adj_ev_imbalance = ifelse(holdout_odds_n > 0, abs(adj_pos_over_n - adj_pos_under_n) / holdout_odds_n, NA_real_),
-          delta_ev_imbalance = adj_ev_imbalance - base_ev_imbalance,
-          .groups = "drop"
+      split_holdout <- split(holdout_df, holdout_df$stat)
+      guard_rows <- lapply(as.character(all_target_tbl$stat), function(stat_name) {
+        stat_holdout <- as_tibble(split_holdout[[stat_name]] %||% tibble())
+        if (nrow(stat_holdout) == 0L) {
+          return(tibble(
+            stat = stat_name,
+            holdout_n = 0L,
+            holdout_n_eff = NA_real_,
+            delta_logloss = NA_real_,
+            delta_brier = NA_real_,
+            holdout_odds_n = 0L,
+            base_pos_over_n = 0L,
+            base_pos_under_n = 0L,
+            adj_pos_over_n = 0L,
+            adj_pos_under_n = 0L,
+            base_ev_imbalance = NA_real_,
+            adj_ev_imbalance = NA_real_,
+            delta_ev_imbalance = NA_real_,
+            guard_shift_scale = 0,
+            allow = FALSE,
+            reason = "no_holdout_rows"
+          ))
+        }
+        if (nrow(stat_holdout) < holdout_min_n) {
+          m <- .summarize_holdout(.apply_shift_rows(
+            stat_holdout,
+            bucket_tbl,
+            stat_tbl,
+            stat_scale_tbl = tibble(stat = stat_name, shift_scale = 1.0)
+          ))
+          return(m %>%
+                   mutate(
+                     stat = stat_name,
+                     guard_shift_scale = 0,
+                     allow = FALSE,
+                     reason = sprintf("insufficient_holdout_n(<%d)", holdout_min_n)
+                   ) %>%
+                   dplyr::select(stat, everything()))
+        }
+
+        scale_eval <- lapply(guard_scale_grid, function(sc) {
+          .summarize_holdout(.apply_shift_rows(
+            stat_holdout,
+            bucket_tbl,
+            stat_tbl,
+            stat_scale_tbl = tibble(stat = stat_name, shift_scale = sc)
+          )) %>%
+            mutate(guard_shift_scale = suppressWarnings(as.numeric(sc)))
+        })
+        eval_tbl <- bind_rows(scale_eval)
+        if (nrow(eval_tbl) == 0L) {
+          return(tibble(
+            stat = stat_name,
+            holdout_n = nrow(stat_holdout),
+            holdout_n_eff = NA_real_,
+            delta_logloss = NA_real_,
+            delta_brier = NA_real_,
+            holdout_odds_n = 0L,
+            base_pos_over_n = 0L,
+            base_pos_under_n = 0L,
+            adj_pos_over_n = 0L,
+            adj_pos_under_n = 0L,
+            base_ev_imbalance = NA_real_,
+            adj_ev_imbalance = NA_real_,
+            delta_ev_imbalance = NA_real_,
+            guard_shift_scale = 0,
+            allow = FALSE,
+            reason = "missing_holdout_metrics"
+          ))
+        }
+
+        eval_tbl <- eval_tbl %>%
+          mutate(
+            .imbalance_ok = ifelse(
+              holdout_odds_n > 0L,
+              is.finite(delta_ev_imbalance) & delta_ev_imbalance <= guard_max_dimb,
+              TRUE
+            ),
+            .pass = is.finite(delta_logloss) & is.finite(delta_brier) &
+              delta_logloss <= guard_max_dll &
+              delta_brier <= guard_max_dbrier &
+              .imbalance_ok
+          )
+        pass_tbl <- eval_tbl %>%
+          filter(.pass) %>%
+          arrange(desc(guard_shift_scale))
+
+        if (nrow(pass_tbl) > 0L) {
+          chosen <- pass_tbl[1, , drop = FALSE]
+          chosen_reason <- ifelse(
+            suppressWarnings(as.numeric(chosen$guard_shift_scale[[1]])) < 0.999999,
+            sprintf("pass_scaled(%.2f)", suppressWarnings(as.numeric(chosen$guard_shift_scale[[1]]))),
+            "pass"
+          )
+          return(chosen %>%
+                   mutate(
+                     stat = stat_name,
+                     allow = TRUE,
+                     reason = chosen_reason
+                   ) %>%
+                   dplyr::select(-.imbalance_ok, -.pass) %>%
+                   dplyr::select(stat, everything()))
+        }
+
+        full_tbl <- eval_tbl %>%
+          arrange(desc(guard_shift_scale))
+        chosen <- full_tbl[1, , drop = FALSE]
+        fail_reason <- dplyr::case_when(
+          !is.finite(chosen$delta_logloss[[1]]) | !is.finite(chosen$delta_brier[[1]]) ~ "missing_holdout_metrics",
+          chosen$delta_logloss[[1]] > guard_max_dll ~ sprintf("delta_logloss>%.6f", guard_max_dll),
+          chosen$delta_brier[[1]] > guard_max_dbrier ~ sprintf("delta_brier>%.6f", guard_max_dbrier),
+          chosen$holdout_odds_n[[1]] > 0L & !is.finite(chosen$delta_ev_imbalance[[1]]) ~ "missing_ev_imbalance",
+          chosen$holdout_odds_n[[1]] > 0L & chosen$delta_ev_imbalance[[1]] > guard_max_dimb ~ sprintf("delta_ev_imbalance>%.6f", guard_max_dimb),
+          TRUE ~ "no_nonworsening_scale"
         )
-      guard_tbl <- all_target_tbl %>%
-        left_join(h, by = "stat") %>%
+        chosen$guard_shift_scale <- 0
+        chosen %>%
+          mutate(
+            stat = stat_name,
+            allow = FALSE,
+            reason = fail_reason
+          ) %>%
+          dplyr::select(-.imbalance_ok, -.pass) %>%
+          dplyr::select(stat, everything())
+      })
+      guard_tbl <- bind_rows(guard_rows) %>%
         mutate(
           holdout_n = ifelse(is.na(holdout_n), 0L, as.integer(holdout_n)),
           holdout_odds_n = ifelse(is.na(holdout_odds_n), 0L, as.integer(holdout_odds_n)),
-          .imbalance_ok = ifelse(holdout_odds_n > 0L, is.finite(delta_ev_imbalance) & delta_ev_imbalance <= guard_max_dimb, TRUE),
-          allow = holdout_n >= holdout_min_n &
-            is.finite(delta_logloss) & is.finite(delta_brier) &
-            delta_logloss <= guard_max_dll &
-            delta_brier <= guard_max_dbrier &
-            .imbalance_ok,
-          reason = dplyr::case_when(
-            holdout_n < holdout_min_n ~ sprintf("insufficient_holdout_n(<%d)", holdout_min_n),
-            !is.finite(delta_logloss) | !is.finite(delta_brier) ~ "missing_holdout_metrics",
-            delta_logloss > guard_max_dll ~ sprintf("delta_logloss>%.6f", guard_max_dll),
-            delta_brier > guard_max_dbrier ~ sprintf("delta_brier>%.6f", guard_max_dbrier),
-            holdout_odds_n > 0L & !is.finite(delta_ev_imbalance) ~ "missing_ev_imbalance",
-            holdout_odds_n > 0L & delta_ev_imbalance > guard_max_dimb ~ sprintf("delta_ev_imbalance>%.6f", guard_max_dimb),
-            TRUE ~ "pass"
-          )
-        ) %>%
-        dplyr::select(-.imbalance_ok)
+          guard_shift_scale = ifelse(is.finite(guard_shift_scale), pmin(pmax(guard_shift_scale, 0), 1), 0)
+        )
       allowed_stats <- as.character(guard_tbl$stat[guard_tbl$allow %in% TRUE])
     }
   }
@@ -848,12 +1014,24 @@ nba_prop_csv_dir <- function() {
   allowed_stats <- allowed_stats[!is.na(allowed_stats) & nzchar(allowed_stats)]
   has_allowlist <- length(allowed_stats) > 0L
   guard_tbl <- as_tibble(profile$guard %||% tibble())
+  guard_scale_col <- if ("guard_shift_scale" %in% names(guard_tbl)) {
+    "guard_shift_scale"
+  } else if ("shift_scale" %in% names(guard_tbl)) {
+    "shift_scale"
+  } else {
+    NA_character_
+  }
   if (nrow(guard_tbl) > 0L && all(c("stat", "allow") %in% names(guard_tbl))) {
     guard_tbl <- guard_tbl %>%
       transmute(
         stat = tolower(as.character(stat)),
         side_bias_guard_allow = as.logical(allow),
-        side_bias_guard_reason = as.character(reason %||% "")
+        side_bias_guard_reason = as.character(reason %||% ""),
+        side_bias_guard_scale = if (!is.na(guard_scale_col)) {
+          suppressWarnings(as.numeric(.data[[guard_scale_col]]))
+        } else {
+          1.0
+        }
       )
   } else {
     guard_tbl <- tibble()
@@ -882,8 +1060,14 @@ nba_prop_csv_dir <- function() {
   }
   if (!"side_bias_guard_allow" %in% names(out)) out$side_bias_guard_allow <- NA
   if (!"side_bias_guard_reason" %in% names(out)) out$side_bias_guard_reason <- NA_character_
+  if (!"side_bias_guard_scale" %in% names(out)) out$side_bias_guard_scale <- NA_real_
   out <- out %>%
     mutate(
+      side_bias_guard_scale = ifelse(
+        is.finite(side_bias_guard_scale),
+        pmin(pmax(suppressWarnings(as.numeric(side_bias_guard_scale)), 0), 1),
+        1.0
+      ),
       side_bias_guard_allow = ifelse(
         is.na(side_bias_guard_allow),
         .stat_allowed,
@@ -896,7 +1080,7 @@ nba_prop_csv_dir <- function() {
       ),
       .use_bucket = side_bias_guard_allow & !is.na(shift_bucket) & is.finite(shift_bucket) & !is.na(n_bucket) & n_bucket >= min_bucket_n,
       .use_stat = side_bias_guard_allow & !.use_bucket & !is.na(shift_stat) & is.finite(shift_stat) & !is.na(n_stat) & n_stat >= min_stat_n,
-      side_bias_shift_logit = ifelse(.use_bucket, shift_bucket, ifelse(.use_stat, shift_stat, 0)),
+      side_bias_shift_logit = ifelse(.use_bucket, shift_bucket, ifelse(.use_stat, shift_stat, 0)) * side_bias_guard_scale,
       side_bias_n = ifelse(.use_bucket, n_bucket, ifelse(.use_stat, n_stat, NA_integer_)),
       side_bias_shift_source = ifelse(!side_bias_guard_allow, "guard_blocked", ifelse(.use_bucket, "bucket", ifelse(.use_stat, "stat", "none")))
     )
@@ -1540,13 +1724,91 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
   injuries
 }
 
+## Apply post-gating slope recalibration in logit space.
+## Corrects compressed calibration slopes (e.g., 0.57 for points → target 1.0).
+## Parameters: logit_corrected = intercept + slope * logit(p)
+.apply_slope_recalibration <- function(prob_over, stat_type) {
+  if (!isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE)) return(prob_over)
+  params <- if (exists("SLOPE_RECAL_PARAMS")) SLOPE_RECAL_PARAMS else list()
+  if (length(params) == 0) return(prob_over)
+
+  p <- clamp_probability(prob_over)
+  st <- tolower(trimws(as.character(stat_type)))
+  out <- p
+
+  for (i in seq_along(p)) {
+    s <- st[min(i, length(st))]
+    par <- params[[s]]
+    if (is.null(par)) next
+    slope <- as.numeric(par$slope %||% 1.0)
+    intercept <- as.numeric(par$intercept %||% 0.0)
+    if (!is.finite(slope) || !is.finite(intercept)) next
+    if (slope == 1.0 && intercept == 0.0) next
+    logit_p <- qlogis(p[i])
+    if (!is.finite(logit_p)) next
+    out[i] <- plogis(intercept + slope * logit_p)
+  }
+  clamp_probability(out)
+}
+
+## Remap prop event_ids to schedule game_ids using normalized team-name matching.
+## Returns props with event_id/game_id overwritten to schedule IDs where teams match.
+.align_prop_ids_by_teams <- function(props, schedule) {
+  if (is.null(props) || nrow(props) == 0) return(props)
+  if (is.null(schedule) || !is.data.frame(schedule) || nrow(schedule) == 0) return(props)
+  if (!all(c("home_team", "away_team") %in% names(props))) return(props)
+  if (!all(c("game_id", "home_team", "away_team") %in% names(schedule))) return(props)
+
+  norm_team <- function(x) {
+    x <- toupper(trimws(as.character(x %||% NA_character_)))
+    if (exists("nba_team_to_abbrev", mode = "function")) {
+      vapply(x, function(v) {
+        if (is.na(v) || !nzchar(v)) return(NA_character_)
+        tryCatch(nba_team_to_abbrev(v), error = function(e) v)
+      }, character(1), USE.NAMES = FALSE)
+    } else {
+      x
+    }
+  }
+
+  sched_map <- schedule %>%
+    transmute(
+      .sched_gid = as.character(game_id),
+      .sched_home = norm_team(home_team),
+      .sched_away = norm_team(away_team)
+    ) %>%
+    filter(!is.na(.sched_home), !is.na(.sched_away)) %>%
+    distinct(.sched_home, .sched_away, .keep_all = TRUE)
+
+  if (nrow(sched_map) == 0) return(props)
+
+  props$.prop_home <- norm_team(props$home_team)
+  props$.prop_away <- norm_team(props$away_team)
+
+  props <- props %>%
+    left_join(sched_map, by = c(".prop_home" = ".sched_home", ".prop_away" = ".sched_away")) %>%
+    mutate(
+      event_id = ifelse(!is.na(.sched_gid), .sched_gid, event_id),
+      game_id  = ifelse(!is.na(.sched_gid), .sched_gid, game_id)
+    ) %>%
+    dplyr::select(-any_of(c(".prop_home", ".prop_away", ".sched_gid")))
+
+  n_aligned <- sum(!is.na(props$event_id))
+  if (n_aligned > 0) {
+    attr(props, "event_ids_aligned") <- TRUE
+    log_info("Aligned %d/%d prop rows to schedule IDs by team-name matching", n_aligned, nrow(props))
+  }
+  props
+}
+
 ## Load player prop lines from sportsbooks via web scraping.
 ## Attempts each source in MARKET_PRIORITY order.
 safe_load_lines <- function(date = Sys.Date(),
                             force_refresh = FALSE,
                             event_ids = NULL,
                             allow_empty = FALSE,
-                            live_mode = FALSE) {
+                            live_mode = FALSE,
+                            schedule = NULL) {
   date <- as.Date(date)
   log_info("Loading prop lines for %s", date)
   allow_empty_effective <- isTRUE(allow_empty) || (!is.na(date) && date > as.Date(Sys.Date()))
@@ -1613,8 +1875,19 @@ safe_load_lines <- function(date = Sys.Date(),
       id_aligned <- isTRUE(attr(cached, "event_ids_aligned"))
       if (nrow(filtered) > 0 || id_aligned) {
         cached <- filtered
+      } else if (!is.null(schedule) && is.data.frame(schedule) && nrow(schedule) > 0) {
+        cached <- .align_prop_ids_by_teams(cached, schedule)
+        keep2 <- rep(FALSE, nrow(cached))
+        if ("event_id" %in% names(cached)) keep2 <- keep2 | (as.character(cached$event_id) %in% ids)
+        if ("game_id" %in% names(cached)) keep2 <- keep2 | (as.character(cached$game_id) %in% ids)
+        filtered2 <- cached[keep2, , drop = FALSE]
+        if (nrow(filtered2) > 0) {
+          cached <- filtered2
+        } else {
+          log_debug("Cached prop IDs not aligned to schedule IDs; retaining cache rows for name-based matching")
+        }
       } else {
-        log_warn("Cached prop IDs not aligned to schedule IDs; retaining cache rows for name-based matching")
+        log_debug("Cached prop IDs not aligned to schedule IDs; retaining cache rows for name-based matching")
       }
     }
     .cohere_prop_line_metadata(
@@ -1709,8 +1982,16 @@ safe_load_lines <- function(date = Sys.Date(),
       id_aligned <- isTRUE(attr(lines, "event_ids_aligned"))
       if (nrow(filtered) > 0 || id_aligned) {
         lines <- filtered
+      } else if (!is.null(schedule) && is.data.frame(schedule) && nrow(schedule) > 0) {
+        lines <- .align_prop_ids_by_teams(lines, schedule)
+        filtered2 <- lines %>% filter(event_id %in% ids | game_id %in% ids)
+        if (nrow(filtered2) > 0) {
+          lines <- filtered2
+        } else {
+          log_debug("Prop source IDs not aligned to schedule IDs; retaining rows for name-based matching")
+        }
       } else {
-        log_warn("Prop source IDs not aligned to schedule IDs; retaining rows for name-based matching")
+        log_debug("Prop source IDs not aligned to schedule IDs; retaining rows for name-based matching")
       }
     }
     lines <- .cohere_prop_line_metadata(
@@ -2606,6 +2887,14 @@ simulate_game_nb <- function(player_rates,
           prob_under_recal = blended_prob_under
         )
     }
+    ## Post-gating slope recalibration (disabled by default; SLOPE_RECAL_ENABLE=FALSE)
+    if (isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE)) {
+      prop_probs <- prop_probs %>%
+        mutate(
+          prob_over_recal = .apply_slope_recalibration(prob_over_recal, stat_type),
+          prob_under_recal = 1 - prob_over_recal
+        )
+    }
     if (is.finite(pending_shrinkage_target) &&
         pending_shrinkage_target > effective_shrinkage &&
         effective_shrinkage < 1) {
@@ -2969,6 +3258,22 @@ live_seconds_remaining <- function(period = NA_integer_,
              ))
   }
 
+  .safe_max_num <- function(x) {
+    v <- suppressWarnings(as.numeric(x))
+    if (!any(is.finite(v))) return(NA_real_)
+    max(v[is.finite(v)], na.rm = TRUE)
+  }
+  .first_non_empty_chr <- function(x) {
+    v <- trimws(as.character(x %||% NA_character_))
+    v <- v[!is.na(v) & nzchar(v)]
+    if (length(v) == 0L) NA_character_ else v[[1]]
+  }
+  .last_non_empty_chr <- function(x) {
+    v <- trimws(as.character(x %||% NA_character_))
+    v <- v[!is.na(v) & nzchar(v)]
+    if (length(v) == 0L) NA_character_ else v[[length(v)]]
+  }
+
   ps <- player_state %>%
     mutate(
       player_id = as.character(player_id %||% NA_character_),
@@ -2978,7 +3283,48 @@ live_seconds_remaining <- function(period = NA_integer_,
       current_assists = suppressWarnings(as.numeric(current_assists %||% assists %||% ast %||% 0)),
       minutes_played = suppressWarnings(as.numeric(minutes_played %||% minutes %||% min %||% 0)),
       status = tolower(as.character(status %||% "active"))
+    ) %>%
+    mutate(
+      player_id = trimws(player_id),
+      player_id = ifelse(!nzchar(player_id), NA_character_, player_id),
+      player_name = trimws(player_name),
+      .name_norm = .normalize_name(player_name),
+      .name_norm = ifelse(!is.na(.name_norm) & nzchar(.name_norm), .name_norm, NA_character_),
+      .entity_key = case_when(
+        !is.na(player_id) ~ paste0("id:", player_id),
+        !is.na(.name_norm) ~ paste0("name:", .name_norm),
+        TRUE ~ NA_character_
+      )
+    ) %>%
+    filter(!is.na(.entity_key)) %>%
+    group_by(.entity_key) %>%
+    summarise(
+      player_id = .first_non_empty_chr(player_id),
+      player_name = .first_non_empty_chr(player_name),
+      .name_norm = .first_non_empty_chr(.name_norm),
+      current_points = .safe_max_num(current_points),
+      current_rebounds = .safe_max_num(current_rebounds),
+      current_assists = .safe_max_num(current_assists),
+      minutes_played = .safe_max_num(minutes_played),
+      status = .last_non_empty_chr(status),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      status = dplyr::coalesce(status, "active")
     )
+
+  if (nrow(ps) == 0) {
+    return(player_rates %>%
+             transmute(
+               player_id = as.character(player_id),
+               player_name = as.character(player_name),
+               current_points = 0,
+               current_rebounds = 0,
+               current_assists = 0,
+               minutes_played = pmax(projected_minutes * elapsed_fraction, 0),
+               status = "active"
+             ))
+  }
 
   # Join by id first, then by normalized name fallback.
   id_join <- player_rates %>%
@@ -3090,7 +3436,8 @@ live_seconds_remaining <- function(period = NA_integer_,
       force_refresh = TRUE,
       event_ids = live_ids,
       allow_empty = TRUE,
-      live_mode = TRUE
+      live_mode = TRUE,
+      schedule = sched
     ),
     error = function(e) {
       log_warn("Late live prop refresh failed: %s", conditionMessage(e))
@@ -3241,7 +3588,8 @@ live_seconds_remaining <- function(period = NA_integer_,
       force_refresh = TRUE,
       event_ids = ids,
       allow_empty = TRUE,
-      live_mode = isTRUE(live_mode)
+      live_mode = isTRUE(live_mode),
+      schedule = sched
     ),
     error = function(e) {
       log_warn("Late active-slate prop refresh failed: %s", conditionMessage(e))
@@ -3379,13 +3727,33 @@ simulate_live_game_state <- function(player_rates,
   away_score <- suppressWarnings(as.numeric(gs$away_score %||% 0))
   score_diff <- home_score - away_score
 
-  elapsed_minutes <- pmax(elapsed_frac * 48, 1)
-  combined_ppm <- (home_score + away_score) / elapsed_minutes
-  base_ppm <- if (exists("LIVE_BASE_PPM")) LIVE_BASE_PPM else (230 / 48)
-  pace_factor <- pmax(pmin(combined_ppm / base_ppm, 1.15), 0.85)
+  .norm_team <- function(x) {
+    out <- as.character(x %||% NA_character_)
+    if (exists(".normalize_runtime_team_abbrev", mode = "function")) {
+      out <- .normalize_runtime_team_abbrev(out)
+    }
+    out <- toupper(trimws(as.character(out)))
+    out[!nzchar(out)] <- NA_character_
+    out
+  }
+  home_team_norm <- .norm_team(home_team)
+  away_team_norm <- .norm_team(away_team)
+  home_team_norm <- if (length(home_team_norm) > 0) home_team_norm[[1]] else NA_character_
+  away_team_norm <- if (length(away_team_norm) > 0) away_team_norm[[1]] else NA_character_
 
-  home_context <- if (score_diff < 0) 1.03 else if (score_diff > 0) 0.98 else 1.00
-  away_context <- if (score_diff > 0) 1.03 else if (score_diff < 0) 0.98 else 1.00
+  elapsed_minutes <- pmax(elapsed_frac * 48, 1)
+  observed_combined_ppm <- (home_score + away_score) / elapsed_minutes
+  base_ppm <- if (exists("LIVE_BASE_PPM")) LIVE_BASE_PPM else (230 / 48)
+  pace_obs_weight <- pmax(pmin((elapsed_minutes - 6) / 30, 1), 0)
+  anchored_combined_ppm <- base_ppm + pace_obs_weight * (observed_combined_ppm - base_ppm)
+  blowout_pressure <- pmin(pmax((abs(score_diff) - 10) / 20, 0), 1)
+  blowout_damp <- 1 - (0.08 * blowout_pressure * pmax(rem_frac, 0))
+  combined_ppm <- anchored_combined_ppm * blowout_damp
+  pace_factor <- pmax(pmin(combined_ppm / base_ppm, 1.12), 0.88)
+
+  context_shift <- 0.02 + (0.03 * pmin(abs(score_diff) / 18, 1) * pmin(elapsed_frac / 0.75, 1))
+  home_context <- if (score_diff < 0) (1 + context_shift) else if (score_diff > 0) (1 - context_shift) else 1.00
+  away_context <- if (score_diff > 0) (1 + context_shift) else if (score_diff < 0) (1 - context_shift) else 1.00
 
   foul_home <- suppressWarnings(as.numeric(gs$team_fouls_home %||% NA_real_))
   foul_away <- suppressWarnings(as.numeric(gs$team_fouls_away %||% NA_real_))
@@ -3401,10 +3769,13 @@ simulate_live_game_state <- function(player_rates,
   }
 
   player_live <- .normalize_live_player_state(player_state, player_rates, elapsed_fraction = elapsed_frac)
+  player_state_rows_unique <- as.integer(nrow(player_live))
   work <- player_rates %>%
     left_join(player_live, by = c("player_id", "player_name")) %>%
     mutate(
       team = as.character(team),
+      team_norm = .norm_team(team),
+      has_live_boxscore = !is.na(current_points) | !is.na(current_rebounds) | !is.na(current_assists) | !is.na(minutes_played),
       current_points = pmax(coalesce(current_points, 0), 0),
       current_rebounds = pmax(coalesce(current_rebounds, 0), 0),
       current_assists = pmax(coalesce(current_assists, 0), 0),
@@ -3428,8 +3799,8 @@ simulate_live_game_state <- function(player_rates,
       mu_rem_reb = (1 - obs_weight) * pre_mu_rem_reb + obs_weight * obs_mu_rem_reb,
       mu_rem_ast = (1 - obs_weight) * pre_mu_rem_ast + obs_weight * obs_mu_rem_ast,
       team_adj = case_when(
-        !is.na(team) & team == home_team ~ home_context * foul_adj_home,
-        !is.na(team) & team == away_team ~ away_context * foul_adj_away,
+        !is.na(team_norm) & !is.na(home_team_norm) & team_norm == home_team_norm ~ home_context * foul_adj_home,
+        !is.na(team_norm) & !is.na(away_team_norm) & team_norm == away_team_norm ~ away_context * foul_adj_away,
         TRUE ~ 1
       ),
       mu_rem_pts = pmax(mu_rem_pts * pace_factor * team_adj, 0),
@@ -3678,15 +4049,33 @@ simulate_live_game_state <- function(player_rates,
   for (i in seq_len(nrow(work))) {
     pid <- work$player_id[i]
     draws <- sim_list[[pid]][, "points"] - work$current_points[i]
-    if (identical(work$team[i], home_team)) home_rem <- home_rem + draws
-    if (identical(work$team[i], away_team)) away_rem <- away_rem + draws
+    if (identical(work$team_norm[i], home_team_norm)) home_rem <- home_rem + draws
+    if (identical(work$team_norm[i], away_team_norm)) away_rem <- away_rem + draws
   }
 
   # Residual guard for incomplete player coverage.
-  home_ppm <- home_score / elapsed_minutes
-  away_ppm <- away_score / elapsed_minutes
-  home_rem_base <- pmax(home_ppm * (sec_rem / 60), 0)
-  away_rem_base <- pmax(away_ppm * (sec_rem / 60), 0)
+  home_player_rows <- sum(work$team_norm == home_team_norm, na.rm = TRUE)
+  away_player_rows <- sum(work$team_norm == away_team_norm, na.rm = TRUE)
+  home_boxscore_match_rows <- sum(work$team_norm == home_team_norm & dplyr::coalesce(work$has_live_boxscore, FALSE), na.rm = TRUE)
+  away_boxscore_match_rows <- sum(work$team_norm == away_team_norm & dplyr::coalesce(work$has_live_boxscore, FALSE), na.rm = TRUE)
+  home_pre_full <- sum(work$mu_pts[work$team_norm == home_team_norm], na.rm = TRUE)
+  away_pre_full <- sum(work$mu_pts[work$team_norm == away_team_norm], na.rm = TRUE)
+  if (!is.finite(home_pre_full)) home_pre_full <- 0
+  if (!is.finite(away_pre_full)) away_pre_full <- 0
+  combined_rem_base <- pmax(combined_ppm * (sec_rem / 60), 0)
+  observed_total <- pmax(home_score + away_score, 0)
+  observed_home_share <- if (observed_total > 0) home_score / observed_total else NA_real_
+  prior_total <- home_pre_full + away_pre_full
+  prior_home_share <- if (prior_total > 0) home_pre_full / prior_total else 0.5
+  share_weight <- pmax(pmin(elapsed_frac, 0.9), 0.25)
+  home_share <- dplyr::coalesce(
+    share_weight * observed_home_share + (1 - share_weight) * prior_home_share,
+    prior_home_share,
+    0.5
+  )
+  home_share <- pmax(pmin(home_share, 0.70), 0.30)
+  home_rem_base <- combined_rem_base * home_share
+  away_rem_base <- combined_rem_base * (1 - home_share)
   home_resid <- pmax(home_rem_base - mean(home_rem, na.rm = TRUE), 0)
   away_resid <- pmax(away_rem_base - mean(away_rem, na.rm = TRUE), 0)
   if (home_resid > 0) home_rem <- home_rem + rpois(n_sim, lambda = home_resid)
@@ -3707,6 +4096,16 @@ simulate_live_game_state <- function(player_rates,
     p90_away_final = suppressWarnings(as.numeric(stats::quantile(final_away, 0.90, names = FALSE, na.rm = TRUE))),
     expected_total_final = suppressWarnings(as.numeric(mean(final_home + final_away, na.rm = TRUE))),
     expected_margin_home = suppressWarnings(as.numeric(mean(final_home - final_away, na.rm = TRUE))),
+    observed_combined_ppm = suppressWarnings(as.numeric(observed_combined_ppm)),
+    anchored_combined_ppm = suppressWarnings(as.numeric(anchored_combined_ppm)),
+    pace_factor_live = suppressWarnings(as.numeric(pace_factor)),
+    blowout_damp = suppressWarnings(as.numeric(blowout_damp)),
+    home_player_rows = as.integer(home_player_rows),
+    away_player_rows = as.integer(away_player_rows),
+    home_boxscore_match_rows = as.integer(home_boxscore_match_rows),
+    away_boxscore_match_rows = as.integer(away_boxscore_match_rows),
+    home_boxscore_match_rate = ifelse(home_player_rows > 0, home_boxscore_match_rows / home_player_rows, NA_real_),
+    away_boxscore_match_rate = ifelse(away_player_rows > 0, away_boxscore_match_rows / away_player_rows, NA_real_),
     period = suppressWarnings(as.integer(period)),
     seconds_remaining = suppressWarnings(as.numeric(sec_rem)),
     score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
@@ -3745,6 +4144,7 @@ simulate_live_game_state <- function(player_rates,
     seconds_remaining = sec_rem,
     player_state_available = isTRUE(player_state_available),
     player_state_rows = as.integer(player_state_rows),
+    player_state_rows_unique = as.integer(player_state_rows_unique),
     live_prop_blocker_reason = as.character(live_prop_blocker_reason %||% NA_character_)
   )
 }
@@ -4329,7 +4729,8 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
       force_refresh = isTRUE(force_refresh),
       event_ids = event_ids,
       allow_empty = TRUE,
-      live_mode = isTRUE(live_mode)
+      live_mode = isTRUE(live_mode),
+      schedule = sched
     )
     if (is.null(lines)) lines <- tibble()
 
@@ -4603,7 +5004,8 @@ score_games_today <- function(date = Sys.Date(),
     force_refresh = isTRUE(force_refresh),
     event_ids = active_event_ids,
     allow_empty = isTRUE(live_mode),
-    live_mode = isTRUE(live_mode)
+    live_mode = isTRUE(live_mode),
+    schedule = schedule
   )
   if (is.null(prop_lines)) prop_lines <- tibble()
   prop_lines_loaded_utc <- Sys.time()
@@ -5239,6 +5641,7 @@ score_games_today <- function(date = Sys.Date(),
       game_result$live_player_summary <- live_result$live_player_summary
       game_result$live_seconds_remaining <- live_result$seconds_remaining %||% NA_real_
       game_result$live_boxscore_rows <- as.integer(live_result$player_state_rows %||% live_boxscore_rows %||% 0L)
+      game_result$live_boxscore_rows_unique <- as.integer(live_result$player_state_rows_unique %||% live_result$player_state_rows %||% live_boxscore_rows %||% 0L)
       game_result$live_boxscore_available <- isTRUE(live_result$player_state_available)
       game_result$live_prop_blocker_reason <- as.character(live_result$live_prop_blocker_reason %||% NA_character_)
       if (!isTRUE(game_result$live_boxscore_available)) {

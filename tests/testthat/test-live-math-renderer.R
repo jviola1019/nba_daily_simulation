@@ -83,6 +83,52 @@ test_that("live odds parity gate suppresses untrusted live prop odds rows", {
   expect_true(length(out$blockers) >= 1L)
 })
 
+test_that("live odds parity gate suppresses prop rows when boxscore-team match coverage is below threshold", {
+  skip_if_not(exists(".assess_live_odds_parity", mode = "function"))
+
+  old_enforce <- if (exists("LIVE_ODDS_PARITY_ENFORCE", inherits = TRUE)) get("LIVE_ODDS_PARITY_ENFORCE", envir = .GlobalEnv) else TRUE
+  old_age <- if (exists("LIVE_ODDS_PARITY_MAX_AGE_MIN", inherits = TRUE)) get("LIVE_ODDS_PARITY_MAX_AGE_MIN", envir = .GlobalEnv) else 5
+  old_cov <- if (exists("LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE", inherits = TRUE)) get("LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE", envir = .GlobalEnv) else 0.75
+  on.exit({
+    assign("LIVE_ODDS_PARITY_ENFORCE", old_enforce, envir = .GlobalEnv)
+    assign("LIVE_ODDS_PARITY_MAX_AGE_MIN", old_age, envir = .GlobalEnv)
+    assign("LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE", old_cov, envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("LIVE_ODDS_PARITY_ENFORCE", TRUE, envir = .GlobalEnv)
+  assign("LIVE_ODDS_PARITY_MAX_AGE_MIN", 5, envir = .GlobalEnv)
+  assign("LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE", 0.75, envir = .GlobalEnv)
+
+  live_df <- tibble::tibble(
+    game_id = "g1",
+    live_type = "player_prop_live",
+    bookmaker = "Draft Kings",
+    source = "draftkings_scrape",
+    age_minutes = 2,
+    is_stale = FALSE
+  )
+  results <- list(
+    results = list(
+      g1 = list(
+        game_id = "g1",
+        live_boxscore_available = TRUE,
+        live_team_projection = tibble::tibble(
+          home_boxscore_match_rate = 0.60,
+          away_boxscore_match_rate = 0.55
+        )
+      )
+    )
+  )
+
+  out <- .assess_live_odds_parity(live_df, results = results, ref_time = Sys.time())
+  expect_equal(nrow(as_tibble(out$table)), 0L)
+  rep <- as_tibble(out$report)
+  prop <- rep[rep$domain == "player_prop_live", , drop = FALSE]
+  expect_equal(as.integer(prop$rows_total[[1]]), 1L)
+  expect_equal(as.integer(prop$rows_boxscore_cov_ok[[1]]), 0L)
+  expect_equal(as.integer(prop$rows_kept[[1]]), 0L)
+  expect_true(length(out$blockers) >= 1L)
+})
+
 test_that("late live prop refresh overlays only live-event rows deterministically", {
   skip_if_not(exists(".refresh_live_event_prop_lines_late", mode = "function"))
 
@@ -103,7 +149,7 @@ test_that("late live prop refresh overlays only live-event rows deterministicall
   assign("LIVE_IN_GAME_REFRESH_PROPS_LATE", TRUE, envir = .GlobalEnv)
 
   calls <- list()
-  assign("safe_load_lines", function(date, force_refresh = FALSE, event_ids = NULL, allow_empty = FALSE, live_mode = FALSE) {
+  assign("safe_load_lines", function(date, force_refresh = FALSE, event_ids = NULL, allow_empty = FALSE, live_mode = FALSE, schedule = NULL) {
     calls <<- append(calls, list(list(date = as.Date(date), force_refresh = force_refresh, event_ids = as.character(event_ids), allow_empty = allow_empty, live_mode = live_mode)))
     tibble::tibble(
       event_id = "g_live",
@@ -169,7 +215,7 @@ test_that("late active-slate prop refresh overlays scheduled rows on no-live sla
 
   assign("ACTIVE_SLATE_REFRESH_PROPS_LATE", TRUE, envir = .GlobalEnv)
   calls <- list()
-  assign("safe_load_lines", function(date, force_refresh = FALSE, event_ids = NULL, allow_empty = FALSE, live_mode = FALSE) {
+  assign("safe_load_lines", function(date, force_refresh = FALSE, event_ids = NULL, allow_empty = FALSE, live_mode = FALSE, schedule = NULL) {
     calls <<- append(calls, list(list(date = as.Date(date), force_refresh = force_refresh, event_ids = as.character(event_ids), live_mode = live_mode)))
     tibble::tibble(
       event_id = c("g1", "g2"),
@@ -537,6 +583,153 @@ test_that("simulate_live_game_state applies team context asymmetrically by score
   expect_true(is.finite(home_exp))
   expect_true(is.finite(away_exp))
   expect_gt(away_exp, home_exp)
+})
+
+test_that(".normalize_live_player_state deduplicates duplicate player boxscore rows deterministically", {
+  skip_if_not(exists(".normalize_live_player_state", mode = "function"))
+
+  player_rates <- data.frame(
+    player_id = c("p1", "p2"),
+    player_name = c("Dup Tester", "Name Match"),
+    team = c("BOS", "LAL"),
+    projected_minutes = c(32, 30),
+    mu_pts = c(22, 18),
+    mu_reb = c(6, 5),
+    mu_ast = c(4, 6),
+    theta_pts = c(8, 8),
+    theta_reb = c(6, 6),
+    theta_ast = c(5, 5),
+    stringsAsFactors = FALSE
+  )
+
+  player_state <- data.frame(
+    player_id = c("p1", "p1", NA),
+    player_name = c("Dup Tester", "Dup Tester", "Name Match"),
+    current_points = c(9, 11, 7),
+    current_rebounds = c(3, 4, 2),
+    current_assists = c(2, 3, 5),
+    minutes_played = c(11, 14, 12),
+    status = c("active", "active", "active"),
+    stringsAsFactors = FALSE
+  )
+
+  out <- .normalize_live_player_state(player_state, player_rates, elapsed_fraction = 0.5)
+  expect_equal(nrow(out), 2L)
+  p1 <- out[out$player_id == "p1", , drop = FALSE]
+  expect_equal(nrow(p1), 1L)
+  expect_equal(as.numeric(p1$current_points[[1]]), 11)
+  expect_equal(as.numeric(p1$current_rebounds[[1]]), 4)
+  expect_equal(as.numeric(p1$minutes_played[[1]]), 14)
+  expect_true(any(as.character(out$player_name) == "Name Match"))
+})
+
+test_that("simulate_live_game_state aligns matchup teams via normalization for boxscore coverage", {
+  skip_if_not(exists("simulate_live_game_state", mode = "function"))
+
+  set.seed(123)
+  player_rates <- data.frame(
+    player_id = c("h1", "a1"),
+    player_name = c("Home Full Name", "Away Full Name"),
+    team = c("Boston Celtics", "Los Angeles Lakers"),
+    projected_minutes = c(34, 34),
+    mu_pts = c(24, 22),
+    mu_reb = c(7, 8),
+    mu_ast = c(6, 5),
+    theta_pts = c(8, 8),
+    theta_reb = c(6, 6),
+    theta_ast = c(5, 5),
+    stringsAsFactors = FALSE
+  )
+  game_state <- data.frame(
+    game_id = "g_norm",
+    home_team = "BOS",
+    away_team = "LAL",
+    home_score = 76,
+    away_score = 70,
+    period = 3,
+    clock_display = "06:30",
+    stringsAsFactors = FALSE
+  )
+  player_state <- data.frame(
+    player_id = c("h1", "a1"),
+    player_name = c("Home Full Name", "Away Full Name"),
+    current_points = c(18, 16),
+    current_rebounds = c(5, 6),
+    current_assists = c(4, 3),
+    minutes_played = c(24, 23),
+    status = c("active", "active"),
+    stringsAsFactors = FALSE
+  )
+
+  out <- simulate_live_game_state(
+    player_rates = player_rates,
+    home_team = "BOS",
+    away_team = "LAL",
+    game_state = game_state,
+    player_state = player_state,
+    n_sim = 1500L
+  )
+
+  expect_equal(nrow(out$live_team_projection), 1L)
+  tp <- out$live_team_projection[1, , drop = FALSE]
+  expect_gte(as.numeric(tp$home_boxscore_match_rows[[1]]), 1)
+  expect_gte(as.numeric(tp$away_boxscore_match_rows[[1]]), 1)
+  expect_gt(as.numeric(tp$home_boxscore_match_rate[[1]]), 0)
+  expect_gt(as.numeric(tp$away_boxscore_match_rate[[1]]), 0)
+})
+
+test_that("simulate_live_game_state dampens early blowout pace to avoid unrealistic team finals", {
+  skip_if_not(exists("simulate_live_game_state", mode = "function"))
+
+  set.seed(99)
+  player_rates <- data.frame(
+    player_id = c("h1", "h2", "a1", "a2"),
+    player_name = c("H1", "H2", "A1", "A2"),
+    team = c("BOS", "BOS", "LAL", "LAL"),
+    projected_minutes = c(34, 30, 34, 30),
+    mu_pts = c(26, 18, 24, 17),
+    mu_reb = c(7, 6, 8, 6),
+    mu_ast = c(5, 4, 6, 4),
+    theta_pts = c(8, 8, 8, 8),
+    theta_reb = c(6, 6, 6, 6),
+    theta_ast = c(5, 5, 5, 5),
+    stringsAsFactors = FALSE
+  )
+  game_state <- data.frame(
+    game_id = "g_blowout",
+    home_team = "BOS",
+    away_team = "LAL",
+    home_score = 40,
+    away_score = 18,
+    period = 1,
+    clock_display = "00:30",
+    stringsAsFactors = FALSE
+  )
+  player_state <- data.frame(
+    player_id = c("h1", "h2", "a1", "a2"),
+    player_name = c("H1", "H2", "A1", "A2"),
+    current_points = c(12, 8, 7, 4),
+    current_rebounds = c(3, 2, 2, 1),
+    current_assists = c(2, 1, 2, 1),
+    minutes_played = c(10, 10, 10, 10),
+    status = c("active", "active", "active", "active"),
+    stringsAsFactors = FALSE
+  )
+
+  out <- simulate_live_game_state(
+    player_rates = player_rates,
+    home_team = "BOS",
+    away_team = "LAL",
+    game_state = game_state,
+    player_state = player_state,
+    n_sim = 2000L
+  )
+
+  tp <- out$live_team_projection[1, , drop = FALSE]
+  base_ppm <- if (exists("LIVE_BASE_PPM")) LIVE_BASE_PPM else (230 / 48)
+  expect_lt(as.numeric(tp$pace_factor_live[[1]]), as.numeric(tp$observed_combined_ppm[[1]]) / base_ppm)
+  expect_lt(as.numeric(tp$expected_home_final[[1]]), 150)
+  expect_lt(as.numeric(tp$expected_total_final[[1]]), 245)
 })
 
 test_that("simulate_live_game_state disables live player props when live boxscore is unavailable", {

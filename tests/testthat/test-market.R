@@ -354,3 +354,25 @@ test_that("recommendation freshness guard can be disabled and does not filter li
   expect_false(any(grepl("Old Player", out_enabled$selection, fixed = TRUE)))
   expect_true(any(out_enabled$scope == "live"))
 })
+
+## =============================================================================
+## Freshness coherence tests
+## =============================================================================
+
+test_that("RECOMMENDATION_MAX_AGE_MINUTES aligns with ODDS_STALENESS_TTL_MINUTES", {
+  max_age <- if (exists("RECOMMENDATION_MAX_AGE_MINUTES")) RECOMMENDATION_MAX_AGE_MINUTES else NA_real_
+  stale_ttl <- if (exists("ODDS_STALENESS_TTL_MINUTES")) ODDS_STALENESS_TTL_MINUTES else NA_real_
+  skip_if(is.na(max_age) || is.na(stale_ttl), "Config vars not loaded")
+  expect_equal(as.numeric(max_age), as.numeric(stale_ttl),
+               info = "RECOMMENDATION_MAX_AGE_MINUTES should equal ODDS_STALENESS_TTL_MINUTES")
+})
+
+test_that("freshness guard config is internally consistent", {
+  skip_if(!exists("RECOMMENDATION_REQUIRE_FRESH_LINES"), "RECOMMENDATION_REQUIRE_FRESH_LINES not set")
+  expect_true(isTRUE(RECOMMENDATION_REQUIRE_FRESH_LINES))
+
+  max_age <- if (exists("RECOMMENDATION_MAX_AGE_MINUTES")) RECOMMENDATION_MAX_AGE_MINUTES else NA_real_
+  skip_if(is.na(max_age), "RECOMMENDATION_MAX_AGE_MINUTES not set")
+  expect_true(is.finite(max_age) && max_age > 0,
+              info = "RECOMMENDATION_MAX_AGE_MINUTES must be a positive finite number")
+})

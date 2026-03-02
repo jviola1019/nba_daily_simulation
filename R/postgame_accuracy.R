@@ -1538,13 +1538,31 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
         source = if ("source" %in% names(.)) as.character(source) else NA_character_,
         bookmaker = if ("bookmaker" %in% names(.)) tolower(as.character(bookmaker)) else NA_character_
       )
+    team_resolved <- team_resolved %>%
+      mutate(
+        .tm_pred = if ("blended_prob_over" %in% names(.)) suppressWarnings(as.numeric(blended_prob_over)) else NA_real_,
+        .tm_mkt = if ("market_prob_over" %in% names(.)) suppressWarnings(as.numeric(market_prob_over)) else NA_real_,
+        .tm_actual = as.numeric(actual_over)
+      )
     team_market_quality_by_market <- team_resolved %>%
       group_by(market_type) %>%
       summarise(
         resolved_rows = n(),
         distinct_games = dplyr::n_distinct(as.character(game_id %||% event_id %||% "")),
+        model_brier = ifelse(sum(!is.na(.tm_pred) & !is.na(.tm_actual)) >= 10,
+          mean((.tm_pred[!is.na(.tm_pred) & !is.na(.tm_actual)] - .tm_actual[!is.na(.tm_pred) & !is.na(.tm_actual)])^2),
+          NA_real_),
+        market_brier = ifelse(sum(!is.na(.tm_mkt) & !is.na(.tm_actual)) >= 10,
+          mean((.tm_mkt[!is.na(.tm_mkt) & !is.na(.tm_actual)] - .tm_actual[!is.na(.tm_mkt) & !is.na(.tm_actual)])^2),
+          NA_real_),
+        model_accuracy = ifelse(sum(!is.na(.tm_pred) & !is.na(.tm_actual)) >= 10,
+          mean((.tm_pred[!is.na(.tm_pred) & !is.na(.tm_actual)] >= 0.5) == (.tm_actual[!is.na(.tm_pred) & !is.na(.tm_actual)] == 1)),
+          NA_real_),
+        delta_brier = ifelse(!is.na(model_brier) & !is.na(market_brier),
+          model_brier - market_brier, NA_real_),
         .groups = "drop"
       ) %>%
+      dplyr::select(-any_of(c(".tm_pred", ".tm_mkt", ".tm_actual"))) %>%
       arrange(desc(resolved_rows), market_type)
     team_market_quality_by_source <- team_resolved %>%
       count(source, name = "resolved_rows") %>%
