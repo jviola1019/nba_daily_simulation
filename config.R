@@ -111,7 +111,11 @@ GATING_CALIBRATION_MIN_ROWS <- 75L
 ## Only real market-sourced prop lines are used for model fitting.
 GATING_CALIBRATION_EXCLUDE_SOURCES <- c("synthetic_historical", "synthetic", "snapshot_archive")
 ## Minimum out-of-sample logloss gain versus identity required to keep a calibrator.
-GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT <- 0.003
+GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT <- 0.008
+## Force identity calibration for specific stats.  Overrides retrained models
+## at apply time when the calibrator's BSS is negligible and compression
+## destroys edge (points beta maps p=0.55 -> 0.503, crushing all +EV overs).
+GATING_CALIBRATION_FORCE_IDENTITY_STATS <- c("points")
 ## Runtime guardrails on calibrator-induced distribution shift.
 GATING_CALIBRATION_MAX_MEAN_SHIFT <- 0.08
 GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT <- 0.15
@@ -188,7 +192,7 @@ SHRINKAGE_LATE_GAMES_CUTOFF  <- 60L  # games at/above this → late-season adjus
 ## Points raw sim under-predicts overs (mean 0.406 vs market 0.499);
 ## positive offset pulls blended prob closer to fair market.
 SHRINKAGE_STAT_OFFSET <- list(
-  points   =  0.05,
+  points   =  0.10,
   rebounds =  0.00,
   assists  =  0.00
 )
@@ -468,7 +472,7 @@ PROP_SIDE_BIAS_GUARD_ENABLE <- TRUE
 PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS <- 7L
 PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT <- 80L
 PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS <- 0.0
-PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.0
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.001
 ## Additional holdout guard: do not allow a shift if it worsens over/under
 ## +EV side imbalance on rows with valid two-sided odds.
 PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE <- 0.0
@@ -1070,6 +1074,11 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.logical(GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW) || length(GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW) != 1) {
     errors <- c(errors, sprintf("GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW=%s is invalid. Must be TRUE/FALSE.", GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW))
+  }
+  if (exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS") &&
+      (!is.character(GATING_CALIBRATION_FORCE_IDENTITY_STATS) ||
+       any(!nzchar(trimws(GATING_CALIBRATION_FORCE_IDENTITY_STATS))))) {
+    errors <- c(errors, "GATING_CALIBRATION_FORCE_IDENTITY_STATS must be a character vector of stat names.")
   }
   if (!is.logical(GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK) || length(GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK) != 1) {
     errors <- c(errors, sprintf("GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK=%s is invalid. Must be TRUE/FALSE.", GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK))

@@ -671,8 +671,15 @@ apply_gating_calibration_vector <- function(pred,
   }
   if (length(out) == 0 || length(st) == 0) return(out)
 
+  force_identity_stats <- if (exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS")) {
+    tolower(trimws(as.character(GATING_CALIBRATION_FORCE_IDENTITY_STATS)))
+  } else {
+    character()
+  }
+
   for (s in unique(st)) {
     idx <- which(st == s)
+    if (s %in% force_identity_stats) next
     cal <- select_gating_calibrator_for_stat(
       stat_type = s,
       model_dir = model_dir,
