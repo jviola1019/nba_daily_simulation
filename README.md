@@ -70,10 +70,17 @@ Live loop output:
 
 Live loop parity behavior (strict):
 - actionable live odds rows are shown only when parity checks pass
-  - player props: fresh + DraftKings-aligned source/book + synchronized live boxscore
+  - player props: fresh + DraftKings-aligned source/book + synchronized live boxscore + minimum boxscore team-match coverage
   - team markets: fresh + ESPN/DraftKings-aligned source/book
 - if parity fails, live odds rows are suppressed and the page automatically falls back to projection-only live panels (team/player projected finals)
 - this logic is applied in live rendering only; it does not alter daily pregame/evaluation outputs
+
+Live loop performance controls (for 60-second automation):
+- `LIVE_REFRESH_SECONDS` (default `60`) controls HTML refresh + loop interval
+- `LIVE_SIMULATION_COUNT` (default `4000`) controls live simulation trials (independent from daily `SIMULATION_COUNT`)
+- `LIVE_LOOP_FORCE_REFRESH` (default `FALSE`) allows cache-aware cycles instead of hard-refreshing every pass
+- `ODDS_CACHE_TTL_MINUTES_LIVE` (default `5`) controls live line cache reuse window
+- `LIVE_ODDS_PARITY_MAX_AGE_MIN` and `LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE` enforce fail-closed live actionability
 
 Nightly output retention mode:
 - default: writes to `output/nightly_latest` (overwrites latest artifacts)
