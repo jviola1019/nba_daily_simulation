@@ -112,6 +112,8 @@ args <- commandArgs(trailingOnly = TRUE)
   root <- .LIVE_LOOP_PROJECT_ROOT %||% getwd()
   cfg <- file.path(root, "config.R")
   util <- file.path(root, "R", "nba_utils.R")
+  data_validation <- file.path(root, "R", "data_validation.R")
+  id_registry <- file.path(root, "R", "id_registry.R")
   espn <- file.path(root, "R", "espn_scoreboard.R")
   metrics <- file.path(root, "NBAmetrics.R")
   logging <- file.path(root, "R", "logging.R")
@@ -122,6 +124,8 @@ args <- commandArgs(trailingOnly = TRUE)
   source(cfg)
   if (file.exists(espn)) tryCatch(source(espn), error = function(e) invisible(NULL))
   if (file.exists(util)) tryCatch(source(util), error = function(e) invisible(NULL))
+  if (file.exists(data_validation)) tryCatch(source(data_validation), error = function(e) invisible(NULL))
+  if (file.exists(id_registry)) tryCatch(source(id_registry), error = function(e) invisible(NULL))
   if (file.exists(logging)) tryCatch(source(logging), error = function(e) invisible(NULL))
   if (file.exists(metrics)) tryCatch(source(metrics), error = function(e) invisible(NULL))
   if (file.exists(prop_api)) tryCatch(source(prop_api), error = function(e) invisible(NULL))
@@ -133,7 +137,7 @@ args <- commandArgs(trailingOnly = TRUE)
 run_live_loop_once <- function(run_date = Sys.Date(),
                                output_path = NULL,
                                refresh_seconds = NULL,
-                               force_refresh = TRUE,
+                               force_refresh = NULL,
                                scorer_fn = NULL,
                                renderer_fn = NULL,
                                quiet = FALSE,
@@ -149,7 +153,13 @@ run_live_loop_once <- function(run_date = Sys.Date(),
   if (is.null(refresh_seconds) || is.na(suppressWarnings(as.integer(refresh_seconds)))) {
     refresh_seconds <- as.integer(LIVE_REFRESH_SECONDS %||% 60L)
   }
+  if (is.null(force_refresh)) {
+    force_refresh <- isTRUE(get0("LIVE_LOOP_FORCE_REFRESH", ifnotfound = FALSE))
+  }
   refresh_seconds <- max(15L, as.integer(refresh_seconds))
+  live_n_sim <- suppressWarnings(as.integer(get0("LIVE_SIMULATION_COUNT", ifnotfound = SIMULATION_COUNT)))
+  if (!is.finite(live_n_sim) || live_n_sim < 1000L) live_n_sim <- suppressWarnings(as.integer(SIMULATION_COUNT))
+  if (!is.finite(live_n_sim) || live_n_sim < 1000L) live_n_sim <- 4000L
   if (is.null(runtime_context_cache_ttl_sec) || !is.finite(suppressWarnings(as.numeric(runtime_context_cache_ttl_sec)))) {
     runtime_context_cache_ttl_sec <- suppressWarnings(as.numeric(LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS %||% 900))
   }
@@ -164,7 +174,7 @@ run_live_loop_once <- function(run_date = Sys.Date(),
     scorer_fn = scorer_fn,
     base_args = list(
       date = run_date,
-      n_sim = SIMULATION_COUNT,
+      n_sim = live_n_sim,
       force_refresh = isTRUE(force_refresh),
       live_mode = TRUE,
       hide_finished = LIVE_HIDE_FINISHED_GAMES
@@ -220,6 +230,7 @@ run_live_loop_once <- function(run_date = Sys.Date(),
     sprintf("run_date=%s", as.character(run_date)),
     sprintf("output_path=%s", as.character(output_path)),
     sprintf("refresh_seconds=%d", as.integer(refresh_seconds)),
+    sprintf("n_sim=%d", as.integer(live_n_sim)),
     sprintf("force_refresh=%s", as.character(isTRUE(force_refresh))),
     sprintf("live_rows=%d", as.integer(live_table_rows)),
     "scoring_scope=only_live_games",
@@ -308,7 +319,7 @@ run_live_loop <- function(run_date = Sys.Date(),
       run_date = run_date,
       output_path = output_path,
       refresh_seconds = interval_seconds,
-      force_refresh = TRUE,
+      force_refresh = NULL,
       quiet = quiet,
       runtime_context_cache = runtime_context_cache,
       runtime_context_cache_ttl_sec = cache_ttl_sec

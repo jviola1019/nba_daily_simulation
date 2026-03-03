@@ -609,7 +609,8 @@ test_that("Tab navigation has no duplicate panels", {
   fx <- .read_latest_html_fixture()
 
   nav_nodes <- xml2::xml_find_all(fx$doc, "//nav[contains(@class, 'tabs')]")
-  expect_lte(length(nav_nodes), 1L, info = "At most one <nav class='tabs'> element")
+  expect_true(length(nav_nodes) <= 1L,
+              info = "At most one <nav class='tabs'> element")
 
   tab_buttons <- xml2::xml_find_all(fx$doc, "//button[contains(@class, 'tab')][@data-panel]")
   panel_ids <- xml2::xml_attr(tab_buttons, "data-panel")

@@ -65,7 +65,7 @@ if (getRversion() >= "4.5.0") {
 SIMULATION_COUNT <- 10000L
 
 ## Half-life (in games) for exponential decay when weighting recent performances.
-FORM_HALFLIFE_GAMES <- 10
+FORM_HALFLIFE_GAMES <- 8
 
 ## Prior dispersion for negative binomial.  NA = estimate from data.
 DISPERSION_PRIOR <- NA
@@ -183,6 +183,15 @@ SHRINKAGE_EARLY_SEASON_ADJ <- 0.10   # < SHRINKAGE_EARLY_GAMES_CUTOFF games: tru
 SHRINKAGE_LATE_SEASON_ADJ  <- -0.10  # >= SHRINKAGE_LATE_GAMES_CUTOFF games: trust model more
 SHRINKAGE_EARLY_GAMES_CUTOFF <- 20L  # games below this → early-season adjustment
 SHRINKAGE_LATE_GAMES_CUTOFF  <- 60L  # games at/above this → late-season adjustment
+## Per-stat shrinkage offset (added to effective_shrinkage for specific stat types).
+## Negative = trust model more for that stat; positive = trust market more.
+## Points raw sim under-predicts overs (mean 0.406 vs market 0.499);
+## positive offset pulls blended prob closer to fair market.
+SHRINKAGE_STAT_OFFSET <- list(
+  points   =  0.05,
+  rebounds =  0.00,
+  assists  =  0.00
+)
 
 ## =============================================================================
 ## KELLY CRITERION & STAKING
@@ -343,8 +352,8 @@ MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
 
 ## Team-market ingestion behavior: stop after first successful configured
 ## source (config defaults to ESPN first) to avoid unnecessary paid-API calls
-## and reduce live-run latency. Set FALSE only when explicitly auditing merges.
-TEAM_MARKETS_STOP_ON_FIRST_SUCCESS <- TRUE
+## and reduce live-run latency. FALSE = try all sources and combine for full coverage.
+TEAM_MARKETS_STOP_ON_FIRST_SUCCESS <- FALSE
 
 ## Standard deviation for Normal team total simulation
 TEAM_TOTAL_SD <- 12.0
@@ -469,13 +478,17 @@ PROP_SIDE_BIAS_GUARD_SCALE_GRID <- c(1.0, 0.75, 0.5, 0.35, 0.25, 0.15, 0.1)
 ## Applies a Platt-style logistic correction to published probabilities
 ## to address compressed calibration slopes (0.47-0.79 vs ideal 1.0).
 ## Disabled by default; enable after measuring slopes on resolved data.
-SLOPE_RECAL_ENABLE <- FALSE
+SLOPE_RECAL_ENABLE <- FALSE   # disabled: amplifies under-skew when raw model under-predicts overs
+## Damping factor for slope correction (0=no correction, 1=full inverse).
+## 0.60 means 60% of the full inverse correction is applied.
+SLOPE_RECAL_DAMPING <- 0.60
 ## Per-stat slope/intercept overrides (logit space: logit_corrected = intercept + slope * logit(p)).
-## Set via the audit calibration slope measurements. A slope of 1.0 and intercept of 0.0 = no change.
+## Derived from audit measured slopes (2026-02-28): points=0.557, assists=0.743, rebounds=0.795.
+## Correction formula: slope = 1 + damping*(1/measured - 1), intercept = damping*(-meas_int/meas_slope).
 SLOPE_RECAL_PARAMS <- list(
-  points   = list(slope = 1.0, intercept = 0.0),
-  rebounds = list(slope = 1.0, intercept = 0.0),
-  assists  = list(slope = 1.0, intercept = 0.0)
+  points   = list(slope = 1.478, intercept = 0.081),
+  rebounds = list(slope = 1.155, intercept = 0.056),
+  assists  = list(slope = 1.208, intercept = 0.017)
 )
 
 ## =============================================================================
@@ -558,6 +571,7 @@ PUBLISH_MIN_BACKTEST_RESOLVED <- 25L
 ## State B: research-only publish (execution disabled)
 ## State C: hard-fail (structural integrity failure)
 PUBLISH_REQUIRED_GAME_COVERAGE_PCT <- 0.95
+PUBLISH_SMALL_SLATE_MAX <- 6L   # slates with <= N games allow 1 incomplete
 PUBLISH_PRIMARY_BOOKS <- c("draftkings", "fanduel", "betmgm", "caesars")
 PUBLISH_BENCHMARK_BOOK <- "draftkings"
 PUBLISH_REQUIRE_BENCHMARK_BOOK <- TRUE
@@ -1076,6 +1090,14 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
       any(as.numeric(SHRINKAGE_TEAM_MARKETS_BY_TYPE) < 0 | as.numeric(SHRINKAGE_TEAM_MARKETS_BY_TYPE) > 1)) {
     errors <- c(errors, "SHRINKAGE_TEAM_MARKETS_BY_TYPE must be numeric values in [0,1].")
   }
+  if (exists("SHRINKAGE_STAT_OFFSET") && is.list(SHRINKAGE_STAT_OFFSET)) {
+    for (.so_stat in names(SHRINKAGE_STAT_OFFSET)) {
+      .so_val <- suppressWarnings(as.numeric(SHRINKAGE_STAT_OFFSET[[.so_stat]]))
+      if (is.na(.so_val) || .so_val < -0.15 || .so_val > 0.15) {
+        errors <- c(errors, sprintf("SHRINKAGE_STAT_OFFSET$%s=%s is invalid. Must be in [-0.15, 0.15].", .so_stat, .so_val))
+      }
+    }
+  }
   if (!is.character(PROP_B2B_CONTEXT_MODE) || length(PROP_B2B_CONTEXT_MODE) != 1 ||
       !tolower(trimws(PROP_B2B_CONTEXT_MODE)) %in% c("adjacent_days", "day_only")) {
     errors <- c(errors, sprintf("PROP_B2B_CONTEXT_MODE='%s' is invalid. Must be adjacent_days/day_only.", PROP_B2B_CONTEXT_MODE))
@@ -1259,6 +1281,22 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (CALIBRATION_METHOD == "ensemble" && !file.exists(ENSEMBLE_CALIBRATION_FILE)) {
     warnings <- c(warnings, sprintf("ENSEMBLE_CALIBRATION_FILE '%s' not found. Calibration will be identity.",
                                     ENSEMBLE_CALIBRATION_FILE))
+  }
+  if (exists("SLOPE_RECAL_ENABLE") && !is.logical(SLOPE_RECAL_ENABLE)) {
+    errors <- c(errors, "SLOPE_RECAL_ENABLE must be TRUE/FALSE.")
+  }
+  if (exists("SLOPE_RECAL_DAMPING")) {
+    if (!is.numeric(SLOPE_RECAL_DAMPING) || SLOPE_RECAL_DAMPING < 0 || SLOPE_RECAL_DAMPING > 1) {
+      errors <- c(errors, sprintf("SLOPE_RECAL_DAMPING=%s is invalid. Must be in [0,1].", SLOPE_RECAL_DAMPING))
+    }
+  }
+  if (exists("SLOPE_RECAL_PARAMS") && is.list(SLOPE_RECAL_PARAMS)) {
+    for (.sr_stat in names(SLOPE_RECAL_PARAMS)) {
+      .sr_p <- SLOPE_RECAL_PARAMS[[.sr_stat]]
+      if (!is.list(.sr_p) || !all(c("slope", "intercept") %in% names(.sr_p))) {
+        errors <- c(errors, sprintf("SLOPE_RECAL_PARAMS$%s must have 'slope' and 'intercept'.", .sr_stat))
+      }
+    }
   }
   if (!nzchar(ODDS_API_KEY)) {
     infos <- c(infos,

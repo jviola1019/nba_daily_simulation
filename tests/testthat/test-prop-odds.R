@@ -10,6 +10,86 @@ test_that("scrape_prop_lines exists as a function", {
   expect_true(exists("scrape_prop_lines", mode = "function"))
 })
 
+test_that(".prop_supplement_missing_market_rows fills missing matchup stats without overriding primary rows", {
+  skip_if_not(exists(".prop_supplement_missing_market_rows", mode = "function"))
+
+  primary <- tibble::tibble(
+    event_id = c("evt1", "evt1", "evt1", "evt2"),
+    game_id = c("evt1", "evt1", "evt1", "evt2"),
+    commence_time_utc = rep("2099-12-25T00:00:00Z", 4),
+    home_team = c("Los Angeles Lakers", "Los Angeles Lakers", "Los Angeles Lakers", "Los Angeles Clippers"),
+    away_team = c("Boston Celtics", "Boston Celtics", "Boston Celtics", "New Orleans Pelicans"),
+    player_id = NA_character_,
+    player_name = c("Test One", "Test One", "Test One", "Test Two"),
+    team = c("BOS", "BOS", "BOS", "NOP"),
+    stat_type = c("points", "rebounds", "assists", "points"),
+    line = c(24.5, 8.5, 5.5, 18.5),
+    odds_over = c(-110, -110, -110, -112),
+    odds_under = c(-110, -110, -110, -108),
+    bookmaker = "DraftKings",
+    last_update_utc = "2099-12-24T23:00:00Z",
+    source = "bettingpros_scrape"
+  )
+
+  supplemental <- tibble::tibble(
+    event_id = c("rw_1", "rw_1", "rw_1"),
+    game_id = c("rw_1", "rw_1", "rw_1"),
+    commence_time_utc = rep("2099-12-25T00:00:00Z", 3),
+    home_team = rep("LA Clippers", 3),
+    away_team = rep("NOP", 3),
+    player_id = NA_character_,
+    player_name = rep("Test Two", 3),
+    team = rep("NOP", 3),
+    stat_type = c("points", "rebounds", "assists"),
+    line = c(18.5, 7.5, 4.5),
+    odds_over = c(-112, -110, -105),
+    odds_under = c(-108, -110, -115),
+    bookmaker = "DraftKings",
+    last_update_utc = "2099-12-24T23:01:00Z",
+    source = "rotowire_scrape"
+  )
+
+  out <- .prop_supplement_missing_market_rows(primary, supplemental)
+  expect_true(is.data.frame(out))
+  expect_equal(as.integer(attr(out, "supplement_rows_added")), 2L)
+
+  game2 <- out %>%
+    dplyr::filter(
+      toupper(as.character(home_team)) %in% c("LAC", "LA CLIPPERS", "LOS ANGELES CLIPPERS"),
+      toupper(as.character(away_team)) %in% c("NOP", "NEW ORLEANS PELICANS")
+    )
+  expect_true(all(c("points", "rebounds", "assists") %in% tolower(as.character(game2$stat_type))))
+  expect_equal(nrow(game2 %>% dplyr::filter(tolower(stat_type) == "points")), 1L)
+})
+
+test_that(".prop_supplement_missing_market_rows is no-op when required stats are already present", {
+  skip_if_not(exists(".prop_supplement_missing_market_rows", mode = "function"))
+
+  primary <- tibble::tibble(
+    event_id = "evt_full",
+    game_id = "evt_full",
+    commence_time_utc = "2099-12-25T00:00:00Z",
+    home_team = "BOS",
+    away_team = "MIA",
+    player_id = NA_character_,
+    player_name = c("Player X", "Player X", "Player X"),
+    team = "BOS",
+    stat_type = c("points", "rebounds", "assists"),
+    line = c(25.5, 8.5, 5.5),
+    odds_over = c(-110, -110, -110),
+    odds_under = c(-110, -110, -110),
+    bookmaker = "DraftKings",
+    last_update_utc = "2099-12-24T23:00:00Z",
+    source = "bettingpros_scrape"
+  )
+  supplemental <- primary %>% dplyr::mutate(source = "rotowire_scrape")
+
+  out <- .prop_supplement_missing_market_rows(primary, supplemental)
+  expect_equal(nrow(out), nrow(primary))
+  expect_equal(as.integer(attr(out, "supplement_rows_added")), 0L)
+  expect_equal(as.integer(attr(out, "supplement_missing_after")), 0L)
+})
+
 test_that("scrape_prop_lines returns NULL gracefully with no sources", {
   ## Force only unavailable sources to ensure graceful empty return.
   old_key <- Sys.getenv("ODDS_API_KEY")

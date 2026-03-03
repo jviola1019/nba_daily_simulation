@@ -329,13 +329,18 @@ test_that("prop side-bias guard allows non-worsening stat and blocks worsening s
   g_reb <- prof$guard[prof$guard$stat == "rebounds", , drop = FALSE]
   expect_equal(nrow(g_pts), 1L)
   expect_equal(nrow(g_reb), 1L)
+  expect_true("guard_shift_scale" %in% names(prof$guard))
+  expect_true(is.finite(as.numeric(g_pts$guard_shift_scale[[1]])))
+  expect_gt(as.numeric(g_pts$guard_shift_scale[[1]]), 0)
+  expect_lte(as.numeric(g_pts$guard_shift_scale[[1]]), 1)
+  expect_equal(as.numeric(g_reb$guard_shift_scale[[1]]), 0)
   expect_true(isTRUE(g_pts$allow[[1]]))
   expect_false(isTRUE(g_reb$allow[[1]]))
   expect_true("points" %in% prof$allowed_stats)
   expect_false("rebounds" %in% prof$allowed_stats)
 })
 
-test_that("prop side-bias guard blocks stat when EV side-imbalance worsens on holdout", {
+test_that("prop side-bias guard selects scaled shift when full shift worsens EV imbalance", {
   skip_if_not(exists(".build_prop_side_bias_profile", mode = "function"))
 
   tmp <- tempfile(fileext = ".csv")
@@ -413,10 +418,61 @@ test_that("prop side-bias guard blocks stat when EV side-imbalance worsens on ho
   expect_true(is.finite(as.numeric(g_reb$delta_logloss[[1]])))
   expect_lte(as.numeric(g_reb$delta_logloss[[1]]), 0.0)
   expect_true(is.finite(as.numeric(g_reb$delta_ev_imbalance[[1]])))
-  expect_gt(as.numeric(g_reb$delta_ev_imbalance[[1]]), 0.0)
-  expect_false(isTRUE(g_reb$allow[[1]]))
-  expect_match(as.character(g_reb$reason[[1]]), "^delta_ev_imbalance>")
-  expect_false("rebounds" %in% prof$allowed_stats)
+  expect_lte(as.numeric(g_reb$delta_ev_imbalance[[1]]), 0.0)
+  expect_true(isTRUE(g_reb$allow[[1]]))
+  expect_match(as.character(g_reb$reason[[1]]), "^pass_scaled\\(")
+  expect_true(is.finite(as.numeric(g_reb$guard_shift_scale[[1]])))
+  expect_gt(as.numeric(g_reb$guard_shift_scale[[1]]), 0.0)
+  expect_lt(as.numeric(g_reb$guard_shift_scale[[1]]), 1.0)
+  expect_true("rebounds" %in% prof$allowed_stats)
+})
+
+test_that("apply prop side-bias adjustment respects per-stat guard shift scale", {
+  skip_if_not(exists(".apply_prop_side_bias_adjustment", mode = "function"))
+
+  profile <- list(
+    enabled = TRUE,
+    allowed_stats = c("points"),
+    guard = tibble::tibble(
+      stat = "points",
+      allow = TRUE,
+      reason = "pass_scaled(0.50)",
+      guard_shift_scale = 0.50
+    ),
+    bucket = tibble::tibble(
+      stat = "points",
+      minute_bucket = "<18",
+      n = 200L,
+      shift_logit = 0.20
+    ),
+    stat = tibble::tibble(
+      stat = "points",
+      minute_bucket = "all",
+      n = 300L,
+      shift_logit = 0.20
+    )
+  )
+
+  prop_df <- tibble::tibble(
+    player_id = "p1",
+    stat = "points",
+    prob_over_model_for_blend = 0.40,
+    projected_minutes = 15
+  )
+
+  out <- .apply_prop_side_bias_adjustment(
+    prop_df = prop_df,
+    player_rates = NULL,
+    profile = profile,
+    prob_col = "prob_over_model_for_blend"
+  )
+
+  expect_equal(nrow(out), 1L)
+  expect_true(isTRUE(out$side_bias_guard_allow[[1]]))
+  expect_equal(as.character(out$side_bias_shift_source[[1]]), "bucket")
+  expect_equal(as.numeric(out$side_bias_guard_scale[[1]]), 0.50, tolerance = 1e-9)
+  expect_equal(as.numeric(out$side_bias_shift_logit[[1]]), 0.10, tolerance = 1e-9)
+  expect_gt(as.numeric(out$prob_over_model_for_blend[[1]]), 0.40)
 })
 
 test_that("apply prop side-bias adjustment uses bucket/stat gates deterministically", {
@@ -1181,6 +1237,16 @@ test_that("live path prob_over_recal falls back to blended_prob_over when calibr
       assign("apply_gating_calibration_vector", orig_fn, envir = .GlobalEnv)
     }, add = TRUE)
   }
+  ## Also disable slope recal so prob_over_recal truly falls back to blended
+  old_slope_enable <- get0("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+  assign("SLOPE_RECAL_ENABLE", FALSE, envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_slope_enable)) {
+      if (exists("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+    } else {
+      assign("SLOPE_RECAL_ENABLE", old_slope_enable, envir = .GlobalEnv)
+    }
+  }, add = TRUE)
 
   set.seed(42)
   fx <- .mk_live_fixtures(n_games = 65L)
@@ -1198,4 +1264,107 @@ test_that("live path prob_over_recal falls back to blended_prob_over when calibr
   expect_equal(lpp$prob_over_recal, lpp$blended_prob_over,
     info = "Without gating calibration, prob_over_recal should equal blended_prob_over",
     tolerance = 1e-9)
+})
+
+## =============================================================================
+## Slope recalibration tests
+## =============================================================================
+
+test_that(".apply_slope_recalibration with identity params returns input unchanged", {
+  skip_if_not(exists(".apply_slope_recalibration", mode = "function"))
+  old_enable <- get0("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+  old_params <- get0("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_enable)) { if (exists("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_ENABLE", old_enable, envir = .GlobalEnv)
+    if (is.null(old_params)) { if (exists("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)) rm("SLOPE_RECAL_PARAMS", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_PARAMS", old_params, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("SLOPE_RECAL_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("SLOPE_RECAL_PARAMS", list(
+    points = list(slope = 1.0, intercept = 0.0),
+    rebounds = list(slope = 1.0, intercept = 0.0),
+    assists = list(slope = 1.0, intercept = 0.0)
+  ), envir = .GlobalEnv)
+
+  input <- c(0.30, 0.50, 0.70, 0.45, 0.55)
+  stats <- c("points", "rebounds", "assists", "points", "assists")
+  result <- .apply_slope_recalibration(input, stats)
+  expect_equal(result, input, tolerance = 1e-6)
+})
+
+test_that(".apply_slope_recalibration decompresses probabilities with slope > 1", {
+  skip_if_not(exists(".apply_slope_recalibration", mode = "function"))
+  old_enable <- get0("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+  old_params <- get0("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_enable)) { if (exists("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_ENABLE", old_enable, envir = .GlobalEnv)
+    if (is.null(old_params)) { if (exists("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)) rm("SLOPE_RECAL_PARAMS", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_PARAMS", old_params, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("SLOPE_RECAL_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("SLOPE_RECAL_PARAMS", list(
+    points = list(slope = 1.5, intercept = 0.05)
+  ), envir = .GlobalEnv)
+
+  ## 0.50 in logit space is 0; slope*0 + intercept = 0.05; plogis(0.05) ≈ 0.5125
+  result <- .apply_slope_recalibration(0.50, "points")
+  expect_true(result > 0.50, info = "Positive intercept should push 0.50 up")
+  expect_true(abs(result - 0.5125) < 0.001)
+
+  ## Probabilities < 0.50 should be pushed further below (decompressed)
+  result_low <- .apply_slope_recalibration(0.35, "points")
+  expect_true(result_low < 0.35, info = "Slope>1 should decompress p<0.5 further from center")
+
+  ## Probabilities > 0.50 should be pushed further above (decompressed)
+  result_high <- .apply_slope_recalibration(0.65, "points")
+  expect_true(result_high > 0.65, info = "Slope>1 should decompress p>0.5 further from center")
+})
+
+test_that(".apply_slope_recalibration clamps near 0 and 1", {
+  skip_if_not(exists(".apply_slope_recalibration", mode = "function"))
+  old_enable <- get0("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+  old_params <- get0("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_enable)) { if (exists("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_ENABLE", old_enable, envir = .GlobalEnv)
+    if (is.null(old_params)) { if (exists("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)) rm("SLOPE_RECAL_PARAMS", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_PARAMS", old_params, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("SLOPE_RECAL_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("SLOPE_RECAL_PARAMS", list(
+    points = list(slope = 2.0, intercept = 0.10)
+  ), envir = .GlobalEnv)
+
+  ## Very extreme inputs should remain bounded
+  result_low <- .apply_slope_recalibration(0.001, "points")
+  result_high <- .apply_slope_recalibration(0.999, "points")
+  expect_true(result_low > 0, info = "Result must be > 0")
+  expect_true(result_high < 1, info = "Result must be < 1")
+  expect_true(result_low < result_high, info = "Monotonicity preserved")
+})
+
+test_that(".apply_slope_recalibration ignores unknown stat types", {
+  skip_if_not(exists(".apply_slope_recalibration", mode = "function"))
+  old_enable <- get0("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+  old_params <- get0("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_enable)) { if (exists("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_ENABLE", old_enable, envir = .GlobalEnv)
+    if (is.null(old_params)) { if (exists("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)) rm("SLOPE_RECAL_PARAMS", envir = .GlobalEnv) }
+    else assign("SLOPE_RECAL_PARAMS", old_params, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("SLOPE_RECAL_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("SLOPE_RECAL_PARAMS", list(
+    points = list(slope = 1.5, intercept = 0.05)
+  ), envir = .GlobalEnv)
+
+  ## "threes" is not in params — should pass through unchanged
+  result <- .apply_slope_recalibration(0.50, "threes")
+  expect_equal(result, 0.50, tolerance = 1e-6)
 })

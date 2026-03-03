@@ -1985,8 +1985,8 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
 
   out <- bind_rows(batches) %>%
     distinct(
-      event_id, game_id, market_type, side, line, odds,
-      bookmaker, source, .keep_all = TRUE
+      event_id, game_id, market_type, side, line,
+      bookmaker, .keep_all = TRUE
     )
 
   keep_all_books <- if (exists("INCLUDE_ALL_BOOKMAKER_LINES")) {

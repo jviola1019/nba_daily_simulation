@@ -376,3 +376,19 @@ test_that("freshness guard config is internally consistent", {
   expect_true(is.finite(max_age) && max_age > 0,
               info = "RECOMMENDATION_MAX_AGE_MINUTES must be a positive finite number")
 })
+
+test_that("timing invariant: live parity <= recommendation age <= staleness TTL", {
+  live_parity <- if (exists("LIVE_ODDS_PARITY_MAX_AGE_MIN")) LIVE_ODDS_PARITY_MAX_AGE_MIN else NA_real_
+  rec_age     <- if (exists("RECOMMENDATION_MAX_AGE_MINUTES")) RECOMMENDATION_MAX_AGE_MINUTES else NA_real_
+  stale_ttl   <- if (exists("ODDS_STALENESS_TTL_MINUTES")) ODDS_STALENESS_TTL_MINUTES else NA_real_
+
+  skip_if(is.na(live_parity) || is.na(rec_age) || is.na(stale_ttl),
+          "One or more timing config variables not set")
+
+  expect_true(live_parity <= rec_age,
+    info = sprintf("LIVE_ODDS_PARITY_MAX_AGE_MIN (%s) must be <= RECOMMENDATION_MAX_AGE_MINUTES (%s)",
+                   live_parity, rec_age))
+  expect_true(rec_age <= stale_ttl,
+    info = sprintf("RECOMMENDATION_MAX_AGE_MINUTES (%s) must be <= ODDS_STALENESS_TTL_MINUTES (%s)",
+                   rec_age, stale_ttl))
+})

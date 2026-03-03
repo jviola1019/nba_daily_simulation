@@ -1121,6 +1121,20 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
       )
   })
   if (nrow(rows) == 0) return(rows)
+  dedup_keys <- c("game_id", "player_name", "team", "stat_type")
+  if (all(dedup_keys %in% names(rows))) {
+    rows <- rows %>%
+      mutate(
+        .period_rank = ifelse(is.finite(period), as.numeric(period), -Inf),
+        .sec_rank = ifelse(is.finite(seconds_remaining), -as.numeric(seconds_remaining), -Inf),
+        .time_rank = (.period_rank * 1e6) + .sec_rank
+      ) %>%
+      group_by(across(all_of(dedup_keys))) %>%
+      arrange(desc(.time_rank), .by_group = TRUE) %>%
+      slice(1L) %>%
+      ungroup() %>%
+      dplyr::select(-.period_rank, -.sec_rank, -.time_rank)
+  }
   n_keep <- min(as.integer(max_rows %||% 500L), nrow(rows))
   rows %>%
     arrange(matchup, player_name, stat_type) %>%
@@ -1143,6 +1157,16 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
     if (!"p90_home_final" %in% names(tp)) tp$p90_home_final <- NA_real_
     if (!"p10_away_final" %in% names(tp)) tp$p10_away_final <- NA_real_
     if (!"p90_away_final" %in% names(tp)) tp$p90_away_final <- NA_real_
+    if (!"observed_combined_ppm" %in% names(tp)) tp$observed_combined_ppm <- NA_real_
+    if (!"anchored_combined_ppm" %in% names(tp)) tp$anchored_combined_ppm <- NA_real_
+    if (!"pace_factor_live" %in% names(tp)) tp$pace_factor_live <- NA_real_
+    if (!"blowout_damp" %in% names(tp)) tp$blowout_damp <- NA_real_
+    if (!"home_player_rows" %in% names(tp)) tp$home_player_rows <- NA_integer_
+    if (!"away_player_rows" %in% names(tp)) tp$away_player_rows <- NA_integer_
+    if (!"home_boxscore_match_rows" %in% names(tp)) tp$home_boxscore_match_rows <- NA_integer_
+    if (!"away_boxscore_match_rows" %in% names(tp)) tp$away_boxscore_match_rows <- NA_integer_
+    if (!"home_boxscore_match_rate" %in% names(tp)) tp$home_boxscore_match_rate <- NA_real_
+    if (!"away_boxscore_match_rate" %in% names(tp)) tp$away_boxscore_match_rate <- NA_real_
     if (!"period" %in% names(tp)) tp$period <- NA_integer_
     if (!"seconds_remaining" %in% names(tp)) tp$seconds_remaining <- NA_real_
     tp %>%
@@ -1159,6 +1183,16 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
         p90_home_final = suppressWarnings(as.numeric(p90_home_final)),
         p10_away_final = suppressWarnings(as.numeric(p10_away_final)),
         p90_away_final = suppressWarnings(as.numeric(p90_away_final)),
+        observed_combined_ppm = suppressWarnings(as.numeric(observed_combined_ppm)),
+        anchored_combined_ppm = suppressWarnings(as.numeric(anchored_combined_ppm)),
+        pace_factor_live = suppressWarnings(as.numeric(pace_factor_live)),
+        blowout_damp = suppressWarnings(as.numeric(blowout_damp)),
+        home_player_rows = suppressWarnings(as.integer(home_player_rows)),
+        away_player_rows = suppressWarnings(as.integer(away_player_rows)),
+        home_boxscore_match_rows = suppressWarnings(as.integer(home_boxscore_match_rows)),
+        away_boxscore_match_rows = suppressWarnings(as.integer(away_boxscore_match_rows)),
+        home_boxscore_match_rate = suppressWarnings(as.numeric(home_boxscore_match_rate)),
+        away_boxscore_match_rate = suppressWarnings(as.numeric(away_boxscore_match_rate)),
         period = suppressWarnings(as.integer(period)),
         seconds_remaining = suppressWarnings(as.numeric(seconds_remaining))
       )
@@ -1177,7 +1211,13 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   max_age_min <- suppressWarnings(as.numeric(
     get0("LIVE_ODDS_PARITY_MAX_AGE_MIN", ifnotfound = get0("ODDS_STALENESS_TTL_MINUTES", ifnotfound = 15))
   ))
+  min_boxscore_match_rate <- suppressWarnings(as.numeric(
+    get0("LIVE_ODDS_PARITY_MIN_BOX_SCORE_MATCH_RATE", ifnotfound = 0.75)
+  ))
   if (!is.finite(max_age_min) || max_age_min <= 0) max_age_min <- 15
+  if (!is.finite(min_boxscore_match_rate) || min_boxscore_match_rate < 0 || min_boxscore_match_rate > 1) {
+    min_boxscore_match_rate <- 0.75
+  }
 
   if (nrow(lt) == 0) {
     report <- tibble(
@@ -1189,7 +1229,7 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
       keep_rate = NA_real_,
       parity_pass = TRUE,
       rule = c(
-        "fresh + DraftKings-aligned + live boxscore",
+        sprintf("fresh + DraftKings-aligned + live boxscore + boxscore-match>=%.2f", min_boxscore_match_rate),
         "fresh + ESPN/DraftKings-aligned"
       )
     )
@@ -1213,9 +1253,15 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   game_meta <- map_dfr(results$results %||% list(), function(g) {
     gid <- as.character(g$game_id %||% NA_character_)
     if (is.na(gid) || !nzchar(gid)) return(tibble())
+    tp <- as_tibble(g$live_team_projection %||% tibble())
+    home_rate <- suppressWarnings(as.numeric(tp$home_boxscore_match_rate %||% NA_real_))
+    away_rate <- suppressWarnings(as.numeric(tp$away_boxscore_match_rate %||% NA_real_))
+    min_rate <- suppressWarnings(min(c(home_rate, away_rate), na.rm = TRUE))
+    if (!is.finite(min_rate)) min_rate <- NA_real_
     tibble(
       game_id = gid,
-      live_boxscore_available = isTRUE(g$live_boxscore_available)
+      live_boxscore_available = isTRUE(g$live_boxscore_available),
+      live_boxscore_match_rate = min_rate
     )
   }) %>% distinct(game_id, .keep_all = TRUE)
 
@@ -1237,13 +1283,19 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
       .team_trusted = .prop_trusted |
         grepl("espn", .book_norm, perl = TRUE) |
         grepl("espn", .src_norm, perl = TRUE),
+      .boxscore_match_rate = suppressWarnings(as.numeric(live_boxscore_match_rate)),
+      .prop_cov_ok = ifelse(
+        is.finite(.boxscore_match_rate),
+        .boxscore_match_rate >= min_boxscore_match_rate,
+        live_boxscore_available
+      ),
       .is_prop = as.character(live_type) == "player_prop_live",
       .is_team = as.character(live_type) == "team_market_live"
     )
 
   keep_mask <- rep(TRUE, nrow(lt))
   if (isTRUE(enforce)) {
-    keep_mask[lt$.is_prop] <- with(lt[lt$.is_prop, , drop = FALSE], .fresh & .prop_trusted & live_boxscore_available)
+    keep_mask[lt$.is_prop] <- with(lt[lt$.is_prop, , drop = FALSE], .fresh & .prop_trusted & live_boxscore_available & .prop_cov_ok)
     keep_mask[lt$.is_team] <- with(lt[lt$.is_team, , drop = FALSE], .fresh & .team_trusted)
   }
   lt_kept <- lt[keep_mask %in% TRUE | is.na(keep_mask), , drop = FALSE]
@@ -1253,10 +1305,12 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
     kept <- lt_kept %>% filter(as.character(live_type) == dom)
     if (dom == "player_prop_live") {
       trusted_n <- sum(sub$.prop_trusted, na.rm = TRUE)
+      cov_ok_n <- sum(sub$.prop_cov_ok, na.rm = TRUE)
       pass <- (nrow(sub) == 0L) || (nrow(kept) > 0L)
-      rule <- "fresh + DraftKings-aligned + live boxscore"
+      rule <- sprintf("fresh + DraftKings-aligned + live boxscore + boxscore-match>=%.2f", min_boxscore_match_rate)
     } else {
       trusted_n <- sum(sub$.team_trusted, na.rm = TRUE)
+      cov_ok_n <- as.integer(NA)
       pass <- (nrow(sub) == 0L) || (nrow(kept) > 0L)
       rule <- "fresh + ESPN/DraftKings-aligned"
     }
@@ -1265,6 +1319,7 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
       rows_total = as.integer(nrow(sub)),
       rows_fresh = as.integer(sum(sub$.fresh, na.rm = TRUE)),
       rows_trusted = as.integer(trusted_n),
+      rows_boxscore_cov_ok = as.integer(cov_ok_n),
       rows_kept = as.integer(nrow(kept)),
       keep_rate = ifelse(nrow(sub) > 0, nrow(kept) / nrow(sub), NA_real_),
       parity_pass = isTRUE(pass),
@@ -1277,7 +1332,13 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   prop_row <- report %>% filter(domain == "player_prop_live")
   team_row <- report %>% filter(domain == "team_market_live")
   if (nrow(prop_row) > 0 && prop_row$rows_total[[1]] > 0 && !isTRUE(prop_row$parity_pass[[1]]) && isTRUE(enforce)) {
-    blockers <- c(blockers, "Player props: no fresh DraftKings-aligned live odds with synchronized live boxscore.")
+    blockers <- c(
+      blockers,
+      sprintf(
+        "Player props: no fresh DraftKings-aligned live odds with synchronized live boxscore coverage >= %.2f.",
+        min_boxscore_match_rate
+      )
+    )
   }
   if (nrow(team_row) > 0 && team_row$rows_total[[1]] > 0 && !isTRUE(team_row$parity_pass[[1]]) && isTRUE(enforce)) {
     blockers <- c(blockers, "Team markets: no fresh ESPN/DraftKings-aligned live odds.")
@@ -1326,15 +1387,15 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
   ts_missing[is.na(ts_missing)] <- FALSE
   ts_missing <- ts_missing | is.na(ts)
   stale <- stale | is.na(ts)
-  ages <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
-  ages <- ages[is.finite(ages)]
+  age_raw <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
+  age_valid <- age_raw[!ts_missing & is.finite(age_raw)]
   pipe_vals <- if (pipeline_latency_col %in% names(df)) suppressWarnings(as.numeric(df[[pipeline_latency_col]])) else rep(NA_real_, nrow(df))
   pipe_vals <- pipe_vals[is.finite(pipe_vals)]
   .q90 <- function(x) if (length(x) == 0) NA_real_ else suppressWarnings(as.numeric(stats::quantile(x, probs = 0.9, names = FALSE, na.rm = TRUE, type = 7)))
   pipe_mean <- if (length(pipe_vals) == 0) NA_real_ else mean(pipe_vals, na.rm = TRUE)
   pipe_median <- if (length(pipe_vals) == 0) NA_real_ else median(pipe_vals, na.rm = TRUE)
   pipe_p90 <- .q90(pipe_vals)
-  if (length(ages) == 0) {
+  if (length(age_valid) == 0) {
     return(list(
       min = NA_real_, median = NA_real_, max = NA_real_, n = 0L,
       rows_total = as.integer(nrow(df)),
@@ -1345,11 +1406,11 @@ generate_prop_report <- function(results, output_dir = OUTPUT_DIR, date = Sys.Da
     ))
   }
   list(
-    min = min(ages), median = median(ages), max = max(ages), n = length(ages),
+    min = min(age_valid), median = median(age_valid), max = max(age_valid), n = length(age_valid),
     rows_total = as.integer(nrow(df)),
     stale_rows = as.integer(sum(stale, na.rm = TRUE)),
     timestamp_missing_rows = as.integer(sum(ts_missing, na.rm = TRUE)),
-    mean_feed_age_min = mean(ages), median_feed_age_min = median(ages), p90_feed_age_min = .q90(ages),
+    mean_feed_age_min = mean(age_valid), median_feed_age_min = median(age_valid), p90_feed_age_min = .q90(age_valid),
     mean_pipeline_latency_min = pipe_mean, median_pipeline_latency_min = pipe_median, p90_pipeline_latency_min = pipe_p90
   )
 }
@@ -1544,6 +1605,16 @@ validate_outputs <- function(props_df,
   live_type = "Live Type", current_value = "Current",
   home_score_current = "Home Score (Live)",
   away_score_current = "Away Score (Live)",
+  observed_combined_ppm = "Observed Pace (PPM)",
+  anchored_combined_ppm = "Anchored Pace (PPM)",
+  pace_factor_live = "Live Pace Factor",
+  blowout_damp = "Blowout Damp",
+  home_player_rows = "Home Players",
+  away_player_rows = "Away Players",
+  home_boxscore_match_rows = "Home Boxscore Rows",
+  away_boxscore_match_rows = "Away Boxscore Rows",
+  home_boxscore_match_rate = "Home Boxscore Match Rate",
+  away_boxscore_match_rate = "Away Boxscore Match Rate",
   score_state = "Live Score",
   clock_state = "Live Clock",
   live_state_updated_utc = "State Updated (UTC)",
@@ -1608,6 +1679,7 @@ validate_outputs <- function(props_df,
   status = "Status",
   severity = "Severity",
   share = "Share",
+  rows_boxscore_cov_ok = "Rows Boxscore Cov OK",
   distinct_games = "Distinct Games",
   coverage_p10_p90 = "Coverage P10-P90",
   brier_over = "Brier Over",

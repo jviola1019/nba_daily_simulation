@@ -959,6 +959,17 @@ evaluate_publish_policy <- function(results,
   benchmark_pct <- if (nrow(coverage_tbl) > 0) mean(coverage_tbl$has_benchmark_book, na.rm = TRUE) else NA_real_
 
   min_cov <- if (exists("PUBLISH_REQUIRED_GAME_COVERAGE_PCT")) as.numeric(PUBLISH_REQUIRED_GAME_COVERAGE_PCT) else 0.95
+  ## Adaptive coverage for small slates: allow at most 1 incomplete game
+  ## when slate has <= PUBLISH_SMALL_SLATE_MAX games (default 6).
+  small_slate_max <- suppressWarnings(as.integer(
+    if (exists("PUBLISH_SMALL_SLATE_MAX")) PUBLISH_SMALL_SLATE_MAX else 6L
+  ))
+  if (is.na(small_slate_max) || small_slate_max < 2L) small_slate_max <- 6L
+  n_cov_games <- nrow(coverage_tbl)
+  if (n_cov_games > 0 && n_cov_games <= small_slate_max) {
+    adaptive_min <- (n_cov_games - 1) / n_cov_games
+    min_cov <- min(min_cov, adaptive_min)
+  }
   if (!is.na(coverage_pct) && coverage_pct < min_cov) {
     execution_gates <- c(execution_gates, sprintf("Required market coverage %.1f%% is below %.1f%%.", coverage_pct * 100, min_cov * 100))
     add_dq("warning", "market_coverage", sprintf("Coverage below threshold: %.1f%% < %.1f%%.", coverage_pct * 100, min_cov * 100))

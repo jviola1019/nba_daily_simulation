@@ -75,6 +75,26 @@ if (!exists("log_info", mode = "function")) {
   x
 }
 
+## Canonical team-name normalizer: converts full names or abbreviations to
+## uppercase 3-letter abbreviations via nba_team_to_abbrev() when available.
+.norm_team_vector <- function(x) {
+  vals <- as.character(x %||% NA_character_)
+  vals[!nzchar(trimws(vals))] <- NA_character_
+  if (exists("nba_team_to_abbrev", mode = "function")) {
+    vals <- vapply(vals, function(v) {
+      if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
+      v_trim <- toupper(trimws(v))
+      if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
+      out_abbr <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
+      if (is.na(out_abbr) || !nzchar(trimws(out_abbr))) NA_character_ else toupper(trimws(out_abbr))
+    }, character(1), USE.NAMES = FALSE)
+  } else {
+    vals <- toupper(trimws(vals))
+  }
+  vals[!nzchar(vals)] <- NA_character_
+  vals
+}
+
 ## =============================================================================
 ## DATA LOADING
 ## =============================================================================
@@ -296,20 +316,9 @@ nba_prop_csv_dir <- function() {
   if (!all(c("game_id", "team") %in% names(out))) return(out)
   if (!"opponent" %in% names(out)) out$opponent <- NA_character_
 
-  .norm_team <- function(x) {
-    t <- toupper(trimws(as.character(x)))
-    t[t %in% c("", "NA", "NULL", "null")] <- NA_character_
-    if (exists("nba_team_to_abbrev", mode = "function")) {
-      t_conv <- tryCatch(as.character(nba_team_to_abbrev(t)), error = function(e) t)
-      ok <- !is.na(t_conv) & nzchar(t_conv)
-      t[ok] <- toupper(trimws(t_conv[ok]))
-    }
-    t
-  }
-
   out$game_id <- as.character(out$game_id)
-  out$team <- .norm_team(out$team)
-  out$opponent <- .norm_team(out$opponent)
+  out$team <- .norm_team_vector(out$team)
+  out$opponent <- .norm_team_vector(out$opponent)
 
   invalid_opp <- is.na(out$opponent) | !nzchar(out$opponent) | out$opponent == out$team
   if (!any(invalid_opp, na.rm = TRUE)) return(out)
@@ -1759,31 +1768,19 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
   if (!all(c("home_team", "away_team") %in% names(props))) return(props)
   if (!all(c("game_id", "home_team", "away_team") %in% names(schedule))) return(props)
 
-  norm_team <- function(x) {
-    x <- toupper(trimws(as.character(x %||% NA_character_)))
-    if (exists("nba_team_to_abbrev", mode = "function")) {
-      vapply(x, function(v) {
-        if (is.na(v) || !nzchar(v)) return(NA_character_)
-        tryCatch(nba_team_to_abbrev(v), error = function(e) v)
-      }, character(1), USE.NAMES = FALSE)
-    } else {
-      x
-    }
-  }
-
   sched_map <- schedule %>%
     transmute(
       .sched_gid = as.character(game_id),
-      .sched_home = norm_team(home_team),
-      .sched_away = norm_team(away_team)
+      .sched_home = .norm_team_vector(home_team),
+      .sched_away = .norm_team_vector(away_team)
     ) %>%
     filter(!is.na(.sched_home), !is.na(.sched_away)) %>%
     distinct(.sched_home, .sched_away, .keep_all = TRUE)
 
   if (nrow(sched_map) == 0) return(props)
 
-  props$.prop_home <- norm_team(props$home_team)
-  props$.prop_away <- norm_team(props$away_team)
+  props$.prop_home <- .norm_team_vector(props$home_team)
+  props$.prop_away <- .norm_team_vector(props$away_team)
 
   props <- props %>%
     left_join(sched_map, by = c(".prop_home" = ".sched_home", ".prop_away" = ".sched_away")) %>%
@@ -2847,16 +2844,27 @@ simulate_game_nb <- function(player_rates,
       }
     }
 
-    ## Blend with market (single application of shrinkage)
+    ## Blend with market (single application of shrinkage, with per-stat offset)
+    .stat_offsets <- if (exists("SHRINKAGE_STAT_OFFSET") && is.list(SHRINKAGE_STAT_OFFSET)) {
+      SHRINKAGE_STAT_OFFSET
+    } else {
+      list()
+    }
     prop_probs <- prop_probs %>%
       mutate(
+        .eff_shrinkage = pmax(0, pmin(1, effective_shrinkage + vapply(
+          tolower(trimws(as.character(stat_type))),
+          function(s) as.numeric(.stat_offsets[[s]] %||% 0),
+          numeric(1), USE.NAMES = FALSE
+        ))),
         blended_prob_over  = shrink_probability_toward_market(
           prob_over_model_for_blend,
-          final_market_prob_over, effective_shrinkage),
+          final_market_prob_over, .eff_shrinkage),
         blended_prob_under = shrink_probability_toward_market(
           prob_under_model_for_blend,
-          final_market_prob_under, effective_shrinkage)
-      )
+          final_market_prob_under, .eff_shrinkage)
+      ) %>%
+      dplyr::select(-.eff_shrinkage)
 
     ## Post-shrinkage gating calibration: calibrate the probabilities that are
     ## actually published/executed.
@@ -3603,26 +3611,9 @@ live_seconds_remaining <- function(period = NA_integer_,
     return(out)
   }
 
-  .norm_team <- function(x) {
-    vals <- as.character(x %||% NA_character_)
-    vals[!nzchar(trimws(vals))] <- NA_character_
-    if (exists("nba_team_to_abbrev", mode = "function")) {
-      vals <- vapply(vals, function(v) {
-        if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
-        v_trim <- toupper(trimws(v))
-        if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
-        out_abbr <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
-        if (is.na(out_abbr) || !nzchar(trimws(out_abbr))) NA_character_ else toupper(trimws(out_abbr))
-      }, character(1))
-    } else {
-      vals <- toupper(trimws(vals))
-    }
-    vals[!nzchar(vals)] <- NA_character_
-    vals
-  }
   .team_key_dir <- function(home, away) {
-    h <- .norm_team(home)
-    a <- .norm_team(away)
+    h <- .norm_team_vector(home)
+    a <- .norm_team_vector(away)
     ifelse(is.na(h) | is.na(a), NA_character_, paste0(h, "|", a))
   }
 
@@ -3727,17 +3718,8 @@ simulate_live_game_state <- function(player_rates,
   away_score <- suppressWarnings(as.numeric(gs$away_score %||% 0))
   score_diff <- home_score - away_score
 
-  .norm_team <- function(x) {
-    out <- as.character(x %||% NA_character_)
-    if (exists(".normalize_runtime_team_abbrev", mode = "function")) {
-      out <- .normalize_runtime_team_abbrev(out)
-    }
-    out <- toupper(trimws(as.character(out)))
-    out[!nzchar(out)] <- NA_character_
-    out
-  }
-  home_team_norm <- .norm_team(home_team)
-  away_team_norm <- .norm_team(away_team)
+  home_team_norm <- .norm_team_vector(home_team)
+  away_team_norm <- .norm_team_vector(away_team)
   home_team_norm <- if (length(home_team_norm) > 0) home_team_norm[[1]] else NA_character_
   away_team_norm <- if (length(away_team_norm) > 0) away_team_norm[[1]] else NA_character_
 
@@ -3774,7 +3756,7 @@ simulate_live_game_state <- function(player_rates,
     left_join(player_live, by = c("player_id", "player_name")) %>%
     mutate(
       team = as.character(team),
-      team_norm = .norm_team(team),
+      team_norm = .norm_team_vector(team),
       has_live_boxscore = !is.na(current_points) | !is.na(current_rebounds) | !is.na(current_assists) | !is.na(minutes_played),
       current_points = pmax(coalesce(current_points, 0), 0),
       current_rebounds = pmax(coalesce(current_rebounds, 0), 0),
@@ -3948,7 +3930,15 @@ simulate_live_game_state <- function(player_rates,
       player_rates = player_rates,
       profile = prop_side_bias_profile,
       prob_col = "prob_over_model_for_blend"
-    ) %>%
+    )
+
+    .stat_offsets <- if (exists("SHRINKAGE_STAT_OFFSET") && is.list(SHRINKAGE_STAT_OFFSET)) {
+      SHRINKAGE_STAT_OFFSET
+    } else {
+      list()
+    }
+
+    live_prop_probs <- live_prop_probs %>%
       mutate(
         prob_under = 1 - prob_over,
         prob_under_model_for_blend = 1 - prob_over_model_for_blend,
@@ -3965,8 +3955,13 @@ simulate_live_game_state <- function(player_rates,
         market_prob_under = no_vig_prob_under,
         final_market_prob_over = market_prob_over,
         final_market_prob_under = market_prob_under,
-        blended_prob_over = shrink_probability_toward_market(prob_over_model_for_blend, market_prob_over, effective_shrinkage),
-        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, effective_shrinkage),
+        .eff_shrinkage = pmax(0, pmin(1, effective_shrinkage + vapply(
+          tolower(trimws(as.character(stat))),
+          function(s) as.numeric(.stat_offsets[[s]] %||% 0),
+          numeric(1), USE.NAMES = FALSE
+        ))),
+        blended_prob_over = shrink_probability_toward_market(prob_over_model_for_blend, market_prob_over, .eff_shrinkage),
+        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, .eff_shrinkage),
         ev_over = expected_value_units(blended_prob_over, over_odds),
         ev_under = expected_value_units(blended_prob_under, under_odds),
         edge_over = blended_prob_over - market_prob_over,
@@ -3983,7 +3978,7 @@ simulate_live_game_state <- function(player_rates,
         clock_state = .format_live_clock_state(period, sec_rem),
         live_type = "player_prop_live"
       ) %>%
-      dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair)
+      dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair, -.eff_shrinkage)
 
     ## Live path: post-shrinkage gating calibration (mirrors pregame path)
     if (nrow(live_prop_probs) > 0 &&
@@ -4017,6 +4012,27 @@ simulate_live_game_state <- function(player_rates,
     } else if (nrow(live_prop_probs) > 0) {
       live_prop_probs <- live_prop_probs %>%
         mutate(prob_over_recal = blended_prob_over, prob_under_recal = blended_prob_under)
+    }
+
+    ## Live path: post-gating slope recalibration (mirrors pregame path)
+    if (nrow(live_prop_probs) > 0 &&
+        isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE) &&
+        exists(".apply_slope_recalibration", mode = "function")) {
+      live_prop_probs <- live_prop_probs %>%
+        mutate(
+          prob_over_recal  = .apply_slope_recalibration(prob_over_recal, stat),
+          prob_under_recal = 1 - prob_over_recal,
+          ev_over    = expected_value_units(prob_over_recal,  over_odds),
+          ev_under   = expected_value_units(prob_under_recal, under_odds),
+          edge_over  = prob_over_recal  - market_prob_over,
+          edge_under = prob_under_recal - market_prob_under,
+          stake_over  = conservative_kelly_stake(prob_over_recal,  over_odds,  KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
+          stake_under = conservative_kelly_stake(prob_under_recal, under_odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
+          stake_units_over  = compute_stake_units(stake_over,  if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
+          stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
+          stake_usd_over  = compute_stake_usd(stake_units_over,  if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
+          stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25)
+        )
     }
 
     ## Live prop snapshot logging (opt-in; off by default)
@@ -4913,6 +4929,22 @@ score_games_today <- function(date = Sys.Date(),
   status_counts <- .status_counts_from_schedule(schedule_all)
   .log_status_counts(status_counts)
 
+  ## Exclude in-progress games from pregame runs (they belong to the live loop only).
+  if (!isTRUE(live_mode) && nrow(schedule) > 0) {
+    .is_live_flag <- if ("is_live" %in% names(schedule)) {
+      !is.na(schedule$is_live) & as.logical(schedule$is_live)
+    } else if ("game_status" %in% names(schedule)) {
+      tolower(as.character(schedule$game_status)) %in% c("in_progress", "live")
+    } else {
+      rep(FALSE, nrow(schedule))
+    }
+    n_live_excluded <- sum(.is_live_flag, na.rm = TRUE)
+    if (n_live_excluded > 0) {
+      log_info("Excluding %d in-progress game(s) from pregame run (live-only).", n_live_excluded)
+      schedule <- schedule[!.is_live_flag, , drop = FALSE]
+    }
+  }
+
   if (isTRUE(live_mode) && isTRUE(only_live_games)) {
     if ("is_live" %in% names(schedule)) {
       schedule <- schedule %>% dplyr::filter(!is.na(is_live) & as.logical(is_live))
@@ -5417,6 +5449,30 @@ score_games_today <- function(date = Sys.Date(),
     if (nrow(game_players) == 0) {
       log_warn("No players found for game %s", gid)
       next
+    }
+
+    ## Roster integrity check: verify both teams have minimum active players.
+    min_active <- if (exists("MIN_ACTIVE_PLAYERS_PER_TEAM")) {
+      suppressWarnings(as.integer(MIN_ACTIVE_PLAYERS_PER_TEAM))
+    } else {
+      5L
+    }
+    if (is.na(min_active) || min_active < 1L) min_active <- 5L
+    for (.roster_team in c(home, away)) {
+      .team_players <- game_players[game_players$team == .roster_team, ]
+      .n_active <- if ("injury_status" %in% names(.team_players)) {
+        sum(!grepl("out|inactive|suspended|\\bir\\b",
+                   tolower(trimws(.team_players$injury_status %||% "")),
+                   perl = TRUE), na.rm = TRUE)
+      } else {
+        nrow(.team_players)
+      }
+      if (.n_active < min_active) {
+        log_warn(
+          "Roster integrity: %s has only %d active player(s) (min=%d) for game %s",
+          .roster_team, .n_active, min_active, gid
+        )
+      }
     }
 
     ## Apply situational adjustments (B4: opponent, home court, B2B)

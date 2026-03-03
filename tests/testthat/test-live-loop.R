@@ -76,12 +76,47 @@ test_that("run_live_loop_once is overwrite-only and uses live scoring contract",
   expect_true(file.exists(file.path(td, "live_loop_latest.log")))
   expect_equal(length(scorer_calls), 2L)
   expect_true(all(vapply(scorer_calls, function(x) isTRUE(x$live_mode), logical(1))))
-  expect_true(all(vapply(scorer_calls, function(x) isTRUE(x$force_refresh), logical(1))))
+  expect_true(all(vapply(scorer_calls, function(x) identical(isTRUE(x$force_refresh), FALSE), logical(1))))
+  expect_true(all(vapply(scorer_calls, function(x) identical(as.integer(x$n_sim), as.integer(LIVE_SIMULATION_COUNT)), logical(1))))
   expect_gte(length(renderer_calls), 2L)
   expect_true(any(vapply(renderer_calls, function(x) isTRUE(x$has_timing), logical(1))))
   expect_equal(sort(list.files(td)), sort(c("live_latest.html", "live_loop_latest.log")))
   expect_true(is.list(res1))
   expect_true(is.list(res2))
+})
+
+test_that("run_live_loop_once explicit force_refresh override is respected", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists("run_live_loop_once", mode = "function"))
+
+  td <- tempfile("live_loop_force_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  out_html <- file.path(td, "live_latest.html")
+
+  calls <- list()
+  fake_scorer <- function(date, n_sim, force_refresh, live_mode, hide_finished) {
+    calls[[length(calls) + 1L]] <<- list(force_refresh = force_refresh, n_sim = n_sim, live_mode = live_mode)
+    list(results = list(), schedule = tibble::tibble(game_id = "g1", is_live = TRUE), live_market_table = tibble::tibble(x = 1))
+  }
+  fake_renderer <- function(results, run_date, output_path, refresh_seconds) {
+    writeLines("<html></html>", output_path, useBytes = TRUE)
+    invisible(list(full = output_path))
+  }
+
+  run_live_loop_once(
+    run_date = as.Date("2026-02-24"),
+    output_path = out_html,
+    force_refresh = TRUE,
+    scorer_fn = fake_scorer,
+    renderer_fn = fake_renderer,
+    quiet = TRUE
+  )
+
+  expect_equal(length(calls), 1L)
+  expect_true(isTRUE(calls[[1]]$force_refresh))
+  expect_true(isTRUE(calls[[1]]$live_mode))
 })
 
 test_that("render_live_latest_html emits timing split and skew diagnostic panels", {
