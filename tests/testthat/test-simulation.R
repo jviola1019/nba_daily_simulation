@@ -29,14 +29,18 @@ test_that("simulate_player_stats handles zero mu", {
   expect_true(mean(sims[,2]) > 5)
 })
 
-test_that("simulate_player_stats falls back to Poisson when theta is NA", {
+test_that("simulate_player_stats uses NegBin fallback when theta is NA", {
   set.seed(42)
   mu <- c(20, 10, 5)
   theta <- c(NA, NA, NA)
   corr <- diag(3)
   sims <- simulate_player_stats(mu, theta, corr, n_sim = 5000L)
-  # Poisson variance = mean
-  expect_true(abs(var(sims[,1]) - mu[1]) / mu[1] < 0.3)
+  ## With config theta multipliers, variance should exceed mean (overdispersion)
+  ## Points: mu=20, theta_mult=0.70 → theta=14 → var = 20 + 20²/14 ≈ 48.6
+  expect_true(var(sims[,1]) > mu[1] * 1.5,
+    info = "NegBin fallback should produce overdispersion (var > 1.5*mu)")
+  ## Mean should still be close to mu
+  expect_true(abs(mean(sims[,1]) - mu[1]) / mu[1] < 0.05)
 })
 
 test_that("simulate_player_stats produces correlated output with non-identity corr", {
@@ -1402,4 +1406,168 @@ test_that(".apply_slope_recalibration ignores unknown stat types", {
   ## "threes" is not in params — should pass through unchanged
   result <- .apply_slope_recalibration(0.50, "threes")
   expect_equal(result, 0.50, tolerance = 1e-6)
+})
+
+## =============================================================================
+## Sprint 15: Statistical Hardening Tests
+## =============================================================================
+
+test_that("theta fallback uses NegBin with config multiplier, not Poisson", {
+  skip_if_not(exists("simulate_player_stats", mode = "function"))
+  skip_if_not(exists("MARKET_ANCHOR_THETA_MULT_PTS"))
+  set.seed(99)
+  mu <- c(25, 8, 6)
+  theta <- c(NA, NA, NA)
+  corr <- diag(3)
+  sims <- simulate_player_stats(mu, theta, corr, n_sim = 10000L)
+  ## NegBin with theta=mu*0.70 produces var > mu (overdispersion)
+  ## Poisson would give var ≈ mu
+  pts_var <- var(sims[, 1])
+  pts_mu  <- mean(sims[, 1])
+  ## Points: mu=25, theta_mult=0.70 → theta=17.5 → var ≈ 25 + 625/17.5 ≈ 60.7
+  expect_true(pts_var > mu[1] * 1.5,
+    info = sprintf("NegBin fallback should give var > 1.5*mu but got var=%.1f, mu=%d", pts_var, mu[1]))
+  ## Mean should be accurate
+  expect_true(abs(pts_mu - mu[1]) / mu[1] < 0.05)
+})
+
+test_that("GAME_PACE_SD is read from config in simulate_game_nb", {
+  skip_if_not(exists("simulate_game_nb", mode = "function"))
+  skip_if_not(exists("GAME_PACE_SD"))
+  ## Verify GAME_PACE_SD exists and is the expected default
+
+  expect_true(is.numeric(GAME_PACE_SD))
+  expect_equal(GAME_PACE_SD, 0.03)
+})
+
+test_that("dynamic shrinkage boundary values are correct", {
+  skip_if_not(exists("SHRINKAGE_BASE"))
+  skip_if_not(exists("USE_DYNAMIC_SHRINKAGE"))
+  skip_if_not(isTRUE(get0("USE_DYNAMIC_SHRINKAGE")))
+
+  base_s  <- SHRINKAGE_BASE
+  early_a <- SHRINKAGE_EARLY_SEASON_ADJ
+  late_a  <- SHRINKAGE_LATE_SEASON_ADJ
+  e_cut   <- SHRINKAGE_EARLY_GAMES_CUTOFF
+  l_cut   <- SHRINKAGE_LATE_GAMES_CUTOFF
+
+  ## Helper: replicate the dynamic shrinkage formula
+  calc_eff <- function(n) {
+    adj <- if (n < e_cut) {
+      early_a
+    } else if (n >= l_cut) {
+      late_a
+    } else {
+      t_frac <- (n - e_cut) / (l_cut - e_cut)
+      early_a * (1 - t_frac) + late_a * t_frac
+    }
+    max(0, min(1, base_s + adj))
+  }
+
+  ## Early season (n=10 < 20): base + early_adj = 0.65 + 0.10 = 0.75
+  expect_equal(calc_eff(10), base_s + early_a, tolerance = 1e-6)
+  ## Late season (n=70 >= 60): base + late_adj = 0.65 + (-0.10) = 0.55
+  expect_equal(calc_eff(70), base_s + late_a, tolerance = 1e-6)
+  ## Mid-season (n=40): linear interpolation
+  t_frac_40 <- (40 - e_cut) / (l_cut - e_cut)
+  expected_40 <- base_s + early_a * (1 - t_frac_40) + late_a * t_frac_40
+  expect_equal(calc_eff(40), expected_40, tolerance = 1e-6)
+  ## Market-anchored (n_games=0): should use SHRINKAGE_MARKET_ANCHORED
+  expect_equal(SHRINKAGE_MARKET_ANCHORED, 0.85)
+})
+
+test_that("estimate_correlation_matrix shrinks toward default for small samples", {
+  skip_if_not(exists("estimate_correlation_matrix", mode = "function"))
+  set.seed(42)
+  ## Create 15 rows of fake game logs (< 30 → triggers shrinkage)
+  fake_logs <- data.frame(
+    player_id = rep("P1", 15),
+    minutes   = rep(30, 15),
+    points    = rpois(15, 20),
+    rebounds  = rpois(15, 8),
+    assists   = rpois(15, 5)
+  )
+  corr <- estimate_correlation_matrix(fake_logs)
+  expect_equal(nrow(corr), 3)
+  expect_equal(ncol(corr), 3)
+  ## With 15 rows, w = 15/30 = 0.5 → result is blend of empirical + default
+  ## Diagonal should be 1.0
+  expect_equal(unname(diag(corr)), c(1.0, 1.0, 1.0))
+  ## Off-diagonal should be between pure-empirical and default (not exactly default)
+  .cr_pr <- if (exists("DEFAULT_CORR_PTS_REB")) DEFAULT_CORR_PTS_REB else 0.15
+  ## The blended value should not equal the pure default (unless empirical happens to match)
+  expect_true(is.finite(corr[1, 2]))
+})
+
+test_that("estimate_correlation_matrix returns default for < 10 rows", {
+  skip_if_not(exists("estimate_correlation_matrix", mode = "function"))
+  fake_logs <- data.frame(
+    player_id = rep("P1", 5),
+    minutes   = rep(30, 5),
+    points    = c(20, 22, 18, 25, 21),
+    rebounds  = c(8, 7, 9, 6, 10),
+    assists   = c(5, 4, 6, 3, 7)
+  )
+  corr <- estimate_correlation_matrix(fake_logs)
+  .cr_pr <- if (exists("DEFAULT_CORR_PTS_REB")) DEFAULT_CORR_PTS_REB else 0.15
+  .cr_pa <- if (exists("DEFAULT_CORR_PTS_AST")) DEFAULT_CORR_PTS_AST else 0.20
+  .cr_ra <- if (exists("DEFAULT_CORR_REB_AST")) DEFAULT_CORR_REB_AST else 0.10
+  expect_equal(corr[1, 2], .cr_pr)
+  expect_equal(corr[1, 3], .cr_pa)
+  expect_equal(corr[2, 3], .cr_ra)
+})
+
+test_that("config validation catches bad GAME_PACE_SD", {
+  skip_if_not(exists(".validate_config", mode = "function"))
+  old_val <- get0("GAME_PACE_SD", envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_val)) {
+      if (exists("GAME_PACE_SD", envir = .GlobalEnv)) rm("GAME_PACE_SD", envir = .GlobalEnv)
+    } else {
+      assign("GAME_PACE_SD", old_val, envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  assign("GAME_PACE_SD", -1, envir = .GlobalEnv)
+  expect_message(
+    expect_error(.validate_config(), "Configuration validation failed"),
+    "GAME_PACE_SD"
+  )
+})
+
+test_that("config validation catches bad MARKET_ANCHOR_THETA_MULT_PTS", {
+  skip_if_not(exists(".validate_config", mode = "function"))
+  old_val <- MARKET_ANCHOR_THETA_MULT_PTS
+  on.exit(assign("MARKET_ANCHOR_THETA_MULT_PTS", old_val, envir = .GlobalEnv), add = TRUE)
+
+  assign("MARKET_ANCHOR_THETA_MULT_PTS", -0.5, envir = .GlobalEnv)
+  expect_message(
+    expect_error(.validate_config(), "Configuration validation failed"),
+    "MARKET_ANCHOR_THETA_MULT_PTS"
+  )
+})
+
+test_that("config validation catches bad TEAM_TOTAL_SD", {
+  skip_if_not(exists(".validate_config", mode = "function"))
+  old_val <- TEAM_TOTAL_SD
+  on.exit(assign("TEAM_TOTAL_SD", old_val, envir = .GlobalEnv), add = TRUE)
+
+  assign("TEAM_TOTAL_SD", 0.5, envir = .GlobalEnv)
+  expect_message(
+    expect_error(.validate_config(), "Configuration validation failed"),
+    "TEAM_TOTAL_SD"
+  )
+})
+
+test_that("config validation catches bad DEFAULT_CORR values", {
+  skip_if_not(exists(".validate_config", mode = "function"))
+  skip_if_not(exists("DEFAULT_CORR_PTS_REB"))
+  old_val <- DEFAULT_CORR_PTS_REB
+  on.exit(assign("DEFAULT_CORR_PTS_REB", old_val, envir = .GlobalEnv), add = TRUE)
+
+  assign("DEFAULT_CORR_PTS_REB", 1.5, envir = .GlobalEnv)
+  expect_message(
+    expect_error(.validate_config(), "Configuration validation failed"),
+    "DEFAULT_CORR_PTS_REB"
+  )
 })

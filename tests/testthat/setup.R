@@ -182,4 +182,21 @@ tryCatch(source(file.path(project_root, "R", "providers", "provider_nba_official
   message("Could not source provider_nba_official.R: ", conditionMessage(e))
 })
 
+## Source modules previously only sourced per-test (Sprint 15 consolidation)
+tryCatch(source(file.path(project_root, "R", "daily_eval_contract.R")), error = function(e) {
+  message("Could not source daily_eval_contract.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "gating_calibration.R")), error = function(e) {
+  message("Could not source gating_calibration.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "backtest_archive.R")), error = function(e) {
+  message("Could not source backtest_archive.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "backtest_integrity.R")), error = function(e) {
+  message("Could not source backtest_integrity.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "data_backfill.R")), error = function(e) {
+  message("Could not source data_backfill.R: ", conditionMessage(e))
+})
+
 ## NOTE: provider_synthetic_history.R removed (synthetic data purged Sprint 6; dead code)

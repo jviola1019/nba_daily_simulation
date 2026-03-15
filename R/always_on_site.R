@@ -1174,6 +1174,55 @@ nba_update_once <- function(output_dir = "output",
   }
 
   payload <- nba_extract_results_payload(loaded$data)
+
+  ## Detect live games and attempt in-process live scoring
+  n_live_games <- 0L
+  if (exists("espn_list_scores", mode = "function")) {
+    live_scores <- tryCatch(espn_list_scores(date = target_date), error = function(e) NULL)
+    if (!is.null(live_scores) && is.data.frame(live_scores)) {
+      n_live_games <- sum(
+        (live_scores$is_live == TRUE) |
+          grepl("in_progress|in$", as.character(live_scores$game_status %||% ""), ignore.case = TRUE),
+        na.rm = TRUE
+      )
+    }
+  }
+  if (n_live_games > 0L && exists("score_games_today", mode = "function")) {
+    live_result <- tryCatch({
+      score_games_today(
+        date = target_date,
+        n_sim = if (exists("LIVE_SIMULATION_COUNT")) LIVE_SIMULATION_COUNT else 2000L,
+        force_refresh = TRUE,
+        live_mode = TRUE,
+        hide_finished = TRUE,
+        only_live_games = TRUE,
+        allow_rollover = FALSE,
+        heavy_context_timeout_sec = if (exists("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC")) LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC else 90L
+      )
+    }, error = function(e) {
+      log_warn("Always-on live scoring failed: %s", conditionMessage(e))
+      NULL
+    })
+    if (!is.null(live_result) && is.list(live_result$results)) {
+      ## Merge live game results INTO payload$results so .collect_live_table()
+      ## finds them (it iterates payload$results looking for live_prop_probs).
+      for (gid in names(live_result$results)) {
+        payload$results[[gid]] <- live_result$results[[gid]]
+      }
+      ## Also update schedule with live game entries
+      if (is.data.frame(live_result$schedule) && nrow(live_result$schedule) > 0) {
+        existing_ids <- as.character(payload$schedule$game_id %||% character())
+        new_sched <- live_result$schedule[
+          !as.character(live_result$schedule$game_id) %in% existing_ids, , drop = FALSE
+        ]
+        if (nrow(new_sched) > 0) {
+          payload$schedule <- dplyr::bind_rows(payload$schedule, new_sched)
+        }
+      }
+      payload$n_live <- n_live_games
+    }
+  }
+
   snapshot <- nba_publish_snapshot_from_results(
     results_payload = payload,
     run_date = target_date,
@@ -1181,7 +1230,7 @@ nba_update_once <- function(output_dir = "output",
     keep_history = keep_history,
     history_retention = history_retention
   )
-  is_live <- isTRUE(snapshot$meta$is_live %||% FALSE)
+  is_live <- isTRUE(snapshot$meta$is_live %||% FALSE) || n_live_games > 0L
   interval <- nba_recommended_poll_seconds(is_live)
   list(
     ok = TRUE,

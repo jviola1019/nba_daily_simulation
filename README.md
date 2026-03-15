@@ -357,7 +357,10 @@ Gating calibration safeguards:
 - runtime shift guard falls back to raw pre-calibration probabilities when transforms over-shift or over-compress (`GATING_CALIBRATION_MAX_MEAN_SHIFT`, `GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT`, `GATING_CALIBRATION_MIN_SPREAD_RATIO`)
 - per-stat shrinkage offset via `SHRINKAGE_STAT_OFFSET` (points=+0.10, rebounds/assists=0.00)
 - side-bias guard: `PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER` (0.001) allows noise-level corrections through
-- form recency: `FORM_HALFLIFE_GAMES` = 8 (half-life for exponential form weighting)
+- form recency: `FORM_HALFLIFE_GAMES` = 12 (half-life for exponential form weighting)
+- game pace factor: `GAME_PACE_SD` = 0.03 (cross-player pace correlation SD)
+- theta multipliers: `MARKET_ANCHOR_THETA_MULT_PTS` = 0.70, `_REB` = 3.0, `_AST` = 2.5 (NegBin overdispersion; also used as fallback when player-specific theta estimation fails)
+- correlation defaults: `DEFAULT_CORR_PTS_REB` = 0.15, `DEFAULT_CORR_PTS_AST` = 0.20, `DEFAULT_CORR_REB_AST` = 0.10 (population-average NBA Spearman correlations, shrinkage target for < 30 games)
 
 Supports per-stat calibrator selection among:
 - isotonic
@@ -519,7 +522,37 @@ Tests run without live API calls.
 
 ## Deployment
 
-### Daily Pregame (Scheduled)
+### Quick Start (Terminal)
+
+```bash
+Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080
+```
+
+Open `http://127.0.0.1:8080` in your browser. The site auto-detects live games and switches between pregame (5-min refresh) and live (30-sec refresh) cadences.
+
+### Background Mode (No Terminal Required)
+
+```bash
+scripts\start_site.bat              # Start in background
+scripts\start_site.bat 8080         # Custom port
+scripts\start_site.bat 8080 0.0.0.0 # Custom port + host
+
+scripts\stop_site.bat               # Stop background process
+```
+
+Log output: `output/site.log`
+
+### Auto-Start on Windows Login
+
+Run once with admin privileges:
+
+```bash
+scripts\deploy_windows_task.bat
+```
+
+This creates a Windows Task Scheduler task (`NBA_AlwaysOn`) that starts the site on every login. To remove: `schtasks /delete /tn "NBA_AlwaysOn" /f`
+
+### Daily Pregame (Scheduled, Standalone)
 
 Run once daily, typically after 6am CT when the prior slate is final:
 
@@ -536,7 +569,7 @@ Run once daily, typically after 6am CT when the prior slate is final:
 
 For a specific date: `Rscript run_day.R 2026-03-01`
 
-### Live Loop (Background Process)
+### Live Loop (Standalone Background Process)
 
 Continuously refreshes in-game odds during live games:
 
@@ -550,21 +583,109 @@ Rscript scripts/run_live_loop.R --once
 
 Output: `output/live_latest.html` (auto-refreshes in browser via `<meta http-equiv="refresh">`).
 
-Heavy context (player logs, rates, correlation matrix) is cached for 900s between cycles via `LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS`. Live odds/props are always fetched fresh.
+Heavy context (player logs, rates, correlation matrix) is cached for 900s between cycles via `LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS`. Live odds/props are always fetched fresh. Timeout is scoped to heavy context loading only (default 90s) — simulation runs without time limit.
 
-### Always-On HTTP Site
+### Always-On Site (Recommended for 24/7 Operation)
 
-Serves pre-built snapshots over HTTP with automatic refresh scheduling:
+The always-on site serves both pregame and live data from a single process:
 
 ```bash
 Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080
 ```
 
-The always-on site shells out to `Rscript run_day.R` for each refresh cycle. This is intentional — process isolation prevents memory leaks from accumulating across long-running sessions.
+**How it works:**
+1. Pregame: shells out to `Rscript run_day.R` (process isolation prevents memory leaks)
+2. Live: after pregame completes, detects in-progress games via ESPN scoreboard and runs `score_games_today(live_mode=TRUE)` in-process
+3. Results are merged into a single snapshot served at `/`
+
+**Endpoints:**
+- `/` — Dashboard (dark sportsbook theme with column sorting, search, live indicators)
+- `/props` — Player props JSON
+- `/teams` — Team markets JSON
+- `/live` — Live in-game JSON
+- `/refresh` — Manual refresh trigger
+- `/health` — Health check
+- `/qa` — QA status
+- `/accuracy` — Postgame accuracy
+
+**Update intervals** (auto-adapting):
+- Pregame: every 300s (configurable: `UPDATE_INTERVAL_PREGAME`)
+- Live games detected: every 30s (configurable: `UPDATE_INTERVAL_LIVE`)
+- The scheduler auto-adapts based on game state via `nba_recommended_poll_seconds()`
+
+### Live Prop Source Priority
+
+Live mode uses a separate source priority chain optimized for speed:
+1. `draftkings_scrape` — Direct sportsbook API (fastest, no HTML parsing)
+2. `bettingpros_scrape` — Public API backup
+3. `rotowire_scrape` — Multi-book scrape fallback
+
+Configurable via `LIVE_PROP_LINE_SOURCES` in `config.R`. Cache TTL for live is 120s (vs 300s pregame).
 
 ### Architecture Note
 
 Both pregame and live paths share the same `score_games_today()` core in NBAsimulation.R, diverging only via the `live_mode` flag. Dynamic shrinkage, gating calibration, and EV formulas are identical across both paths (aligned in Sprint 8/11).
+
+### Health Monitoring
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8080/health | Select-Object -ExpandProperty Content
+Invoke-WebRequest http://127.0.0.1:8080/qa | Select-Object -ExpandProperty Content
+```
+
+### Cloud Hosting (No Local Computer Required)
+
+To run the pipeline 24/7 without keeping a personal computer on, deploy to a cloud VM or VPS:
+
+**Option 1: AWS EC2 / Azure VM / Google Cloud Compute (Recommended)**
+1. Provision a small VM (e.g., AWS `t3.small`, 2 GB RAM, ~$15/mo)
+2. Install R 4.0+ and dependencies (`Rscript R/install_deps.R`)
+3. Clone the repo and configure `.env` with API keys
+4. Run as a systemd service (Linux) or Windows Service (Windows Server):
+
+```bash
+# Linux systemd service (/etc/systemd/system/nba-site.service)
+[Unit]
+Description=NBA Always-On Site
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/nba
+ExecStart=/usr/bin/Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=8080
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl enable nba-site && sudo systemctl start nba-site
+```
+
+5. Access from anywhere via the VM's public IP (add firewall rule for port 8080)
+
+**Option 2: Oracle Cloud Free Tier (Free)**
+- Oracle offers always-free ARM VMs (4 OCPU, 24 GB RAM) — more than sufficient
+- Same setup as Option 1 with systemd
+- No cost for continuous operation
+
+**Option 3: DigitalOcean / Linode / Vultr (Budget)**
+- $5-12/mo for a 1-2 GB VPS
+- Same Linux setup as above
+- Most providers offer automated snapshots for backup
+
+**Option 4: Railway / Render (PaaS)**
+- Deploy via Dockerfile (R base image + dependencies)
+- Auto-restart on crash, built-in logging
+- $5-7/mo for always-on containers
+
+**Networking tips:**
+- Use a reverse proxy (nginx/Caddy) to add HTTPS and a custom domain
+- For private access only, use a VPN or SSH tunnel (`ssh -L 8080:localhost:8080 user@vm`)
+- The site binds to `0.0.0.0` for remote access; use `127.0.0.1` for local-only
 
 ## Live Report Audit + Runbook
 

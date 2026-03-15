@@ -6,135 +6,182 @@
   <title>NBA Monte Carlo Live Site</title>
   <style>
     :root {
-      --bg: #f2f5f8;
-      --panel: #ffffff;
-      --ink: #15202b;
-      --muted: #5d6c7c;
-      --line: #d8e0e8;
-      --accent: #0b3954;
-      --accent-soft: #e8f1f7;
-      --ok: #107844;
-      --warn: #9b6a00;
-      --bad: #a7172f;
-      --shadow: 0 6px 18px rgba(11, 57, 84, 0.08);
+      --bg: #060e1a;
+      --panel: #111d32;
+      --panel-alt: #162744;
+      --ink: #e4eaf0;
+      --muted: #7e91a7;
+      --line: #1e3456;
+      --accent: #00c8ff;
+      --accent-soft: rgba(0, 200, 255, 0.06);
+      --ok: #00e676;
+      --warn: #ffab00;
+      --bad: #ff5252;
+      --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      background:
-        radial-gradient(circle at 5% 0%, rgba(11,57,84,0.08), transparent 35%),
-        radial-gradient(circle at 95% 0%, rgba(16,120,68,0.08), transparent 35%),
-        var(--bg);
+      background: linear-gradient(135deg, #060e1a, #0b2240, #0d1a30, #060e1a);
+      background-size: 400% 400%;
+      animation: drift 30s ease infinite;
       color: var(--ink);
-      font-family: "Avenir Next", "Trebuchet MS", "Segoe UI", sans-serif;
+      font-family: "Inter", "Segoe UI", "Avenir Next", system-ui, sans-serif;
+      min-height: 100vh;
+    }
+    @keyframes drift {
+      0%, 100% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+    }
+    body::before {
+      content: "";
+      position: fixed; inset: 0;
+      background-image:
+        linear-gradient(rgba(0,200,255,0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0,200,255,0.025) 1px, transparent 1px);
+      background-size: 60px 60px;
+      pointer-events: none;
+      z-index: 0;
     }
     .shell {
+      position: relative;
+      z-index: 1;
       max-width: 1500px;
       margin: 0 auto;
       padding: 16px;
     }
     .head {
-      background: var(--panel);
+      background: rgba(17, 29, 50, 0.85);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
       border: 1px solid var(--line);
-      border-radius: 14px;
+      border-radius: 16px;
       box-shadow: var(--shadow);
-      padding: 16px;
+      padding: 20px;
     }
     h1 {
       margin: 0;
-      font-size: 26px;
-      letter-spacing: 0.3px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      background: linear-gradient(135deg, var(--accent), #8dd8ff);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
     }
     .meta-line {
       margin-top: 6px;
       color: var(--muted);
-      font-size: 13px;
+      font-size: 12px;
+      letter-spacing: 0.2px;
     }
     .kpis {
-      margin-top: 12px;
+      margin-top: 14px;
       display: grid;
-      grid-template-columns: repeat(6, minmax(120px, 1fr));
+      grid-template-columns: repeat(6, minmax(110px, 1fr));
       gap: 10px;
     }
     .kpi {
       border: 1px solid var(--line);
-      background: linear-gradient(180deg, #fff, var(--accent-soft));
-      border-radius: 10px;
-      padding: 10px;
+      background: var(--panel-alt);
+      border-radius: 12px;
+      padding: 12px;
+      transition: border-color 0.2s;
     }
+    .kpi:hover { border-color: var(--accent); }
     .kpi .k {
-      font-size: 12px;
+      font-size: 11px;
       color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
     }
     .kpi .v {
-      margin-top: 2px;
-      font-size: 18px;
+      margin-top: 4px;
+      font-size: 20px;
       font-weight: 700;
     }
     .tabs {
-      margin-top: 12px;
+      margin-top: 14px;
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 6px;
     }
     .tab {
       border: 1px solid var(--line);
       background: var(--panel);
       color: var(--muted);
-      border-radius: 8px;
-      padding: 8px 12px;
+      border-radius: 10px;
+      padding: 9px 16px;
       cursor: pointer;
       font-weight: 600;
+      font-size: 13px;
+      transition: all 0.2s;
     }
+    .tab:hover { border-color: var(--accent); color: var(--ink); }
     .tab.active {
-      background: var(--accent);
+      background: linear-gradient(135deg, #0b4a7a, #0a3560);
       border-color: var(--accent);
-      color: #fff;
+      color: var(--accent);
     }
     .panel {
       display: none;
-      margin-top: 12px;
-      background: var(--panel);
+      margin-top: 14px;
+      background: rgba(17, 29, 50, 0.85);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       border: 1px solid var(--line);
-      border-radius: 14px;
+      border-radius: 16px;
       box-shadow: var(--shadow);
-      padding: 12px;
+      padding: 16px;
+      animation: fadeIn 0.25s ease;
     }
     .panel.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
     .row {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 12px;
     }
     .row .title {
       font-size: 16px;
       font-weight: 700;
       margin-right: auto;
+      color: var(--ink);
+    }
+    .row-count {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
     }
     input[type="text"], select {
       border: 1px solid var(--line);
       border-radius: 8px;
-      padding: 7px 10px;
-      font-size: 13px;
-      background: #fff;
+      padding: 7px 12px;
+      font-size: 12px;
+      background: var(--panel-alt);
+      color: var(--ink);
+      outline: none;
+      transition: border-color 0.2s;
     }
+    input[type="text"]:focus, select:focus { border-color: var(--accent); }
+    input[type="text"]::placeholder { color: var(--muted); }
     .table-wrap {
       border: 1px solid var(--line);
-      border-radius: 10px;
+      border-radius: 12px;
       overflow: auto;
       max-height: 68vh;
-      background: #fff;
+      background: var(--panel);
     }
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 13px;
+      font-size: 12px;
     }
     th, td {
-      border-bottom: 1px solid #edf2f7;
-      padding: 8px 10px;
+      border-bottom: 1px solid rgba(30, 52, 86, 0.6);
+      padding: 9px 10px;
       text-align: left;
       white-space: nowrap;
       vertical-align: top;
@@ -142,37 +189,49 @@
     th {
       position: sticky;
       top: 0;
-      background: #f8fbfd;
+      background: var(--panel-alt);
       z-index: 2;
-      color: #1c2d3d;
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      cursor: pointer;
+      user-select: none;
+      transition: color 0.15s;
     }
+    th:hover { color: var(--accent); }
+    th .sort-arrow { font-size: 10px; margin-left: 3px; opacity: 0.4; }
+    th.sorted .sort-arrow { opacity: 1; color: var(--accent); }
     td.num, th.num { text-align: right; }
+    tr { transition: background 0.12s; }
+    tr:hover { background: rgba(0, 200, 255, 0.04); }
+    tr.ev-pos { border-left: 3px solid var(--ok); }
+    tr.ev-neg { border-left: 3px solid transparent; }
     .empty {
       color: var(--muted);
       font-size: 13px;
-      padding: 10px 4px;
+      padding: 12px 4px;
     }
     .badge {
       border-radius: 999px;
-      padding: 2px 8px;
+      padding: 2px 10px;
       font-size: 11px;
       font-weight: 700;
-      border: 1px solid var(--line);
-      background: #fff;
+      border: 1px solid transparent;
     }
-    .badge.ok { color: var(--ok); border-color: #b8e0ca; background: #eefaf3; }
-    .badge.warn { color: var(--warn); border-color: #f2ddb0; background: #fff9ed; }
-    .badge.bad { color: var(--bad); border-color: #efc0c8; background: #fff1f3; }
+    .badge.ok { color: var(--ok); border-color: rgba(0,230,118,0.3); background: rgba(0,230,118,0.08); }
+    .badge.warn { color: var(--warn); border-color: rgba(255,171,0,0.3); background: rgba(255,171,0,0.08); }
+    .badge.bad { color: var(--bad); border-color: rgba(255,82,82,0.3); background: rgba(255,82,82,0.08); }
     .bar-chart {
-      margin: 8px 0 12px 0;
+      margin: 8px 0 14px 0;
       border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 10px;
-      background: #fbfdff;
+      border-radius: 12px;
+      padding: 12px;
+      background: var(--panel-alt);
     }
     .bar-row {
       display: grid;
-      grid-template-columns: minmax(220px, 1fr) minmax(200px, 2fr) 70px;
+      grid-template-columns: minmax(200px, 1fr) minmax(180px, 2fr) 70px;
       gap: 10px;
       align-items: center;
       margin: 6px 0;
@@ -181,24 +240,27 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      font-size: 12px;
     }
     .bar-track {
-      background: #e8eef3;
+      background: rgba(30, 52, 86, 0.8);
       border-radius: 999px;
-      height: 10px;
+      height: 8px;
       overflow: hidden;
     }
     .bar-fill {
       height: 100%;
-      background: linear-gradient(90deg, #0b3954, #107844);
+      background: linear-gradient(90deg, var(--accent), var(--ok));
+      border-radius: 999px;
+      transition: width 0.3s ease;
     }
     .foot {
-      margin-top: 12px;
+      margin-top: 14px;
       color: var(--muted);
-      font-size: 12px;
+      font-size: 11px;
     }
     .view-toggle {
-      margin-top: 10px;
+      margin-top: 12px;
       display: flex;
       gap: 4px;
     }
@@ -207,31 +269,46 @@
       background: var(--panel);
       color: var(--muted);
       border-radius: 8px;
-      padding: 6px 14px;
+      padding: 6px 16px;
       cursor: pointer;
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 700;
       letter-spacing: 0.3px;
+      text-transform: uppercase;
+      transition: all 0.2s;
     }
+    .view-btn:hover { border-color: var(--accent); }
     .view-btn.active {
-      background: var(--accent);
+      background: linear-gradient(135deg, #0b4a7a, #0a3560);
       border-color: var(--accent);
-      color: #fff;
+      color: var(--accent);
     }
     .qa-banner {
       display: none;
-      margin-top: 8px;
-      padding: 10px 16px;
-      border-radius: 10px;
+      margin-top: 10px;
+      padding: 12px 18px;
+      border-radius: 12px;
       font-weight: 700;
       font-size: 13px;
-      background: #fff1f3;
-      border: 1px solid #efc0c8;
+      background: rgba(255,82,82,0.08);
+      border: 1px solid rgba(255,82,82,0.3);
       color: var(--bad);
     }
     .qa-banner.visible { display: block; }
+    .pulse {
+      display: inline-block;
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      margin-right: 6px;
+      animation: pulseAnim 2s ease infinite;
+    }
+    @keyframes pulseAnim {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,230,118,0.4); }
+      50% { opacity: 0.5; box-shadow: 0 0 0 6px rgba(0,230,118,0); }
+    }
     @media (max-width: 960px) {
-      .kpis { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+      .kpis { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
       .bar-row { grid-template-columns: 1fr; gap: 6px; }
     }
   </style>
@@ -239,8 +316,8 @@
 <body>
   <div class="shell">
     <section class="head">
-      <h1>NBA Monte Carlo Always-On</h1>
-      <div class="meta-line" id="metaLine">Loading live snapshot...</div>
+      <h1>NBA Monte Carlo</h1>
+      <div class="meta-line" id="metaLine">Connecting to live data...</div>
       <div class="kpis">
         <div class="kpi"><div class="k">Publish</div><div class="v" id="kPublish">-</div></div>
         <div class="kpi"><div class="k">QA</div><div class="v" id="kQa">-</div></div>
@@ -260,11 +337,11 @@
     </div>
 
     <nav class="tabs">
-      <button class="tab active" data-panel="pRecs">Best Recommendations</button>
+      <button class="tab active" data-panel="pRecs">Recommendations</button>
       <button class="tab" data-panel="pProps">Player Props</button>
       <button class="tab" data-panel="pTeams">Team Markets</button>
       <button class="tab" data-panel="pLive">Live In-Game</button>
-      <button class="tab" data-panel="pAccuracy">Postgame Accuracy</button>
+      <button class="tab" data-panel="pAccuracy">Accuracy</button>
       <button class="tab" data-panel="pQa">Data Quality</button>
       <button class="tab" data-panel="pMethod">Methodology</button>
     </nav>
@@ -272,18 +349,19 @@
     <section id="pRecs" class="panel active">
       <div class="row">
         <div class="title">Best Recommendations</div>
-        <input type="text" id="searchRecs" placeholder="Search recommendations">
+        <input type="text" id="searchRecs" placeholder="Search...">
         <select id="bookRecs"><option value="">All books</option></select>
       </div>
       <div id="recsGate" class="empty"></div>
       <div id="recsChart" class="bar-chart"></div>
       <div id="tblRecs"></div>
+      <div class="row-count" id="countRecs"></div>
     </section>
 
     <section id="pProps" class="panel">
       <div class="row">
         <div class="title">Player Props</div>
-        <input type="text" id="searchProps" placeholder="Search player props">
+        <input type="text" id="searchProps" placeholder="Search...">
         <select id="teamProps"><option value="">All teams</option></select>
         <select id="statProps"><option value="">All stats</option></select>
         <select id="bookProps"><option value="">All books</option></select>
@@ -291,35 +369,38 @@
         <select id="statusProps"><option value="">Any status</option></select>
       </div>
       <div id="tblProps"></div>
+      <div class="row-count" id="countProps"></div>
     </section>
 
     <section id="pTeams" class="panel">
       <div class="row">
         <div class="title">Team Markets</div>
-        <input type="text" id="searchTeams" placeholder="Search team markets">
+        <input type="text" id="searchTeams" placeholder="Search...">
         <select id="teamTeams"><option value="">All teams</option></select>
         <select id="bookTeams"><option value="">All books</option></select>
         <select id="staleTeams"><option value="">Any stale</option><option value="false">Fresh</option><option value="true">Stale</option></select>
       </div>
       <div id="teamDomainMsg" class="empty"></div>
       <div id="tblTeams"></div>
+      <div class="row-count" id="countTeams"></div>
     </section>
 
     <section id="pLive" class="panel">
       <div class="row">
         <div class="title">Live In-Game</div>
-        <input type="text" id="searchLive" placeholder="Search live rows">
+        <input type="text" id="searchLive" placeholder="Search...">
         <select id="teamLive"><option value="">All teams</option></select>
         <select id="bookLive"><option value="">All books</option></select>
       </div>
       <div id="liveMsg" class="empty"></div>
       <div id="tblLive"></div>
+      <div class="row-count" id="countLive"></div>
     </section>
 
     <section id="pAccuracy" class="panel">
       <div class="row">
         <div class="title">Postgame Accuracy</div>
-        <input type="text" id="searchAccuracy" placeholder="Search postgame tables">
+        <input type="text" id="searchAccuracy" placeholder="Search...">
       </div>
       <div id="accuracyStatus" class="empty"></div>
       <div id="tblAccuracySummary"></div>
@@ -340,11 +421,12 @@
       <div class="row">
         <div class="title">Methodology</div>
       </div>
-      <div class="empty">
-        <strong>Model pipeline:</strong> market ingestion -> devigging -> Monte Carlo simulation -> calibration -> governed publish.<br>
-        <strong>QA hard-fails:</strong> probability bounds, odds sign integrity, EV recomputation tolerance, freshness coherence, and domain isolation checks.<br>
-        <strong>Rollover:</strong> default timezone is America/Chicago; active slate does not roll until prior-day games are final (status-first, cutoff fallback only on uncertainty).<br>
-        <strong>Execution gating:</strong> recommendations appear only when publish policy allows execution and QA passes.
+      <div class="empty" style="line-height:1.8;">
+        <strong>Pipeline:</strong> Market ingestion &rarr; devigging &rarr; Gaussian copula Monte Carlo simulation &rarr; gating calibration &rarr; governed publish.<br>
+        <strong>QA gates:</strong> Probability bounds, odds sign integrity, EV recomputation tolerance, freshness coherence, domain isolation.<br>
+        <strong>Rollover:</strong> America/Chicago timezone; active slate does not roll until prior-day games are final.<br>
+        <strong>Execution:</strong> Recommendations appear only when publish policy allows and QA passes.<br>
+        <strong>Live mode:</strong> In-progress games scored with 2,000 simulations at 30-second intervals using live boxscore data.
       </div>
     </section>
   </div>
@@ -353,6 +435,7 @@
     const state = { meta: {}, recs: { rows: [] }, props: { rows: [] }, teams: { rows: [] }, live: { rows: [] }, accuracy: {}, qa: {} };
     let pollTimer = null;
     let viewMode = localStorage.getItem("nba_view_mode") || "simple";
+    const sortState = {};
 
     const tabs = Array.from(document.querySelectorAll(".tab"));
     tabs.forEach(btn => btn.addEventListener("click", () => {
@@ -380,9 +463,24 @@
     function fmtNum(v, d = 3) {
       const n = Number(v);
       if (!Number.isFinite(n)) return "";
-      return n.toFixed(d).replace(/\\.0+$/, "").replace(/(\\.\\d*?)0+$/, "$1");
+      return n.toFixed(d).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
     }
     function badge(text, cls) { return `<span class="badge ${cls}">${esc(text)}</span>`; }
+    function relTime(utcStr) {
+      if (!utcStr) return "";
+      const d = new Date(utcStr);
+      if (isNaN(d.getTime())) return String(utcStr);
+      const sec = Math.floor((Date.now() - d.getTime()) / 1000);
+      if (sec < 0) return "just now";
+      if (sec < 60) return sec + "s ago";
+      if (sec < 3600) return Math.floor(sec / 60) + "m ago";
+      if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
+      return Math.floor(sec / 86400) + "d ago";
+    }
+    function debounce(fn, ms) {
+      let t;
+      return function(...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); };
+    }
 
     async function getJson(path) {
       const r = await fetch(path, { cache: "no-store" });
@@ -390,17 +488,58 @@
       return await r.json();
     }
 
-    function buildTable(rows, columns) {
-      if (!Array.isArray(rows) || rows.length === 0) return `<div class="empty">No rows available.</div>`;
-      const head = columns.map(c => `<th class="${c.num ? "num" : ""}">${esc(c.label)}</th>`).join("");
-      const body = rows.map(r => {
+    function sortRows(rows, tableId) {
+      const s = sortState[tableId];
+      if (!s) return rows;
+      const sorted = [...rows];
+      sorted.sort((a, b) => {
+        let va = a[s.key], vb = b[s.key];
+        if (s.isNum) { va = Number(va) || 0; vb = Number(vb) || 0; }
+        else { va = String(va ?? "").toLowerCase(); vb = String(vb ?? "").toLowerCase(); }
+        if (va < vb) return s.dir === "asc" ? -1 : 1;
+        if (va > vb) return s.dir === "asc" ? 1 : -1;
+        return 0;
+      });
+      return sorted;
+    }
+
+    function toggleSort(tableId, key, isNum, renderFn) {
+      const cur = sortState[tableId];
+      if (cur && cur.key === key) {
+        sortState[tableId] = { key, dir: cur.dir === "asc" ? "desc" : "asc", isNum, renderFn };
+      } else {
+        sortState[tableId] = { key, dir: isNum ? "desc" : "asc", isNum, renderFn };
+      }
+      if (renderFn) renderFn();
+    }
+
+    function buildTable(rows, columns, tableId, countId) {
+      if (!Array.isArray(rows) || rows.length === 0) {
+        if (countId) { const ce = document.getElementById(countId); if (ce) ce.textContent = ""; }
+        return `<div class="empty">No rows available.</div>`;
+      }
+      const sorted = sortRows(rows, tableId);
+      const ss = sortState[tableId];
+      const head = columns.map(c => {
+        const isSorted = ss && ss.key === c.key;
+        const arrow = isSorted ? (ss.dir === "asc" ? " &#9650;" : " &#9660;") : " &#9650;";
+        const cls = (c.num ? "num " : "") + (isSorted ? "sorted" : "");
+        return `<th class="${cls}" data-key="${c.key}" data-table="${tableId}" data-num="${!!c.num}"><span>${esc(c.label)}</span><span class="sort-arrow">${arrow}</span></th>`;
+      }).join("");
+      const body = sorted.map(r => {
+        const ev = Number(r.ev);
+        const trCls = Number.isFinite(ev) && ev > 0 ? "ev-pos" : "";
         const tds = columns.map(c => {
           const raw = r[c.key];
           const val = c.render ? c.render(raw, r) : (c.num ? fmtNum(raw) : String(raw ?? ""));
-          return `<td class="${c.num ? "num" : ""}">${esc(val)}</td>`;
+          return `<td class="${c.num ? "num" : ""}">${val}</td>`;
         }).join("");
-        return `<tr>${tds}</tr>`;
+        return `<tr class="${trCls}">${tds}</tr>`;
       }).join("");
+      if (countId) {
+        const ce = document.getElementById(countId);
+        if (ce) ce.textContent = `Showing ${sorted.length} row${sorted.length !== 1 ? "s" : ""}`;
+      }
       return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
     }
 
@@ -443,9 +582,7 @@
       const gate = document.getElementById("recsGate");
       if (!qaOk || !exec) {
         gate.innerHTML = "Recommendations hidden unless execution is enabled and QA passes.";
-      } else {
-        gate.innerHTML = "";
-      }
+      } else { gate.innerHTML = ""; }
       setOptions("bookRecs", optionsFrom(rowsAll, "bookmaker"), "All books");
       const q = (document.getElementById("searchRecs").value || "").toLowerCase();
       const b = (document.getElementById("bookRecs").value || "").toLowerCase();
@@ -465,8 +602,8 @@
         { key: "ev", label: "EV", num: true },
         { key: "edge", label: "Edge", num: true },
         { key: "bookmaker", label: "Book" },
-        { key: "warning_stale_price", label: "Stale Flag" },
-        { key: "warning_injury_uncertainty", label: "Injury Flag" }
+        { key: "warning_stale_price", label: "Stale" },
+        { key: "warning_injury_uncertainty", label: "Injury" }
       ];
       if (viewMode === "analytical") {
         recsCols.splice(7, 0, { key: "market_prob", label: "Mkt P", num: true });
@@ -474,11 +611,11 @@
         recsCols.push({ key: "kelly_fraction", label: "Kelly", num: true });
         recsCols.push({ key: "edge_tier", label: "Edge Tier" });
       }
-      document.getElementById("tblRecs").innerHTML = buildTable(rows, recsCols);
+      document.getElementById("tblRecs").innerHTML = buildTable(rows, recsCols, "recs", "countRecs");
 
       const chartBox = document.getElementById("recsChart");
       if (rows.length === 0) {
-        chartBox.innerHTML = `<div class="empty">No recommendation chart rows.</div>`;
+        chartBox.innerHTML = `<div class="empty">No recommendations.</div>`;
         return;
       }
       const top = [...rows].filter(r => Number.isFinite(Number(r.edge))).sort((a, b) => Number(b.edge) - Number(a.edge)).slice(0, 10);
@@ -486,7 +623,7 @@
       chartBox.innerHTML = top.map(r => {
         const edge = Number(r.edge) || 0;
         const w = Math.max(2, Math.min(100, Math.round((edge / maxEdge) * 100)));
-        return `<div class="bar-row"><div class="bar-label">${esc(r.selection || "")}</div><div class="bar-track"><div class="bar-fill" style="width:${w}%"></div></div><div>${fmtNum(edge, 3)}</div></div>`;
+        return `<div class="bar-row"><div class="bar-label">${esc(r.selection || "")}</div><div class="bar-track"><div class="bar-fill" style="width:${w}%"></div></div><div style="font-size:12px;color:var(--ok)">${fmtNum(edge, 3)}</div></div>`;
       }).join("");
     }
 
@@ -517,10 +654,10 @@
       ];
       if (viewMode === "analytical") {
         propsCols.splice(7, 0, { key: "market_prob", label: "Mkt P", num: true });
-        propsCols.push({ key: "last_update_utc", label: "Updated (UTC)" });
+        propsCols.push({ key: "last_update_utc", label: "Updated", render: (v) => esc(relTime(v)) });
         propsCols.push({ key: "game_status", label: "Status" });
       }
-      document.getElementById("tblProps").innerHTML = buildTable(rows, propsCols);
+      document.getElementById("tblProps").innerHTML = buildTable(rows, propsCols, "props", "countProps");
     }
 
     function renderTeams() {
@@ -533,10 +670,8 @@
       });
       const msg = document.getElementById("teamDomainMsg");
       if (state.teams.domain_disabled) {
-        msg.innerHTML = `Team markets domain is degraded: ${esc(state.teams.message || "provider unavailable")}`;
-      } else {
-        msg.innerHTML = "";
-      }
+        msg.innerHTML = `Team markets domain degraded: ${esc(state.teams.message || "provider unavailable")}`;
+      } else { msg.innerHTML = ""; }
       const teamsCols = [
         { key: "matchup", label: "Matchup" },
         { key: "market_type", label: "Market" },
@@ -551,9 +686,9 @@
       ];
       if (viewMode === "analytical") {
         teamsCols.splice(5, 0, { key: "market_prob", label: "Mkt P", num: true });
-        teamsCols.push({ key: "last_update_utc", label: "Updated (UTC)" });
+        teamsCols.push({ key: "last_update_utc", label: "Updated", render: (v) => esc(relTime(v)) });
       }
-      document.getElementById("tblTeams").innerHTML = buildTable(rows, teamsCols);
+      document.getElementById("tblTeams").innerHTML = buildTable(rows, teamsCols, "teams", "countTeams");
     }
 
     function renderLive() {
@@ -567,7 +702,7 @@
       document.getElementById("liveMsg").innerHTML = rows.length === 0 ? esc(state.live.message || "No live games detected.") : "";
       document.getElementById("tblLive").innerHTML = buildTable(rows, [
         { key: "matchup", label: "Matchup" },
-        { key: "live_type", label: "Live Type" },
+        { key: "live_type", label: "Type" },
         { key: "player_name", label: "Player" },
         { key: "stat_type", label: "Stat" },
         { key: "side", label: "Side" },
@@ -580,8 +715,8 @@
         { key: "period", label: "Period", num: true },
         { key: "seconds_remaining", label: "Sec Left", num: true },
         { key: "bookmaker", label: "Book" },
-        { key: "last_update_utc", label: "Updated (UTC)" }
-      ]);
+        { key: "last_update_utc", label: "Updated", render: (v) => esc(relTime(v)) }
+      ], "live", "countLive");
     }
 
     function renderAccuracy() {
@@ -608,7 +743,7 @@
         { key: "brier_over", label: "Brier", num: true },
         { key: "logloss_over", label: "Logloss", num: true },
         { key: "low_accuracy_flag", label: "Low Acc" }
-      ]);
+      ], "accSummary");
       document.getElementById("tblAccuracyDiag").innerHTML = buildTable(fDiag, [
         { key: "category", label: "Category" },
         { key: "metric", label: "Metric" },
@@ -617,7 +752,7 @@
         { key: "severity", label: "Severity" },
         { key: "finding", label: "Finding" },
         { key: "remediation", label: "Remediation" }
-      ]);
+      ], "accDiag");
       document.getElementById("tblAccuracyWorst").innerHTML = buildTable(fWorst, [
         { key: "game_key", label: "Game" },
         { key: "player_name", label: "Player" },
@@ -629,20 +764,19 @@
         { key: "prediction_error", label: "Error", num: true },
         { key: "abs_error", label: "Abs Error", num: true },
         { key: "match_reason", label: "Match" }
-      ]);
+      ], "accWorst");
     }
 
     function renderMetaAndQa() {
       const m = state.meta || {};
       const qa = state.qa || {};
       document.getElementById("metaLine").innerHTML =
-        `Active slate: ${esc(m.active_slate_date || "")} | Last update UTC: ${esc(m.generated_utc || "")} | Next poll: ${esc(m.recommended_poll_seconds || 30)}s`;
+        `Slate: ${esc(m.active_slate_date || "")} &middot; Updated: ${esc(relTime(m.generated_utc))} &middot; Next: ${esc(m.recommended_poll_seconds || 30)}s`;
       document.getElementById("kPublish").innerHTML = esc(m.publish_state || "-");
       document.getElementById("kQa").innerHTML = qa.ok ? badge("PASS", "ok") : badge("FAIL", "bad");
       const banner = document.getElementById("qaBanner");
-      if (qa.ok) {
-        banner.classList.remove("visible");
-      } else {
+      if (qa.ok) { banner.classList.remove("visible"); }
+      else {
         const fails = Array.isArray(qa.failures) ? qa.failures.join(", ") : "unknown";
         document.getElementById("qaFailures").textContent = fails;
         banner.classList.add("visible");
@@ -650,53 +784,48 @@
       document.getElementById("kGames").innerHTML = esc(m.n_games ?? 0);
       document.getElementById("kProps").innerHTML = esc(m.n_props ?? 0);
       document.getElementById("kTeams").innerHTML = esc(m.n_team_markets ?? 0);
-      document.getElementById("kLive").innerHTML = esc(m.n_live ?? 0);
+      const nLive = m.n_live ?? 0;
+      document.getElementById("kLive").innerHTML = nLive > 0 ? `<span class="pulse"></span>${esc(nLive)}` : esc(nLive);
 
       const back = m.backtest || {};
       const prov = m.providers || {};
       const summaryRows = [
         { metric: "Publish State", value: m.publish_state || "" },
-        { metric: "Execution Enabled", value: String(!!m.execution_enabled) },
-        { metric: "Staking Enabled", value: String(!!m.staking_enabled) },
-        { metric: "Team Domain Disabled", value: String(!!m.team_market_domain_disabled) },
-        { metric: "Retraining Pending Due Span", value: String(!!m.retraining_pending_due_span) },
+        { metric: "Execution", value: String(!!m.execution_enabled) },
+        { metric: "Staking", value: String(!!m.staking_enabled) },
+        { metric: "Team Domain", value: m.team_market_domain_disabled ? "Degraded" : "Active" },
         { metric: "Backtest Rows", value: back.rows ?? 0 },
-        { metric: "Resolved Rows", value: back.resolved_rows ?? 0 },
-        { metric: "Resolved Non-Push", value: back.resolved_non_push ?? 0 },
-        { metric: "Resolved Span Days", value: back.resolved_span_days ?? 0 },
+        { metric: "Resolved", value: back.resolved_non_push ?? 0 },
+        { metric: "Span (days)", value: back.resolved_span_days ?? 0 },
         { metric: "ECE", value: fmtNum(back.ece, 4) },
-        { metric: "Calibration Slope", value: fmtNum(back.cal_slope, 4) },
-        { metric: "Calibration Intercept", value: fmtNum(back.cal_intercept, 4) },
-        { metric: "CLV Delta", value: fmtNum(back.clv_delta, 4) }
+        { metric: "Cal Slope", value: fmtNum(back.cal_slope, 4) },
+        { metric: "CLV Delta", value: fmtNum(back.clv_delta, 4) },
+        { metric: "Postgame", value: m.postgame_status || "" }
       ];
-      summaryRows.push({ metric: "Postgame Status", value: m.postgame_status || "" });
-      summaryRows.push({ metric: "Postgame Run Date", value: m.postgame_run_date || "" });
-      summaryRows.push({ metric: "Postgame Low Accuracy", value: String(!!m.postgame_low_accuracy) });
       const providerRows = (prov.player_props || []).map(r => ({
-        metric: `Props Provider: ${r.bookmaker || ""}`,
-        value: `rows=${r.rows ?? 0}; last_update_utc=${r.last_update_utc || ""}; stale_rate=${fmtNum(r.stale_rate, 3)}`
+        metric: `Props: ${r.bookmaker || ""}`,
+        value: `rows=${r.rows ?? 0} stale=${fmtNum(r.stale_rate, 3)}`
       }));
       const teamHealth = prov.team_markets || {};
       providerRows.push({
-        metric: "Team Markets Health",
-        value: `disabled=${!!teamHealth.domain_disabled}; status=${teamHealth.status || ""}; severity=${teamHealth.severity || ""}; primary_status=${teamHealth.primary_status ?? ""}; detail=${teamHealth.detail || ""}`
+        metric: "Team Markets",
+        value: `status=${teamHealth.status || ""} severity=${teamHealth.severity || ""}`
       });
       if (Array.isArray(m.publish_reasons) && m.publish_reasons.length > 0) {
-        m.publish_reasons.forEach((x, i) => providerRows.push({ metric: `Publish Reason ${i + 1}`, value: String(x) }));
+        m.publish_reasons.forEach((x, i) => providerRows.push({ metric: `Gate ${i + 1}`, value: String(x) }));
       }
-
       document.getElementById("qaSummary").innerHTML = buildTable([...summaryRows, ...providerRows], [
         { key: "metric", label: "Metric" },
         { key: "value", label: "Value" }
-      ]);
+      ], "qaSummary");
 
       const checks = Array.isArray(qa.checks) ? qa.checks : [];
       document.getElementById("tblQa").innerHTML = buildTable(checks, [
         { key: "check", label: "Check" },
-        { key: "status", label: "Status", render: (v) => v === "PASS" ? "PASS" : "FAIL" },
+        { key: "status", label: "Status", render: (v) => v === "PASS" ? badge("PASS", "ok") : badge("FAIL", "bad") },
         { key: "severity", label: "Severity" },
         { key: "detail", label: "Detail" }
-      ]);
+      ], "qaChecks");
     }
 
     function bindRerenderTriggers() {
@@ -710,10 +839,25 @@
       pairs.forEach(([id, fn]) => {
         const el = document.getElementById(id);
         if (!el) return;
-        el.addEventListener("input", fn);
-        el.addEventListener("change", fn);
+        if (el.tagName === "INPUT") {
+          el.addEventListener("input", debounce(fn, 150));
+        } else {
+          el.addEventListener("change", fn);
+        }
       });
     }
+
+    // Column sorting — delegate clicks on th
+    document.addEventListener("click", (e) => {
+      const th = e.target.closest("th[data-table]");
+      if (!th) return;
+      const tableId = th.dataset.table;
+      const key = th.dataset.key;
+      const isNum = th.dataset.num === "true";
+      const renderMap = { recs: renderRecs, props: renderProps, teams: renderTeams, live: renderLive,
+        accSummary: renderAccuracy, accDiag: renderAccuracy, accWorst: renderAccuracy, qaSummary: renderMetaAndQa, qaChecks: renderMetaAndQa };
+      toggleSort(tableId, key, isNum, renderMap[tableId]);
+    });
 
     function schedulePoll(sec) {
       if (pollTimer) clearTimeout(pollTimer);
@@ -741,7 +885,7 @@
         renderLive();
         renderAccuracy();
       } catch (err) {
-        document.getElementById("metaLine").innerHTML = `Update error: ${esc(err.message || err)}`;
+        document.getElementById("metaLine").innerHTML = `<span style="color:var(--bad)">Update error: ${esc(err.message || err)}</span>`;
       } finally {
         schedulePoll((state.meta || {}).recommended_poll_seconds || 30);
       }

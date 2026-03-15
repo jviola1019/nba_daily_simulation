@@ -2690,9 +2690,12 @@ estimate_correlation_matrix <- function(logs, player_id = NULL) {
   if (nrow(player_logs) < 10) {
     ## Insufficient data; return weak default correlation
     log_debug("Insufficient data for correlation; using default matrix")
-    return(matrix(c(1.0, 0.15, 0.20,
-                    0.15, 1.0, 0.10,
-                    0.20, 0.10, 1.0), nrow = 3, ncol = 3,
+    .cr_pr <- if (exists("DEFAULT_CORR_PTS_REB")) DEFAULT_CORR_PTS_REB else 0.15
+    .cr_pa <- if (exists("DEFAULT_CORR_PTS_AST")) DEFAULT_CORR_PTS_AST else 0.20
+    .cr_ra <- if (exists("DEFAULT_CORR_REB_AST")) DEFAULT_CORR_REB_AST else 0.10
+    return(matrix(c(1.0,    .cr_pr, .cr_pa,
+                    .cr_pr, 1.0,    .cr_ra,
+                    .cr_pa, .cr_ra, 1.0), nrow = 3, ncol = 3,
                   dimnames = list(c("pts", "reb", "ast"), c("pts", "reb", "ast"))))
   }
 
@@ -2718,9 +2721,12 @@ estimate_correlation_matrix <- function(logs, player_id = NULL) {
 
   ## Shrink toward default for small samples
   if (nrow(player_logs) < 30) {
-    default_corr <- matrix(c(1.0, 0.15, 0.20,
-                             0.15, 1.0, 0.10,
-                             0.20, 0.10, 1.0), nrow = 3, ncol = 3)
+    .cr_pr <- if (exists("DEFAULT_CORR_PTS_REB")) DEFAULT_CORR_PTS_REB else 0.15
+    .cr_pa <- if (exists("DEFAULT_CORR_PTS_AST")) DEFAULT_CORR_PTS_AST else 0.20
+    .cr_ra <- if (exists("DEFAULT_CORR_REB_AST")) DEFAULT_CORR_REB_AST else 0.10
+    default_corr <- matrix(c(1.0,    .cr_pr, .cr_pa,
+                             .cr_pr, 1.0,    .cr_ra,
+                             .cr_pa, .cr_ra, 1.0), nrow = 3, ncol = 3)
     w <- nrow(player_logs) / 30
     corr_matrix <- w * corr_matrix + (1 - w) * default_corr
     diag(corr_matrix) <- 1.0
@@ -2742,7 +2748,14 @@ simulate_player_stats <- function(mu, theta, corr, n_sim = SIMULATION_COUNT) {
     if (is.na(mu[j]) || mu[j] <= 0) {
       sims[, j] <- rep(0L, n_sim)
     } else if (is.na(theta[j]) || theta[j] <= 0) {
-      sims[, j] <- qpois(u[, j], lambda = mu[j])
+      ## Fallback: use config theta multiplier to preserve overdispersion
+      .theta_mults <- c(MARKET_ANCHOR_THETA_MULT_PTS, MARKET_ANCHOR_THETA_MULT_REB, MARKET_ANCHOR_THETA_MULT_AST)
+      .fb_theta <- mu[j] * .theta_mults[min(j, length(.theta_mults))]
+      if (is.finite(.fb_theta) && .fb_theta > 0) {
+        sims[, j] <- qnbinom(u[, j], mu = mu[j], size = .fb_theta)
+      } else {
+        sims[, j] <- qpois(u[, j], lambda = mu[j])
+      }
     } else {
       sims[, j] <- qnbinom(u[, j], mu = mu[j], size = theta[j])
     }
@@ -2765,7 +2778,7 @@ simulate_game_nb <- function(player_rates,
   ## All players in this game share a common pace draw. This induces
 
   ## positive correlation between teammates and opponents.
-  pace_sd <- 0.03
+  pace_sd <- if (exists("GAME_PACE_SD")) GAME_PACE_SD else 0.03
   pace_factor <- rnorm(n_sim, mean = 1.0, sd = pace_sd)
   pace_factor <- pmax(pace_factor, 0.7)  # Floor to avoid extreme draws
 
@@ -2810,7 +2823,14 @@ simulate_game_nb <- function(player_rates,
       if (is.na(base_mu[j]) || base_mu[j] <= 0) {
         sim_mat[, j] <- rep(0L, n_sim)
       } else if (is.na(theta[j]) || !is.finite(theta[j]) || theta[j] <= 0) {
-        sim_mat[, j] <- qpois(u[, j], lambda = mu_j)
+        ## Fallback: use config theta multiplier to preserve overdispersion
+        .theta_mults <- c(MARKET_ANCHOR_THETA_MULT_PTS, MARKET_ANCHOR_THETA_MULT_REB, MARKET_ANCHOR_THETA_MULT_AST)
+        .fb_theta <- mu_j * .theta_mults[min(j, length(.theta_mults))]
+        if (is.finite(.fb_theta) && .fb_theta > 0) {
+          sim_mat[, j] <- qnbinom(u[, j], mu = mu_j, size = .fb_theta)
+        } else {
+          sim_mat[, j] <- qpois(u[, j], lambda = mu_j)
+        }
       } else {
         sim_mat[, j] <- qnbinom(u[, j], mu = mu_j, size = theta[j])
       }
@@ -2825,9 +2845,9 @@ simulate_game_nb <- function(player_rates,
 
   ## Summarise simulations
   stat_names <- c("points", "rebounds", "assists", "pra")
-  summaries <- map_dfr(names(sim_list), function(pid) {
+  summaries <- bind_rows(lapply(names(sim_list), function(pid) {
     sims <- sim_list[[pid]]
-    map_dfr(seq_along(stat_names), function(j) {
+    bind_rows(lapply(seq_along(stat_names), function(j) {
       col <- sims[, j]
       tibble(
         player_id = pid,
@@ -2838,8 +2858,8 @@ simulate_game_nb <- function(player_rates,
         q10       = quantile(col, 0.10),
         q90       = quantile(col, 0.90)
       )
-    })
-  })
+    }))
+  }))
 
   ## Compute prop probabilities
   prop_probs <- NULL
@@ -3997,7 +4017,14 @@ simulate_live_game_state <- function(player_rates,
       if (mu_vec[j] <= 0) {
         rem_mat[, j] <- 0
       } else if (is.na(theta_vec[j]) || !is.finite(theta_vec[j]) || theta_vec[j] <= 0) {
-        rem_mat[, j] <- qpois(u[, j], lambda = mu_j)
+        ## Fallback: use config theta multiplier to preserve overdispersion
+        .theta_mults <- c(MARKET_ANCHOR_THETA_MULT_PTS, MARKET_ANCHOR_THETA_MULT_REB, MARKET_ANCHOR_THETA_MULT_AST)
+        .fb_theta <- mu_j * .theta_mults[min(j, length(.theta_mults))]
+        if (is.finite(.fb_theta) && .fb_theta > 0) {
+          rem_mat[, j] <- qnbinom(u[, j], mu = mu_j, size = .fb_theta)
+        } else {
+          rem_mat[, j] <- qpois(u[, j], lambda = mu_j)
+        }
       } else {
         rem_mat[, j] <- qnbinom(u[, j], mu = mu_j, size = pmax(theta_vec[j] * pmax(rem_frac, 0.25), 0.25))
       }
@@ -4014,10 +4041,10 @@ simulate_live_game_state <- function(player_rates,
 
   stat_names <- c("points", "rebounds", "assists", "pra")
   live_player_summary <- if (isTRUE(player_state_available)) {
-    map_dfr(seq_len(nrow(work)), function(i) {
+    bind_rows(lapply(seq_len(nrow(work)), function(i) {
       pid <- work$player_id[i]
       mat <- sim_list[[i]]
-      map_dfr(seq_along(stat_names), function(j) {
+      bind_rows(lapply(seq_along(stat_names), function(j) {
         col <- mat[, j]
         tibble(
           player_id = pid,
@@ -4031,8 +4058,8 @@ simulate_live_game_state <- function(player_rates,
           seconds_remaining = sec_rem,
           period = period
         )
-      })
-    })
+      }))
+    }))
   } else {
     tibble()
   }
@@ -5101,7 +5128,8 @@ score_games_today <- function(date = Sys.Date(),
                               b2b_context_mode = if (exists("PROP_B2B_CONTEXT_MODE")) PROP_B2B_CONTEXT_MODE else "adjacent_days",
                               snapshot_dir = file.path("data", "snapshots"),
                               runtime_context_cache = NULL,
-                              runtime_context_cache_ttl_sec = NULL) {
+                              runtime_context_cache_ttl_sec = NULL,
+                              heavy_context_timeout_sec = NULL) {
   date <- as.Date(date)
   log_info("=== Scoring NBA games for %s ===", date)
   live_ingame_enabled <- .live_in_game_enabled(live_mode = live_mode)
@@ -5246,6 +5274,56 @@ score_games_today <- function(date = Sys.Date(),
           schedule_date_used = schedule_date_used,
           availability_reason = reason
         ))
+      }
+    }
+  }
+
+  ## Augment schedule with ESPN live games not found in the Odds API schedule.
+  ## The Odds API groups games by UTC date; ESPN uses ET. Late-night ET games
+
+  ## (e.g., 10:30pm ET tip) can appear on a different date in each source,
+  ## causing live games to be invisible to the scorer.
+  if (isTRUE(live_mode) && exists("espn_list_scores", mode = "function")) {
+    .espn_live <- tryCatch(espn_list_scores(date = schedule_date_used), error = function(e) NULL)
+    if (!is.null(.espn_live) && is.data.frame(.espn_live) && nrow(.espn_live) > 0) {
+      .espn_live_only <- .espn_live[.espn_live$is_live == TRUE, , drop = FALSE]
+      if (nrow(.espn_live_only) > 0) {
+        .existing_keys <- .schedule_team_key(
+          toupper(as.character(schedule$home_team)),
+          toupper(as.character(schedule$away_team))
+        )
+        .espn_keys <- .schedule_team_key(
+          toupper(as.character(.espn_live_only$home_team_abbrev)),
+          toupper(as.character(.espn_live_only$away_team_abbrev))
+        )
+        .missing <- !(.espn_keys %in% .existing_keys)
+        if (any(.missing)) {
+          .new_games <- .espn_live_only[.missing, , drop = FALSE]
+          .new_sched <- tibble(
+            game_id = as.character(.new_games$event_id),
+            game_date = schedule_date_used,
+            home_team = toupper(as.character(.new_games$home_team_abbrev)),
+            away_team = toupper(as.character(.new_games$away_team_abbrev)),
+            commence_time_utc = as.character(.new_games$commence_time_utc),
+            game_status = "in_progress",
+            is_live = TRUE,
+            is_finished = FALSE,
+            status_source = "espn_scoreboard",
+            status_updated_utc = as.character(.new_games$status_updated_utc),
+            home_score = .new_games$home_score,
+            away_score = .new_games$away_score,
+            period = .new_games$period,
+            clock_display = .new_games$clock_display,
+            seconds_remaining = .new_games$seconds_remaining
+          )
+          schedule <- dplyr::bind_rows(schedule, .new_sched)
+          schedule_all <- dplyr::bind_rows(schedule_all, .new_sched)
+          log_info(
+            "Augmented schedule with %d ESPN live game(s) not in Odds API: %s",
+            sum(.missing),
+            paste(.espn_keys[.missing], collapse = ", ")
+          )
+        }
       }
     }
   }
@@ -5488,6 +5566,13 @@ score_games_today <- function(date = Sys.Date(),
       suppressWarnings(as.numeric(runtime_context_meta$ttl_sec %||% NA_real_))
     )
   } else {
+    ## Scope timeout to heavy context loading only (not simulation)
+    .heavy_tl_active <- FALSE
+    if (!is.null(heavy_context_timeout_sec) && is.finite(suppressWarnings(as.numeric(heavy_context_timeout_sec))) &&
+        as.numeric(heavy_context_timeout_sec) > 0) {
+      setTimeLimit(elapsed = as.numeric(heavy_context_timeout_sec))
+      .heavy_tl_active <- TRUE
+    }
     logs <- safe_load_player_logs(season_start, schedule_date_used - 1, force_refresh)
 
     ## 4) Load injuries (Sleeper -> cache -> empty)
@@ -5573,6 +5658,12 @@ score_games_today <- function(date = Sys.Date(),
         log_warn("Opponent adjustment failed: %s", conditionMessage(e))
         NULL
       })
+    }
+
+    ## Release heavy context timeout before simulation phase
+    if (isTRUE(.heavy_tl_active)) {
+      setTimeLimit(elapsed = Inf)
+      .heavy_tl_active <- FALSE
     }
 
     if (isTRUE(live_mode) && is.environment(runtime_context_cache)) {

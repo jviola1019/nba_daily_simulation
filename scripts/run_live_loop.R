@@ -276,7 +276,7 @@ args <- commandArgs(trailingOnly = TRUE)
 
 .classify_live_error <- function(e) {
   msg <- conditionMessage(e)
-  if (grepl("timeout|timed out|429|503|connection|resolve|reset|refused", msg, ignore.case = TRUE)) return("transient")
+  if (grepl("timeout|timed out|elapsed time limit|429|503|connection|resolve|reset|refused", msg, ignore.case = TRUE)) return("transient")
   if (grepl("config|schema|missing.*function|not found|could not find|undefined", msg, ignore.case = TRUE)) return("fatal")
   "unknown"
 }
@@ -347,9 +347,7 @@ run_live_loop_once <- function(run_date = Sys.Date(),
 
   t_cycle0 <- proc.time()
   t0 <- proc.time()
-  .heavy_timeout <- if (exists("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC")) LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC else 30L
-  setTimeLimit(elapsed = .heavy_timeout)
-  on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
+  .heavy_timeout <- if (exists("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC")) LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC else 90L
   results <- .invoke_scorer(
     scorer_fn = scorer_fn,
     base_args = list(
@@ -363,10 +361,10 @@ run_live_loop_once <- function(run_date = Sys.Date(),
       only_live_games = TRUE,
       allow_rollover = FALSE,
       runtime_context_cache = runtime_context_cache,
-      runtime_context_cache_ttl_sec = runtime_context_cache_ttl_sec
+      runtime_context_cache_ttl_sec = runtime_context_cache_ttl_sec,
+      heavy_context_timeout_sec = .heavy_timeout
     )
   )
-  setTimeLimit(elapsed = Inf)
   contract_summary <- list(total_rows = 0L, fallback_rows = 0L, fallback_rate = NA_real_, by_frame = data.frame())
   if (exists("apply_results_probability_contract", mode = "function")) {
     results <- apply_results_probability_contract(results = results, context = "run_live_loop")
@@ -531,13 +529,22 @@ run_live_loop_once <- function(run_date = Sys.Date(),
   ))
 }
 
-run_live_loop <- function(run_date = Sys.Date(),
+run_live_loop <- function(run_date = NULL,
                           once = FALSE,
                           interval_seconds = NULL,
                           max_cycles = NULL,
                           output_path = NULL,
                           quiet = FALSE) {
   .load_live_loop_dependencies()
+  ## Resolve date using active-slate logic (don't skip while prior slate has live games)
+  .auto_date <- is.null(run_date)
+  if (.auto_date) {
+    run_date <- if (exists("get_active_slate_date_et", mode = "function")) {
+      tryCatch(get_active_slate_date_et(), error = function(e) Sys.Date())
+    } else {
+      Sys.Date()
+    }
+  }
   if (is.null(interval_seconds) || is.na(suppressWarnings(as.integer(interval_seconds)))) {
     interval_seconds <- as.integer(LIVE_REFRESH_SECONDS %||% 60L)
   }
@@ -562,6 +569,10 @@ run_live_loop <- function(run_date = Sys.Date(),
   fatal_exit <- if (exists("LIVE_LOOP_FATAL_EXIT")) isTRUE(LIVE_LOOP_FATAL_EXIT) else TRUE
   repeat {
     cyc <- cyc + 1L
+    ## Re-resolve date each cycle so the loop advances when prior slate finishes
+    if (.auto_date && exists("get_active_slate_date_et", mode = "function")) {
+      run_date <- tryCatch(get_active_slate_date_et(), error = function(e) run_date)
+    }
     cycle_ok <- tryCatch({
       run_live_loop_once(
         run_date = run_date,
@@ -603,8 +614,15 @@ run_live_loop <- function(run_date = Sys.Date(),
 }
 
 if (!tolower(Sys.getenv("RUN_LIVE_LOOP_SOURCE_ONLY", unset = "false")) %in% c("1", "true", "yes")) {
-  run_date <- suppressWarnings(as.Date(.flag_value("date", format(Sys.Date(), "%Y-%m-%d"))))
-  if (is.na(run_date)) stop("Invalid --date. Use YYYY-MM-DD.")
+  .cli_date_raw <- .flag_value("date", "")
+  if (nzchar(.cli_date_raw)) {
+    run_date <- suppressWarnings(as.Date(.cli_date_raw))
+    if (is.na(run_date)) stop("Invalid --date. Use YYYY-MM-DD.")
+  } else {
+    ## No explicit date: pass NULL so run_live_loop() auto-resolves via
+    ## get_active_slate_date_et() each cycle (won't skip to next day while games live)
+    run_date <- NULL
+  }
   once <- .has_flag("once")
   interval_seconds <- suppressWarnings(as.integer(.flag_value("interval", Sys.getenv("LIVE_REFRESH_SECONDS", unset = ""))))
   max_cycles <- suppressWarnings(as.integer(.flag_value("max_cycles", Sys.getenv("LIVE_LOOP_MAX_CYCLES_DEFAULT", unset = ""))))

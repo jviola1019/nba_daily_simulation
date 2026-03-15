@@ -85,3 +85,56 @@ Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080
 - `ALWAYS_ON_PORT`
 - `ODDS_API_KEY`
 - `NBA_TEST_REF_DATE` (tests only; must be `< Sys.Date()`)
+- `LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC` (default `90`; scoped to heavy context loading only)
+- `LIVE_PROP_LINE_SOURCES` (default `c("draftkings_scrape", "bettingpros_scrape", "rotowire_scrape")`; live-mode source priority)
+- `LIVE_PROP_CACHE_TTL_SECONDS` (default `120`; shorter cache TTL for live prop lines)
+- `FORM_HALFLIFE_GAMES` (default `12`; half-life for exponential form weighting)
+- `GAME_PACE_SD` (default `0.03`; game-level pace factor SD for cross-player correlation)
+- `DEFAULT_CORR_PTS_REB` (default `0.15`; population-average pts-reb Spearman correlation)
+- `DEFAULT_CORR_PTS_AST` (default `0.20`; population-average pts-ast Spearman correlation)
+- `DEFAULT_CORR_REB_AST` (default `0.10`; population-average reb-ast Spearman correlation)
+
+## Always-On Site
+
+### Architecture
+- Serves both pregame and live data from a single process
+- Auto-detects live games via ESPN scoreboard (`espn_list_scores`)
+- Pregame: runs `run_day.R` subprocess (process isolation)
+- Live: runs `score_games_today(live_mode=TRUE)` in-process after pregame
+- Pregame interval: 300s, Live interval: 30s (auto-adapts via `nba_recommended_poll_seconds()`)
+- All governance/QA gates apply to both pregame and live snapshots
+
+### Background Deployment (No Terminal Required)
+```bash
+scripts/start_site.bat              # Start in background
+scripts/stop_site.bat               # Stop background process
+scripts/deploy_windows_task.bat     # Auto-start on Windows logon
+```
+
+### Cloud Deployment (No Local Computer Required)
+- Cloud VM (AWS EC2, Oracle Free Tier, DigitalOcean) with systemd service
+- PaaS (Railway, Render) via Dockerfile
+- See README.md "Cloud Hosting" section for full setup instructions
+
+### Endpoints
+- `http://127.0.0.1:8080/` — Live dashboard (dark sportsbook theme)
+- `http://127.0.0.1:8080/props` — Player props JSON
+- `http://127.0.0.1:8080/teams` — Team markets JSON
+- `http://127.0.0.1:8080/live` — Live in-game JSON
+- `http://127.0.0.1:8080/refresh` — Manual refresh trigger
+- `http://127.0.0.1:8080/health` — Health check
+- `http://127.0.0.1:8080/qa` — QA status
+- `http://127.0.0.1:8080/accuracy` — Postgame accuracy
+
+### Live Loop Timeout Architecture
+- `setTimeLimit` is scoped to heavy context loading only (logs, injuries, rates, correlation matrix)
+- Simulation runs without time limit — avoids "reached elapsed time limit" crashes
+- `heavy_context_timeout_sec` parameter on `score_games_today()` controls the timeout
+- "reached elapsed time limit" errors are classified as transient (auto-retry)
+
+### Date Resolution (Slate Rollover)
+- Both the always-on site and live loop use `get_active_slate_date_et()` to determine the active date
+- The active date does NOT advance to the next day until ALL games on the prior slate are final
+- This prevents missing late-night games (e.g., West Coast 10:30pm ET tip-offs)
+- ESPN scoreboard is used to augment the Odds API schedule for live games that appear on a different UTC date
+- Explicit `--date` CLI flag overrides auto-resolution

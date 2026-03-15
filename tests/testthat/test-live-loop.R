@@ -583,3 +583,127 @@ test_that("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE is valid logical", {
   expect_true(is.logical(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE))
   expect_length(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE, 1)
 })
+
+## ── Error Classification ──────────────────────────────────────────────────────
+
+test_that(".classify_live_error recognizes 'reached elapsed time limit' as transient", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists(".classify_live_error", mode = "function"))
+
+  e_elapsed <- simpleError("reached elapsed time limit")
+  expect_equal(.classify_live_error(e_elapsed), "transient")
+})
+
+test_that(".classify_live_error classifies timeout/connection errors as transient", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists(".classify_live_error", mode = "function"))
+
+  transient_msgs <- c(
+    "connection timeout after 30s",
+    "HTTP 429 Too Many Requests",
+    "HTTP 503 Service Unavailable",
+    "could not resolve host",
+    "connection reset by peer",
+    "connection refused",
+    "timed out waiting for response",
+    "reached elapsed time limit"
+  )
+  for (msg in transient_msgs) {
+    e <- simpleError(msg)
+    expect_equal(.classify_live_error(e), "transient",
+      label = sprintf("'%s' should be transient", msg))
+  }
+})
+
+test_that(".classify_live_error classifies config/schema errors as fatal", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists(".classify_live_error", mode = "function"))
+
+  fatal_msgs <- c(
+    "config validation failed",
+    "schema mismatch in output",
+    "missing function: score_games_today",
+    "could not find function 'foo'"
+  )
+  for (msg in fatal_msgs) {
+    e <- simpleError(msg)
+    expect_equal(.classify_live_error(e), "fatal",
+      label = sprintf("'%s' should be fatal", msg))
+  }
+})
+
+test_that(".classify_live_error returns 'unknown' for unrecognized errors", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists(".classify_live_error", mode = "function"))
+
+  e <- simpleError("unexpected column format in results")
+  expect_equal(.classify_live_error(e), "unknown")
+})
+
+## ── Timeout Scoping ───────────────────────────────────────────────────────────
+
+test_that("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC config exists and is reasonable", {
+  skip_if_not(exists("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC"))
+  expect_true(is.numeric(LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC))
+  expect_gte(LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC, 30)
+  expect_lte(LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC, 300)
+})
+
+test_that("LIVE_PROP_LINE_SOURCES config exists and has valid entries", {
+  skip_if_not(exists("LIVE_PROP_LINE_SOURCES"))
+  expect_true(is.character(LIVE_PROP_LINE_SOURCES))
+  expect_gte(length(LIVE_PROP_LINE_SOURCES), 1)
+  expect_true(all(nzchar(LIVE_PROP_LINE_SOURCES)))
+})
+
+test_that("LIVE_PROP_CACHE_TTL_SECONDS config exists and is shorter than pregame", {
+  skip_if_not(exists("LIVE_PROP_CACHE_TTL_SECONDS"))
+  expect_true(is.numeric(LIVE_PROP_CACHE_TTL_SECONDS))
+  expect_gte(LIVE_PROP_CACHE_TTL_SECONDS, 30)
+  expect_lte(LIVE_PROP_CACHE_TTL_SECONDS, 300)
+})
+
+test_that("heavy_context_timeout_sec is passed through to scorer", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists("run_live_loop_once", mode = "function"))
+
+  td <- tempfile("live_timeout_pass_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  out_html <- file.path(td, "live_latest.html")
+
+  received_timeout <- NULL
+  fake_scorer <- function(date, n_sim, force_refresh, live_mode, hide_finished, ...) {
+    dots <- list(...)
+    received_timeout <<- dots$heavy_context_timeout_sec
+    list(
+      results = list(),
+      schedule = data.frame(game_id = "g1", is_live = TRUE, stringsAsFactors = FALSE),
+      live_market_table = data.frame(x = 1, stringsAsFactors = FALSE),
+      live_ingame_meta = list(live_games_on_schedule = 1L, live_games_simulated = 1L,
+                              late_prop_refresh_rows = 0L, late_prop_refresh_message = "stub"),
+      meta = list()
+    )
+  }
+  fake_renderer <- function(results, run_date, output_path, refresh_seconds) {
+    writeLines("<html><body>timeout test</body></html>", output_path, useBytes = TRUE)
+    invisible(list(full = output_path))
+  }
+
+  run_live_loop_once(
+    run_date = as.Date("2026-02-24"),
+    output_path = out_html,
+    scorer_fn = fake_scorer,
+    renderer_fn = fake_renderer,
+    quiet = TRUE
+  )
+
+  expect_true(!is.null(received_timeout), label = "heavy_context_timeout_sec should be passed to scorer")
+  expect_true(is.numeric(received_timeout))
+  expect_gte(received_timeout, 30)
+})

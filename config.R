@@ -218,7 +218,8 @@ SHRINKAGE_LATE_SEASON_ADJ  <- -0.10  # >= SHRINKAGE_LATE_GAMES_CUTOFF games: tru
 SHRINKAGE_EARLY_GAMES_CUTOFF <- 20L  # games below this → early-season adjustment
 SHRINKAGE_LATE_GAMES_CUTOFF  <- 60L  # games at/above this → late-season adjustment
 ## Per-stat shrinkage offset (added to effective_shrinkage for specific stat types).
-## Negative = trust model more for that stat; positive = trust market more.
+## WARNING: positive offset INCREASES effective shrinkage (trusts market MORE).
+## Equivalent concept: MARKET_TRUST_BOOST. E.g., points=+0.10 means 10pp more market trust.
 ## Points raw sim under-predicts overs (mean 0.406 vs market 0.499);
 ## positive offset pulls blended prob closer to fair market.
 SHRINKAGE_STAT_OFFSET <- list(
@@ -377,10 +378,11 @@ ODDS_API_SPORT <- "basketball_nba"
 
 MARKET_ANCHOR_DEFAULT_MINUTES <- 33
 ## Theta multipliers: theta = mu * mult.  NegBin variance = mu + mu²/theta.
-## Derived from empirical NBA game-to-game variance (2018-2025 seasons):
-##   Points:  var ≈ 2.8×mu → mult ≈ 0.56  (high overdispersion: shot variance)
+## Empirical NBA game-to-game variance (2018-2026 seasons), tuned Sprint 3:
+##   Points:  var ≈ 2.4×mu → mult ≈ 0.70  (high overdispersion: shot variance)
 ##   Rebounds: var ≈ 1.33×mu → mult ≈ 3.0  (near-Poisson: opportunity-driven)
 ##   Assists:  var ≈ 1.40×mu → mult ≈ 2.5  (moderate overdispersion)
+## Also used as fallback theta when player-specific theta estimation fails.
 MARKET_ANCHOR_THETA_MULT_PTS  <- 0.70
 MARKET_ANCHOR_THETA_MULT_REB  <- 3.0
 MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
@@ -398,6 +400,17 @@ TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE <- TRUE
 
 ## Standard deviation for Normal team total simulation
 TEAM_TOTAL_SD <- 12.0
+
+## Game-level pace factor SD (cross-player correlation).
+## All players in a game share a common pace draw; higher values induce
+## stronger teammate/opponent scoring correlation.
+GAME_PACE_SD <- 0.03
+
+## Default population-average NBA Spearman correlations (pts/reb/ast).
+## Used as shrinkage target when player game-log sample < 30.
+DEFAULT_CORR_PTS_REB <- 0.15
+DEFAULT_CORR_PTS_AST <- 0.20
+DEFAULT_CORR_REB_AST <- 0.10
 
 ## Flag threshold: if aggregate player sims differ from market total by this
 ## many points, the game is flagged for review
@@ -701,8 +714,16 @@ LIVE_SIMULATION_COUNT <- 2000L
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS <- 900L
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE <- file.path(OUTPUT_DIR, "live_heavy_context_cache.rds")
 
-## Maximum elapsed time (seconds) for heavy scoring operations in live loop
-LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC <- 60L
+## Maximum elapsed time (seconds) for heavy context loading (logs/injuries/rates)
+## in live loop.  Only the context-loading phase is time-limited; simulation runs
+## without a timeout to prevent mid-computation crashes.
+LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC <- 90L
+
+## Live-specific prop line sources (fastest first: DK direct API, then BettingPros)
+LIVE_PROP_LINE_SOURCES <- c("draftkings_scrape", "bettingpros_scrape", "rotowire_scrape")
+
+## Cache TTL for live prop lines (shorter than pregame for fresher odds)
+LIVE_PROP_CACHE_TTL_SECONDS <- 120L
 
 ## Error classification: transient retries before escalation
 LIVE_LOOP_MAX_TRANSIENT_RETRIES <- 5L
@@ -1026,6 +1047,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC) || LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC < 5) {
     errors <- c(errors, sprintf("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC=%s is invalid. Must be >= 5.", LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC))
+  }
+  if (!is.character(LIVE_PROP_LINE_SOURCES) || length(LIVE_PROP_LINE_SOURCES) < 1) {
+    errors <- c(errors, "LIVE_PROP_LINE_SOURCES must be a character vector with at least 1 source.")
+  }
+  if (!is.numeric(LIVE_PROP_CACHE_TTL_SECONDS) || LIVE_PROP_CACHE_TTL_SECONDS < 10) {
+    errors <- c(errors, sprintf("LIVE_PROP_CACHE_TTL_SECONDS=%s is invalid. Must be >= 10.", LIVE_PROP_CACHE_TTL_SECONDS))
   }
   if (!is.numeric(LIVE_LOOP_MAX_TRANSIENT_RETRIES) || LIVE_LOOP_MAX_TRANSIENT_RETRIES < 1) {
     errors <- c(errors, sprintf("LIVE_LOOP_MAX_TRANSIENT_RETRIES=%s is invalid. Must be >= 1.", LIVE_LOOP_MAX_TRANSIENT_RETRIES))
@@ -1478,6 +1505,38 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
       }
     }
   }
+  ## --- Simulation parameter validation (Sprint 15) ---
+  if (!is.numeric(TEAM_TOTAL_SD) || TEAM_TOTAL_SD < 3.0 || TEAM_TOTAL_SD > 25.0) {
+    errors <- c(errors, sprintf("TEAM_TOTAL_SD=%s is invalid. Must be in [3.0, 25.0].", TEAM_TOTAL_SD))
+  }
+  if (!is.numeric(TEAM_TOTAL_DISCREPANCY_THRESHOLD) || TEAM_TOTAL_DISCREPANCY_THRESHOLD <= 0) {
+    errors <- c(errors, sprintf("TEAM_TOTAL_DISCREPANCY_THRESHOLD=%s is invalid. Must be > 0.", TEAM_TOTAL_DISCREPANCY_THRESHOLD))
+  }
+  if (!is.numeric(MARKET_ANCHOR_DEFAULT_MINUTES) || MARKET_ANCHOR_DEFAULT_MINUTES < 20 || MARKET_ANCHOR_DEFAULT_MINUTES > 42) {
+    errors <- c(errors, sprintf("MARKET_ANCHOR_DEFAULT_MINUTES=%s is invalid. Must be in [20, 42].", MARKET_ANCHOR_DEFAULT_MINUTES))
+  }
+  if (!is.numeric(MARKET_ANCHOR_THETA_MULT_PTS) || MARKET_ANCHOR_THETA_MULT_PTS <= 0) {
+    errors <- c(errors, sprintf("MARKET_ANCHOR_THETA_MULT_PTS=%s is invalid. Must be > 0.", MARKET_ANCHOR_THETA_MULT_PTS))
+  }
+  if (!is.numeric(MARKET_ANCHOR_THETA_MULT_REB) || MARKET_ANCHOR_THETA_MULT_REB <= 0) {
+    errors <- c(errors, sprintf("MARKET_ANCHOR_THETA_MULT_REB=%s is invalid. Must be > 0.", MARKET_ANCHOR_THETA_MULT_REB))
+  }
+  if (!is.numeric(MARKET_ANCHOR_THETA_MULT_AST) || MARKET_ANCHOR_THETA_MULT_AST <= 0) {
+    errors <- c(errors, sprintf("MARKET_ANCHOR_THETA_MULT_AST=%s is invalid. Must be > 0.", MARKET_ANCHOR_THETA_MULT_AST))
+  }
+  if (exists("GAME_PACE_SD") && (!is.numeric(GAME_PACE_SD) || GAME_PACE_SD < 0.005 || GAME_PACE_SD > 0.10)) {
+    errors <- c(errors, sprintf("GAME_PACE_SD=%s is invalid. Must be in [0.005, 0.10].", GAME_PACE_SD))
+  }
+  if (exists("DEFAULT_CORR_PTS_REB") && (!is.numeric(DEFAULT_CORR_PTS_REB) || abs(DEFAULT_CORR_PTS_REB) > 1)) {
+    errors <- c(errors, sprintf("DEFAULT_CORR_PTS_REB=%s is invalid. Must be in [-1, 1].", DEFAULT_CORR_PTS_REB))
+  }
+  if (exists("DEFAULT_CORR_PTS_AST") && (!is.numeric(DEFAULT_CORR_PTS_AST) || abs(DEFAULT_CORR_PTS_AST) > 1)) {
+    errors <- c(errors, sprintf("DEFAULT_CORR_PTS_AST=%s is invalid. Must be in [-1, 1].", DEFAULT_CORR_PTS_AST))
+  }
+  if (exists("DEFAULT_CORR_REB_AST") && (!is.numeric(DEFAULT_CORR_REB_AST) || abs(DEFAULT_CORR_REB_AST) > 1)) {
+    errors <- c(errors, sprintf("DEFAULT_CORR_REB_AST=%s is invalid. Must be in [-1, 1].", DEFAULT_CORR_REB_AST))
+  }
+
   if (!nzchar(ODDS_API_KEY)) {
     infos <- c(infos,
       "ODDS_API_KEY not set. Set via .env file or ODDS_API_KEY env var.",

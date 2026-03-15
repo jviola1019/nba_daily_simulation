@@ -2199,21 +2199,21 @@ validate_outputs <- function(props_df,
     row_hover <- "rgba(0, 213, 255, 0.12)"
     shadow <- "0 12px 32px rgba(0,0,0,.35)"
   } else {
-    bg_a <- "#050d1b"
-    bg_b <- "#0c172b"
-    panel <- "#0f1c34"
-    panel_soft <- "#13223d"
-    border <- "#274064"
-    text <- "#e8f0ff"
-    muted <- "#98abc8"
-    accent <- "#55c4ff"
+    bg_a <- "#060e1a"
+    bg_b <- "#0b2240"
+    panel <- "#111d32"
+    panel_soft <- "#162744"
+    border <- "#1e3456"
+    text <- "#e4eaf0"
+    muted <- "#7e91a7"
+    accent <- "#00c8ff"
     accent_alt <- "#8d7bff"
-    ok <- "#2fd279"
-    warn <- "#ffc269"
-    bad <- "#ff7388"
+    ok <- "#00e676"
+    warn <- "#ffab00"
+    bad <- "#ff5252"
     row_even <- "rgba(255, 255, 255, 0.012)"
-    row_hover <- "rgba(85, 196, 255, 0.11)"
-    shadow <- "0 12px 30px rgba(1, 9, 25, .35)"
+    row_hover <- "rgba(0, 200, 255, 0.08)"
+    shadow <- "0 8px 32px rgba(0, 0, 0, 0.35)"
   }
 
   paste0(
@@ -2233,9 +2233,9 @@ validate_outputs <- function(props_df,
     "radial-gradient(900px 520px at 100% 0, rgba(0,213,255,.18), transparent 58%),",
     "linear-gradient(155deg, var(--bg-a), var(--bg-b));}",
     "body::before{content:'';position:fixed;inset:0;pointer-events:none;",
-    "background-image:linear-gradient(rgba(255,255,255,.03) 1px, transparent 1px),",
-    "linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);",
-    "background-size:34px 34px;opacity:.18;}",
+    "background-image:linear-gradient(rgba(0,200,255,.03) 1px, transparent 1px),",
+    "linear-gradient(90deg, rgba(0,200,255,.03) 1px, transparent 1px);",
+    "background-size:60px 60px;opacity:.18;}",
     ".shell,.wrap{position:relative;max-width:1520px;margin:0 auto;padding:18px 16px 32px;z-index:1;}",
     ".header,.hero,.card,.panel{background:linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.015));",
     "border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);backdrop-filter:blur(8px);}",
@@ -3043,14 +3043,14 @@ render_live_latest_html <- function(results,
 .render_dark_mode_css <- function() {
   paste0(
     "@media (prefers-color-scheme: dark) {",
-    "  body.auto-theme { --bg-a:#050d1b; --bg-b:#0c172b; --panel:#0f1c34; --panel-soft:#13223d;",
-    "    --text:#e8f0ff; --muted:#98abc8; --line:#274064; --ok:#2fd279; --warn:#ffc269; --bad:#ff7388; }",
+    "  body.auto-theme { --bg-a:#060e1a; --bg-b:#0b2240; --panel:#111d32; --panel-soft:#162744;",
+    "    --text:#e4eaf0; --muted:#7e91a7; --line:#1e3456; --ok:#00e676; --warn:#ffab00; --bad:#ff5252; }",
     "}",
     "body.dark-mode {",
-    "  --bg-a:#050d1b !important; --bg-b:#0c172b !important; --panel:#0f1c34 !important; --panel-soft:#13223d !important;",
-    "  --text:#e8f0ff !important; --muted:#98abc8 !important; --line:#274064 !important;",
-    "  --ok:#2fd279 !important; --warn:#ffc269 !important; --bad:#ff7388 !important;",
-    "  --row-even:rgba(255,255,255,0.012) !important; --row-hover:rgba(85,196,255,0.11) !important;",
+    "  --bg-a:#060e1a !important; --bg-b:#0b2240 !important; --panel:#111d32 !important; --panel-soft:#162744 !important;",
+    "  --text:#e4eaf0 !important; --muted:#7e91a7 !important; --line:#1e3456 !important;",
+    "  --ok:#00e676 !important; --warn:#ffab00 !important; --bad:#ff5252 !important;",
+    "  --row-even:rgba(255,255,255,0.012) !important; --row-hover:rgba(0,200,255,0.08) !important;",
     "}",
     "body.light-mode {",
     "  --bg-a:#f5f6f8 !important; --bg-b:#ffffff !important; --panel:#ffffff !important; --panel-soft:#f0f2f5 !important;",

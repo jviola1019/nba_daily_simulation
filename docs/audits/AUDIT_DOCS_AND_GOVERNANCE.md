@@ -10,7 +10,7 @@ Verifies that Sprint 11/11b config parameter changes are accurately documented.
   - `GATING_CALIBRATION_FORCE_IDENTITY_STATS = c("points")`
   - `SHRINKAGE_STAT_OFFSET` (points=+0.10)
   - `PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER` (0.001)
-  - `FORM_HALFLIFE_GAMES` = 8
+  - `FORM_HALFLIFE_GAMES` = 12
   - `GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT` (0.008)
 - All other sections verified accurate (outputs, data layer, QA gates, live loop, testing)
 
@@ -41,7 +41,7 @@ Note: Historical audit docs are NOT modified — they reflect the state at time 
 |-----------|---------------|--------|---------|----------|
 | GATING_CALIBRATION_FORCE_IDENTITY_STATS | c("points") | Documented | Documented | Verified |
 | SHRINKAGE_STAT_OFFSET (points) | +0.10 | Documented | Documented | Verified |
-| FORM_HALFLIFE_GAMES | 8 | Documented | Documented | Verified |
+| FORM_HALFLIFE_GAMES | 12 | Documented | Documented | Verified |
 | PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER | 0.001 | Documented | Documented | Verified |
 | GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT | 0.008 | Documented | Documented | Verified |
 | SLOPE_RECAL_ENABLE | FALSE (disabled) | N/A (disabled) | Documented | Verified |

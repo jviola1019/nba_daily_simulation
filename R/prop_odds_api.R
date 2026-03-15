@@ -3832,6 +3832,8 @@ scrape_prop_lines <- function(book = "DraftKings",
   is_historical <- !is.na(date) && date < as.Date(Sys.Date())
   source_order <- if (is_historical && exists("HISTORICAL_PROP_SOURCES")) {
     tolower(as.character(HISTORICAL_PROP_SOURCES))
+  } else if (isTRUE(live_mode) && exists("LIVE_PROP_LINE_SOURCES")) {
+    tolower(as.character(LIVE_PROP_LINE_SOURCES))
   } else if (exists("PROP_LINE_SOURCES")) {
     tolower(as.character(PROP_LINE_SOURCES))
   } else {
