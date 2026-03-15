@@ -8,6 +8,10 @@ suppressWarnings(suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
+if (file.exists(file.path("R", "probability_contract.R"))) {
+  tryCatch(source(file.path("R", "probability_contract.R")), error = function(e) invisible(NULL))
+}
+
 clamp_prob <- function(p, eps = 1e-6) {
   p <- suppressWarnings(as.numeric(p))
   p[!is.finite(p)] <- NA_real_
@@ -390,6 +394,195 @@ parse_args <- function(args) {
   out
 }
 
+.coalesce_cols <- function(df, cols, type = c("numeric", "character", "logical")) {
+  type <- match.arg(type)
+  n <- nrow(df)
+  if (n == 0L) {
+    return(switch(
+      type,
+      numeric = numeric(),
+      character = character(),
+      logical = logical()
+    ))
+  }
+  out <- switch(
+    type,
+    numeric = rep(NA_real_, n),
+    character = rep(NA_character_, n),
+    logical = rep(NA, n)
+  )
+  for (nm in cols) {
+    if (!nm %in% names(df)) next
+    cur <- switch(
+      type,
+      numeric = suppressWarnings(as.numeric(df[[nm]])),
+      character = as.character(df[[nm]]),
+      logical = as.logical(df[[nm]])
+    )
+    out <- dplyr::coalesce(out, cur)
+  }
+  out
+}
+
+.normalize_backtest_rows_for_eval <- function(bt, start_date, end_date) {
+  bt <- tibble::as_tibble(bt %||% tibble())
+  if (nrow(bt) == 0L) return(bt)
+
+  start_date <- as.Date(start_date)
+  end_date <- as.Date(end_date)
+
+  if (!"game_date" %in% names(bt) && "date" %in% names(bt)) bt$game_date <- bt$date
+  if (!"game_date" %in% names(bt)) return(tibble())
+
+  bt <- bt %>%
+    mutate(
+      game_date = as.Date(game_date),
+      actual_over = suppressWarnings(as.numeric(actual_over)),
+      actual_push = if ("actual_push" %in% names(.)) suppressWarnings(as.integer(actual_push)) else 0L
+    ) %>%
+    filter(
+      !is.na(game_date),
+      game_date >= start_date,
+      game_date <= end_date,
+      !is.na(actual_over),
+      actual_over %in% c(0, 1),
+      is.na(actual_push) | actual_push != 1L
+    )
+  if (nrow(bt) == 0L) return(bt)
+
+  n <- nrow(bt)
+
+  p_market <- .coalesce_cols(bt, c("p_market", "market_prob_over"), type = "numeric")
+  if (all(is.na(p_market))) {
+    po <- .coalesce_cols(bt, c("over_odds", "odds_over"), type = "numeric")
+    pu <- .coalesce_cols(bt, c("under_odds", "odds_under"), type = "numeric")
+    po <- odds_to_prob(po)
+    pu <- odds_to_prob(pu)
+    no_vig <- ifelse(!is.na(po) & !is.na(pu) & (po + pu) > 0, po / (po + pu), NA_real_)
+    p_market <- dplyr::coalesce(no_vig, po)
+  }
+
+  stat_col <- if ("stat_type" %in% names(bt)) {
+    "stat_type"
+  } else if ("stat" %in% names(bt)) {
+    "stat"
+  } else {
+    NA_character_
+  }
+  game_ref <- .coalesce_cols(bt, c("game_id", "event_id"), type = "character")
+  player_ref <- .coalesce_cols(bt, c("player_id", "player_name"), type = "character")
+  book_ref <- .coalesce_cols(bt, c("bookmaker"), type = "character")
+  stat_ref <- if (!is.na(stat_col) && stat_col %in% names(bt)) as.character(bt[[stat_col]]) else rep("unknown", n)
+  line_ref <- suppressWarnings(as.numeric(.coalesce_cols(bt, c("line"), type = "numeric")))
+  eval_key <- .coalesce_cols(bt, c("eval_key", "market_key"), type = "character")
+  eval_key_default <- paste(
+    as.character(bt$game_date),
+    game_ref,
+    player_ref,
+    stat_ref,
+    sprintf("%.3f", line_ref),
+    book_ref,
+    sep = "|"
+  )
+  eval_key <- dplyr::coalesce(eval_key, eval_key_default)
+
+  domain_raw <- if ("eval_domain" %in% names(bt)) {
+    as.character(bt$eval_domain)
+  } else if ("projection_domain" %in% names(bt)) {
+    as.character(bt$projection_domain)
+  } else if ("market_type" %in% names(bt) && !"player_id" %in% names(bt)) {
+    rep("team_market", n)
+  } else if ("market_key" %in% names(bt)) {
+    mk <- tolower(as.character(bt$market_key))
+    ifelse(grepl("^(h2h|spreads|totals|team_)", mk), "team_market", "player_prop")
+  } else {
+    rep("player_prop", n)
+  }
+  eval_domain <- dplyr::case_when(
+    grepl("^team", tolower(domain_raw)) ~ "team_markets",
+    TRUE ~ "player_props"
+  )
+  is_team_eval <- grepl("^team", tolower(eval_domain))
+
+  contract_resolved <- if (exists("resolve_published_probability_contract", mode = "function")) {
+    resolve_published_probability_contract(
+      df = bt,
+      domain = eval_domain,
+      context = "evaluate_model.normalize_backtest"
+    )
+  } else {
+    list(
+      prob = rep(NA_real_, n),
+      source_col = rep(NA_character_, n),
+      fallback_used = rep(FALSE, n)
+    )
+  }
+
+  p_raw <- .coalesce_cols(bt, c("p_model_raw", "prob_over", "blended_prob_over", "p_model_cal", "p_blended"), type = "numeric")
+  p_cal_default <- .coalesce_cols(
+    bt,
+    c("p_model_cal", "prob_over_recal", "prob_over_cal", "prob_over", "blended_prob_over", "p_model_raw", "p_blended"),
+    type = "numeric"
+  )
+  p_blend_default <- .coalesce_cols(
+    bt,
+    c("p_blended", "blended_prob_over", "prob_over_recal", "prob_over_cal", "prob_over", "p_model_cal", "p_model_raw"),
+    type = "numeric"
+  )
+  p_team_published <- .coalesce_cols(
+    bt,
+    c("p_blended", "blended_prob_over", "p_model_cal", "prob_over_cal", "prob_over", "prob_over_recal", "p_model_raw"),
+    type = "numeric"
+  )
+  p_cal <- ifelse(is_team_eval, p_team_published, p_cal_default)
+  p_blend <- ifelse(is_team_eval, p_team_published, p_blend_default)
+  p_published <- suppressWarnings(as.numeric(contract_resolved$prob %||% rep(NA_real_, n)))
+  p_cal <- dplyr::coalesce(p_published, p_cal)
+  p_blend <- ifelse(is_team_eval, dplyr::coalesce(p_published, p_blend), p_blend)
+  p_team_preblend_diag <- .coalesce_cols(
+    bt,
+    c("team_model_prob_preblend", "p_model_raw", "prob_over_cal", "prob_over_recal", "prob_over"),
+    type = "numeric"
+  )
+
+  line_ts_col <- if ("line_timestamp_eval" %in% names(bt)) {
+    "line_timestamp_eval"
+  } else if ("line_timestamp_utc" %in% names(bt)) {
+    "line_timestamp_utc"
+  } else if ("last_update_utc" %in% names(bt)) {
+    "last_update_utc"
+  } else {
+    NA_character_
+  }
+  ts_raw <- if (!is.na(line_ts_col) && line_ts_col %in% names(bt)) as.character(bt[[line_ts_col]]) else rep(NA_character_, n)
+  ts_missing_derived <- is.na(ts_raw) | !nzchar(trimws(ts_raw)) | tolower(trimws(ts_raw)) %in% c("na", "null", "missing")
+  ts_missing_existing <- .coalesce_cols(bt, c("timestamp_missing_eval"), type = "logical")
+  ts_missing <- ifelse(is.na(ts_missing_existing), ts_missing_derived, ts_missing_existing | ts_missing_derived)
+
+  stale_flag_existing <- .coalesce_cols(bt, c("is_stale_eval", "is_stale"), type = "logical")
+  stale_flag <- ifelse(is.na(stale_flag_existing), ts_missing, stale_flag_existing | ts_missing)
+
+  bt %>%
+    mutate(
+      stat_type = tolower(as.character(if (!is.na(stat_col) && stat_col %in% names(.)) .data[[stat_col]] else "unknown")),
+      p_market = clamp_prob(p_market),
+      p_model_raw = clamp_prob(p_raw),
+      p_model_cal = clamp_prob(p_cal),
+      p_blended = clamp_prob(p_blend),
+      p_published_contract = clamp_prob(p_published),
+      published_prob_source_col = as.character(contract_resolved$source_col %||% rep(NA_character_, n)),
+      published_prob_fallback_used = as.logical(contract_resolved$fallback_used %||% rep(FALSE, n)),
+      p_team_preblend_diag = ifelse(as.logical(is_team_eval), clamp_prob(p_team_preblend_diag), NA_real_),
+      eval_key = as.character(eval_key),
+      eval_domain = as.character(eval_domain),
+      line_timestamp_eval = as.character(ts_raw),
+      timestamp_missing_eval = as.logical(ts_missing),
+      is_stale_eval = as.logical(stale_flag)
+    ) %>%
+    filter(!is.na(p_market), !is.na(p_model_cal), !is.na(p_blended), !is.na(p_model_raw)) %>%
+    distinct(eval_key, .keep_all = TRUE)
+}
+
 load_backtest <- function(backtest_dir, start_date, end_date) {
   files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
   if (length(files) == 0L) return(tibble())
@@ -400,88 +593,7 @@ load_backtest <- function(backtest_dir, start_date, end_date) {
     x
   })
   bt <- bind_rows(Filter(Negate(is.null), rows))
-  if (nrow(bt) == 0L) return(bt)
-  if (!"game_date" %in% names(bt) && "date" %in% names(bt)) bt$game_date <- bt$date
-  bt <- bt %>%
-    mutate(
-      game_date = as.Date(game_date),
-      actual_over = suppressWarnings(as.numeric(actual_over)),
-      actual_push = if ("actual_push" %in% names(.)) suppressWarnings(as.integer(actual_push)) else 0L
-    ) %>%
-    filter(!is.na(game_date), game_date >= start_date, game_date <= end_date, !is.na(actual_over), actual_over %in% c(0, 1), is.na(actual_push) | actual_push != 1L)
-  if (nrow(bt) == 0L) return(bt)
-
-  p_market <- if ("market_prob_over" %in% names(bt)) suppressWarnings(as.numeric(bt$market_prob_over)) else rep(NA_real_, nrow(bt))
-  if (all(is.na(p_market))) {
-    po <- if ("over_odds" %in% names(bt)) odds_to_prob(bt$over_odds) else rep(NA_real_, nrow(bt))
-    pu <- if ("under_odds" %in% names(bt)) odds_to_prob(bt$under_odds) else rep(NA_real_, nrow(bt))
-    no_vig <- ifelse(!is.na(po) & !is.na(pu) & (po + pu) > 0, po / (po + pu), NA_real_)
-    p_market <- dplyr::coalesce(no_vig, po)
-  }
-
-  stat_col <- if ("stat_type" %in% names(bt)) "stat_type" else if ("stat" %in% names(bt)) "stat" else NA_character_
-  key <- if ("market_key" %in% names(bt)) as.character(bt$market_key) else paste(
-    as.character(bt$game_date),
-    as.character(bt$game_id %||% bt$event_id %||% ""),
-    as.character(bt$player_id %||% bt$player_name %||% ""),
-    as.character(if (!is.na(stat_col)) bt[[stat_col]] else "unknown"),
-    sprintf("%.3f", suppressWarnings(as.numeric(bt$line %||% NA_real_))),
-    as.character(bt$bookmaker %||% ""),
-    sep = "|"
-  )
-
-  # Classify evaluation domain using explicit domain columns when present.
-  domain_raw <- if ("projection_domain" %in% names(bt)) {
-    as.character(bt$projection_domain)
-  } else if ("market_type" %in% names(bt) && !"player_id" %in% names(bt)) {
-    rep("team_market", nrow(bt))
-  } else if ("market_key" %in% names(bt)) {
-    mk <- tolower(as.character(bt$market_key))
-    ifelse(grepl("^(h2h|spreads|totals|team_)", mk), "team_market", "player_prop")
-  } else {
-    rep("player_prop", nrow(bt))
-  }
-  eval_domain <- dplyr::case_when(
-    grepl("^team", tolower(domain_raw)) ~ "team_markets",
-    TRUE ~ "player_props"
-  )
-  is_team_eval <- grepl("^team", tolower(eval_domain))
-
-  p_raw <- if ("prob_over" %in% names(bt)) bt$prob_over else bt$blended_prob_over
-  p_cal_default <- dplyr::coalesce(bt$prob_over_recal, bt$prob_over_cal, bt$prob_over, bt$blended_prob_over)
-  p_blend_default <- dplyr::coalesce(bt$blended_prob_over, bt$prob_over_recal, bt$prob_over_cal, bt$prob_over)
-  p_team_published <- dplyr::coalesce(bt$blended_prob_over, bt$prob_over_cal, bt$prob_over, bt$prob_over_recal)
-  p_cal <- ifelse(is_team_eval, p_team_published, p_cal_default)
-  p_blend <- ifelse(is_team_eval, p_team_published, p_blend_default)
-  p_team_preblend_diag <- if ("team_model_prob_preblend" %in% names(bt)) {
-    dplyr::coalesce(suppressWarnings(as.numeric(bt$team_model_prob_preblend)), bt$prob_over_cal, bt$prob_over_recal, bt$prob_over)
-  } else {
-    dplyr::coalesce(bt$prob_over_cal, bt$prob_over_recal, bt$prob_over)
-  }
-
-  line_ts_col <- if ("line_timestamp_utc" %in% names(bt)) "line_timestamp_utc" else if ("last_update_utc" %in% names(bt)) "last_update_utc" else NA_character_
-  ts_raw <- if (!is.na(line_ts_col)) as.character(bt[[line_ts_col]]) else rep(NA_character_, nrow(bt))
-  ts_missing <- is.na(ts_raw) | !nzchar(trimws(ts_raw)) | tolower(trimws(ts_raw)) %in% c("na", "null", "missing")
-  stale_flag <- if ("is_stale" %in% names(bt)) as.logical(bt$is_stale) else rep(NA, nrow(bt))
-  stale_flag <- ifelse(is.na(stale_flag), ts_missing, stale_flag | ts_missing)
-
-  bt <- bt %>%
-    mutate(
-      stat_type = tolower(as.character(if (!is.na(stat_col)) .data[[stat_col]] else "unknown")),
-      p_market = clamp_prob(p_market),
-      p_model_raw = clamp_prob(p_raw),
-      p_model_cal = clamp_prob(p_cal),
-      p_blended = clamp_prob(p_blend),
-      p_team_preblend_diag = ifelse(as.logical(is_team_eval), clamp_prob(p_team_preblend_diag), NA_real_),
-      eval_key = as.character(key),
-      eval_domain = as.character(eval_domain),
-      line_timestamp_eval = as.character(ts_raw),
-      timestamp_missing_eval = as.logical(ts_missing),
-      is_stale_eval = as.logical(stale_flag)
-    ) %>%
-    filter(!is.na(p_market), !is.na(p_model_cal), !is.na(p_blended), !is.na(p_model_raw)) %>%
-    distinct(eval_key, .keep_all = TRUE)
-  bt
+  .normalize_backtest_rows_for_eval(bt, start_date = start_date, end_date = end_date)
 }
 
 build_splits <- function(df, cv = "walk_forward", k = 5L) {
@@ -544,13 +656,22 @@ fold_predict <- function(df, splits, model) {
   out %>% group_by(idx) %>% summarise(pred = first(pred), actual_over = first(actual_over), .groups = "drop")
 }
 
-run_eval <- function(start_date, end_date, domain = "player_props", out_dir = file.path("output", "eval_latest"), cv = "walk_forward", backtest_dir = file.path("backtest", "results"), keep_history = FALSE, history_retention = 200L, seed = 42L, perm_n = 2000L, boot_n = 1000L) {
+run_eval <- function(start_date, end_date, domain = "player_props", out_dir = file.path("output", "eval_latest"), cv = "walk_forward", backtest_dir = file.path("backtest", "results"), keep_history = FALSE, history_retention = 200L, seed = 42L, perm_n = 2000L, boot_n = 1000L, backtest_df = NULL) {
   domain <- tolower(as.character(domain %||% "player_props"))
   if (!domain %in% c("player_props", "team_markets", "overall")) {
     stop("domain must be one of: player_props, team_markets, overall")
   }
 
-  bt_all <- load_backtest(backtest_dir, as.Date(start_date), as.Date(end_date))
+  bt_all <- if (!is.null(backtest_df) && is.data.frame(backtest_df)) {
+    tibble::as_tibble(backtest_df)
+  } else {
+    load_backtest(backtest_dir, as.Date(start_date), as.Date(end_date))
+  }
+  bt_all <- .normalize_backtest_rows_for_eval(
+    bt_all,
+    start_date = as.Date(start_date),
+    end_date = as.Date(end_date)
+  )
   if (nrow(bt_all) == 0L) {
     bt <- bt_all
   } else if (identical(domain, "overall")) {
@@ -730,6 +851,9 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     }))
   }
 
+  has_market_prob_over <- "market_prob_over" %in% names(bt) &&
+    any(!is.na(suppressWarnings(as.numeric(bt$market_prob_over))))
+
   integrity_checks <- tibble(
     section = "integrity_checks",
     entity = c("probabilities", "odds", "devig", "stale_flags"),
@@ -746,7 +870,7 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     detail = c(
       sprintf("rows=%d", nrow(bt)),
       "validated_formula=neg:abs(o)/(abs(o)+100); pos:100/(o+100)",
-      ifelse(any(!is.na(bt$market_prob_over %||% NA)), "market_prob_over_or_devig_from_odds", "devig_from_odds_or_missing"),
+      ifelse(has_market_prob_over, "market_prob_over_or_devig_from_odds", "devig_from_odds_or_missing"),
       sprintf("stale_flag_available=%s", as.character(any(!is.na(bt$is_stale_eval))))
     )
   )

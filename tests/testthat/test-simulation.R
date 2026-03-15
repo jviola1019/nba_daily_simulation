@@ -124,6 +124,41 @@ test_that("calc_player_rates canonicalizes legacy team abbreviations from logs",
   expect_false(any(out$team %in% c("GS", "NO")))
 })
 
+test_that(".norm_team_vector canonicalizes sportsbook alias abbreviations", {
+  skip_if_not(exists(".norm_team_vector", mode = "function"))
+
+  out <- .norm_team_vector(c("NOR", "PHO", "Los Angeles Lakers", "LAL"))
+  expect_equal(out, c("NOP", "PHX", "LAL", "LAL"))
+})
+
+test_that(".align_prop_ids_by_teams maps alias abbreviations and swapped home/away order", {
+  skip_if_not(exists(".align_prop_ids_by_teams", mode = "function"))
+
+  schedule <- tibble::tibble(
+    game_id = c("g_nop_lal", "g_phx_sac"),
+    home_team = c("NOP", "PHX"),
+    away_team = c("LAL", "SAC")
+  )
+
+  props <- tibble::tibble(
+    event_id = c("27365", "27366"),
+    game_id = c("27365", "27366"),
+    home_team = c("Los Angeles Lakers", "Sacramento Kings"),
+    away_team = c("NOR", "PHO"),
+    player_name = c("Alias One", "Alias Two"),
+    stat_type = c("points", "points"),
+    line = c(24.5, 22.5),
+    odds_over = c(-110, -110),
+    odds_under = c(-110, -110),
+    bookmaker = c("DraftKings", "DraftKings")
+  )
+
+  out <- .align_prop_ids_by_teams(props, schedule)
+  expect_true(isTRUE(attr(out, "event_ids_aligned")))
+  expect_equal(sort(unique(as.character(out$game_id))), sort(as.character(schedule$game_id)))
+  expect_equal(sort(unique(as.character(out$event_id))), sort(as.character(schedule$game_id)))
+})
+
 test_that("calc_player_rates keeps most recent team for traded players", {
   skip_if_not(exists("calc_player_rates", mode = "function"))
 

@@ -90,6 +90,14 @@ test_that(".prop_supplement_missing_market_rows is no-op when required stats are
   expect_equal(as.integer(attr(out, "supplement_missing_after")), 0L)
 })
 
+test_that(".norm_prop_team_abbrev canonicalizes sportsbook alias abbreviations", {
+  skip_if_not(exists(".norm_prop_team_abbrev", mode = "function"))
+  expect_equal(
+    unname(.norm_prop_team_abbrev(c("NOR", "PHO", "Los Angeles Lakers", "LAL"))),
+    c("NOP", "PHX", "LAL", "LAL")
+  )
+})
+
 test_that("scrape_prop_lines returns NULL gracefully with no sources", {
   ## Force only unavailable sources to ensure graceful empty return.
   old_key <- Sys.getenv("ODDS_API_KEY")
@@ -1393,7 +1401,15 @@ test_that(".normalize_player_name handles standard names", {
 test_that(".normalize_player_name strips suffixes and punctuation", {
   expect_equal(.normalize_player_name("Robert Williams III"), "robert williams iii")
   expect_equal(.normalize_player_name("Jaren Jackson Jr."), "jaren jackson jr")
-  expect_equal(.normalize_player_name("Luka Dončić"), "luka doni")
+})
+
+test_that(".normalize_player_name handles accented/non-ASCII via iconv transliteration", {
+  expect_equal(.normalize_player_name("Luka Dončić"), "luka doncic")
+  expect_equal(.normalize_player_name("Nikola Jokić"), "nikola jokic")
+  expect_equal(.normalize_player_name("Bojan Bogdanović"), "bojan bogdanovic")
+  expect_equal(.normalize_player_name("Alperen Şengün"), "alperen sengun")
+  ## Standard ASCII names remain unchanged
+  expect_equal(.normalize_player_name("LeBron James"), "lebron james")
 })
 
 ## =============================================================================
@@ -1406,6 +1422,19 @@ test_that(".normalize_name handles standard cases", {
   expect_equal(.normalize_name("LeBron James"), "lebron james")
   expect_equal(.normalize_name("  Jayson  Tatum  "), "jayson tatum")
   expect_equal(.normalize_name("Jaren Jackson Jr."), "jaren jackson jr")
+})
+
+test_that(".normalize_name handles accented/non-ASCII via iconv transliteration", {
+  skip_if_not(exists(".normalize_name", mode = "function"),
+              ".normalize_name not loaded")
+  expect_equal(.normalize_name("Luka Dončić"), "luka doncic")
+  expect_equal(.normalize_name("Nikola Jokić"), "nikola jokic")
+  expect_equal(.normalize_name("Bojan Bogdanović"), "bojan bogdanovic")
+  expect_equal(.normalize_name("Goran Dragić"), "goran dragic")
+  ## Ensure standard ASCII still works post-iconv
+  expect_equal(.normalize_name("LeBron James"), "lebron james")
+  ## NA/empty guard
+  expect_equal(.normalize_name(""), "")
 })
 
 ## =============================================================================

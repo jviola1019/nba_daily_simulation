@@ -16,6 +16,13 @@ test_that("nba_team_to_abbrev canonicalizes legacy log abbreviations", {
                c("GSW", "NOP", "NOP", "SAS", "PHX", "WAS"))
 })
 
+test_that("nba_team_to_abbrev maps UTH to UTA (registry bug fix)", {
+  expect_equal(nba_team_to_abbrev("UTH"), "UTA")
+  expect_equal(nba_team_to_abbrev("UTA"), "UTA")
+  expect_equal(nba_team_to_abbrev("Utah Jazz"), "UTA")
+  expect_equal(nba_team_to_abbrev("UTAH"), "UTA")
+})
+
 ## =============================================================================
 ## PROB_EPSILON constant
 ## =============================================================================

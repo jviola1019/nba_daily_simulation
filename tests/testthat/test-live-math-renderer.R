@@ -1163,6 +1163,9 @@ test_that("render_nba_latest_html writes one overwrite file with required sectio
   expect_true(grepl("Live In-Game", html, fixed = TRUE))
   expect_true(grepl("Data Quality", html, fixed = TRUE))
   expect_true(grepl("Statistics", html, fixed = TRUE))
+  expect_true(grepl("Backtesting accuracy note:", html, fixed = TRUE))
+  note_hits <- gregexpr("Backtesting accuracy note:", html, fixed = TRUE)[[1]]
+  expect_gte(sum(note_hits > 0), 2L)
   expect_true(grepl("Methodology", html, fixed = TRUE))
   expect_false(grepl("UNK", html, fixed = TRUE))
   expect_true(grepl("data-sort=", html, fixed = TRUE))

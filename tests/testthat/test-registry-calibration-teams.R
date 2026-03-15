@@ -228,6 +228,61 @@ test_that("score_team_markets normalizes team points when projected minutes exce
   expect_gt(as.numeric(under_row$raw_model_prob[[1]]), 0.99)
 })
 
+test_that("score_team_markets skips normalization when projected_minutes already scaled to 240", {
+  skip_if_not(exists("score_team_markets", mode = "function"))
+
+  ## Simulate post-allocator state: projected_minutes already scaled to 240 per team.
+  ## score_team_markets should NOT apply additional scaling (scale=1.0, norm=FALSE).
+  n_sim <- 200L
+  game_result <- list(
+    sim_list = list(
+      h1 = cbind(points = rep(80, n_sim)),
+      h2 = cbind(points = rep(30, n_sim)),
+      a1 = cbind(points = rep(75, n_sim)),
+      a2 = cbind(points = rep(25, n_sim))
+    )
+  )
+  ## Post-allocator: minutes sum to 240 per team (already normalized)
+  game_players <- data.frame(
+    player_id = c("h1", "h2", "a1", "a2"),
+    team = c("BOS", "BOS", "LAL", "LAL"),
+    projected_minutes = c(36, 24, 34, 26),
+    stringsAsFactors = FALSE
+  )
+  ## 36+24=60 is an unusual test case but projected_minutes per team < 240, so no scale.
+  ## Use realistic total: home=110, away=100, total=210
+  team_markets <- data.frame(
+    event_id = rep("evt_postalloc", 2),
+    game_id = rep("evt_postalloc", 2),
+    home_team = rep("BOS", 2),
+    away_team = rep("LAL", 2),
+    market_type = c("totals", "totals"),
+    side = c("over", "under"),
+    line = c(205.5, 205.5),
+    odds = c(-110, -110),
+    bookmaker = "draftkings",
+    last_update_utc = sprintf("%sT18:00:00Z", format(as.Date(Sys.Date() - 1), "%Y-%m-%d")),
+    source = "odds_api",
+    stringsAsFactors = FALSE
+  )
+
+  out <- score_team_markets(
+    game_result = game_result,
+    game_players = game_players,
+    team_markets = team_markets,
+    home_team = "BOS",
+    away_team = "LAL"
+  )
+
+  over_row <- subset(out, market_type == "totals" & side == "over")
+  ## Total = 110 + 100 = 210 > 205.5, so over should be ~1.0
+  expect_gt(as.numeric(over_row$raw_model_prob[[1]]), 0.99)
+  ## No minute normalization should have been applied
+  expect_false(as.logical(over_row$team_minutes_norm_applied[[1]]))
+  expect_equal(as.numeric(over_row$home_team_points_scale[[1]]), 1.0)
+  expect_equal(as.numeric(over_row$away_team_points_scale[[1]]), 1.0)
+})
+
 test_that("injury roster reconciliation updates registry and runtime team labels", {
   skip_if_not(exists(".reconcile_injury_registry", mode = "function"))
   skip_if_not(exists(".override_teams_from_injuries", mode = "function"))

@@ -62,32 +62,57 @@
   "BRK"                     = "BKN",
   "WSH"                     = "WAS",
   "UTA"                     = "UTA",
-  "UTAH"                    = "UTA"
+  "UTAH"                    = "UTA",
+  "UTH"                     = "UTA"
 )
 
 ## Convert full team name to standard 3-letter abbreviation.
 ## Returns the input unchanged if already an abbreviation or not found.
+## Pre-computed lookup tables for vectorized team abbreviation resolution.
+.nba_abbrev_set <- unname(.nba_team_abbrev)
+.nba_alias_lookup <- setNames(
+  unname(.nba_team_abbrev_alias),
+  tolower(names(.nba_team_abbrev_alias))
+)
+.nba_fullname_lookup <- setNames(
+  unname(.nba_team_abbrev),
+  tolower(names(.nba_team_abbrev))
+)
+
 nba_team_to_abbrev <- function(team) {
-  vapply(team, function(t) {
-    if (is.na(t)) return(NA_character_)
-    t <- trimws(as.character(t))
-    if (!nzchar(t)) return(NA_character_)
-    ## Already an abbreviation?
-    if (nchar(t) <= 3 && toupper(t) %in% .nba_team_abbrev) return(toupper(t))
-    ## Common aliases first
-    alias <- .nba_team_abbrev_alias[t]
-    if (!is.na(alias)) return(unname(alias))
-    idx_alias <- match(tolower(t), tolower(names(.nba_team_abbrev_alias)))
-    if (!is.na(idx_alias)) return(unname(.nba_team_abbrev_alias[idx_alias]))
-    ## Look up full name
-    abbr <- .nba_team_abbrev[t]
-    if (!is.na(abbr)) return(unname(abbr))
-    ## Try case-insensitive
-    idx <- match(tolower(t), tolower(names(.nba_team_abbrev)))
-    if (!is.na(idx)) return(unname(.nba_team_abbrev[idx]))
-    ## Return as-is
-    t
-  }, character(1), USE.NAMES = FALSE)
+  t <- trimws(as.character(team))
+  out <- rep(NA_character_, length(t))
+  valid <- !is.na(t) & nzchar(t)
+  if (!any(valid)) return(out)
+
+  tv <- t[valid]
+  res <- tv  # default: return as-is
+
+  ## 1) Already a standard abbreviation (most common path in registry)
+  upper <- toupper(tv)
+  is_abbrev <- nchar(tv) <= 3 & upper %in% .nba_abbrev_set
+  res[is_abbrev] <- upper[is_abbrev]
+
+  ## 2) Alias lookup (case-insensitive)
+  need <- !is_abbrev
+  if (any(need)) {
+    alias_hit <- .nba_alias_lookup[tolower(tv[need])]
+    found <- !is.na(alias_hit)
+    idx_need <- which(need)
+    res[idx_need[found]] <- unname(alias_hit[found])
+    need[idx_need[found]] <- FALSE
+  }
+
+  ## 3) Full name lookup (case-insensitive)
+  if (any(need)) {
+    name_hit <- .nba_fullname_lookup[tolower(tv[need])]
+    found <- !is.na(name_hit)
+    idx_need <- which(need)
+    res[idx_need[found]] <- unname(name_hit[found])
+  }
+
+  out[valid] <- res
+  out
 }
 
 ### Probability handling

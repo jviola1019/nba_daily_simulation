@@ -2,6 +2,11 @@ context("Integration test - full pipeline with mock data")
 
 library(testthat)
 
+## Skip in fast-only mode (integration tests are heavier)
+if (exists("NBA_TEST_FAST_ONLY") && isTRUE(NBA_TEST_FAST_ONLY)) {
+  skip("Skipped in fast-only mode (set NBA_TEST_FAST_ONLY=false to run)")
+}
+
 ## =============================================================================
 ## End-to-end simulation with mock fixtures
 ## =============================================================================

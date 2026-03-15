@@ -227,6 +227,53 @@ test_that("team actual fallback uses boxscore logs when schedule scores are miss
   expect_equal(out$actual_points[out$team_abbrev == "LAL"][[1]], 100)
 })
 
+test_that("team actual fallback uses provided preloaded logs without reloading", {
+  skip_if_not(exists("postgame_team_actuals_from_schedule", mode = "function"))
+
+  run_date <- as.Date("2099-01-04")
+  schedule_tbl <- tibble::tibble(
+    game_id = "g1",
+    home_team = "BOS",
+    away_team = "LAL",
+    home_score = NA_real_,
+    away_score = NA_real_,
+    game_status = "final",
+    is_finished = TRUE
+  )
+  preloaded_logs <- tibble::tibble(
+    game_date = c(run_date, run_date, run_date, run_date),
+    game_id = c("g1", "g1", "g1", "g1"),
+    player_id = c("p1", "p2", "p3", "p4"),
+    player_name = c("A", "B", "C", "D"),
+    team = c("BOS", "BOS", "LAL", "LAL"),
+    opponent = c("LAL", "LAL", "BOS", "BOS"),
+    minutes = c(30, 28, 31, 27),
+    points = c(60, 50, 55, 45),
+    rebounds = c(5, 6, 4, 5),
+    assists = c(7, 4, 5, 3)
+  )
+
+  called <- FALSE
+  old_logs <- if (exists("safe_load_player_logs", mode = "function")) get("safe_load_player_logs", mode = "function") else NULL
+  assign("safe_load_player_logs", function(start_date, end_date, force_refresh = FALSE) {
+    called <<- TRUE
+    tibble::tibble()
+  }, envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_logs)) {
+      if (exists("safe_load_player_logs", envir = .GlobalEnv)) rm("safe_load_player_logs", envir = .GlobalEnv)
+    } else {
+      assign("safe_load_player_logs", old_logs, envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  out <- postgame_team_actuals_from_schedule(schedule_tbl, run_date, preloaded_logs = preloaded_logs)
+  expect_equal(nrow(out), 2)
+  expect_equal(out$actual_points[out$team_abbrev == "BOS"][[1]], 110)
+  expect_equal(out$actual_points[out$team_abbrev == "LAL"][[1]], 100)
+  expect_false(called)
+})
+
 test_that("team projection snapshot fallback avoids zero-score artifacts", {
   skip_if_not(exists("postgame_extract_team_projection_snapshot", mode = "function"))
 

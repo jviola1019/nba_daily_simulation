@@ -20,6 +20,7 @@ local({
   for (src in c(
     file.path(base_dir, "R", "nba_utils.R"),
     file.path(base_dir, "R", "publish_policy.R"),
+    file.path(base_dir, "R", "probability_contract.R"),
     file.path(base_dir, "R", "statistics_report.R"),
     file.path(base_dir, "NBAmetrics.R")
   )) {
@@ -1729,6 +1730,48 @@ validate_outputs <- function(props_df,
 
   types <- ifelse(vapply(df, is.numeric, logical(1)), "num", "str")
 
+  .to_num_vec <- function(nm) {
+    if (!nm %in% names(df)) return(rep(NA_real_, nrow(df)))
+    suppressWarnings(as.numeric(df[[nm]]))
+  }
+  .to_chr_vec <- function(nm) {
+    if (!nm %in% names(df)) return(rep("", nrow(df)))
+    as.character(df[[nm]] %||% "")
+  }
+  .is_trueish <- function(v) {
+    vv <- tolower(trimws(as.character(v %||% "")))
+    vv %in% c("true", "t", "1", "yes", "y", "on")
+  }
+
+  ev <- .to_num_vec("ev")
+  ev_over <- .to_num_vec("ev_over")
+  ev_under <- .to_num_vec("ev_under")
+  edge <- .to_num_vec("edge")
+  stale <- .is_trueish(.to_chr_vec("is_stale")) | .is_trueish(.to_chr_vec("stale"))
+  live_row <- nzchar(trimws(.to_chr_vec("live_type"))) | tolower(trimws(.to_chr_vec("scope"))) == "live"
+  warning_cols <- names(df)[grepl("^warning_|_warning$|warning_", names(df), ignore.case = TRUE)]
+  warn <- rep(FALSE, nrow(df))
+  if (length(warning_cols) > 0) {
+    for (nm in warning_cols) {
+      vv <- tolower(trimws(as.character(df[[nm]] %||% "")))
+      warn <- warn | (vv %in% c("yes", "true", "t", "1", "warn", "warning"))
+    }
+  }
+  pos_ev <- (is.finite(ev) & ev > 0) |
+    (is.finite(ev_over) & ev_over > 0) |
+    (is.finite(ev_under) & ev_under > 0)
+  high_signal <- is.finite(edge) & abs(edge) >= 0.08
+
+  row_class <- vapply(seq_len(nrow(df)), function(i) {
+    cls <- character(0)
+    if (isTRUE(pos_ev[[i]])) cls <- c(cls, "ev-pos")
+    if (isTRUE(stale[[i]])) cls <- c(cls, "row-stale")
+    if (isTRUE(live_row[[i]])) cls <- c(cls, "row-live")
+    if (isTRUE(warn[[i]])) cls <- c(cls, "row-warning")
+    if (isTRUE(high_signal[[i]])) cls <- c(cls, "row-signal")
+    paste(cls, collapse = " ")
+  }, character(1))
+
   thead <- paste0(
     "<thead><tr>",
     paste0(
@@ -1770,7 +1813,9 @@ validate_outputs <- function(props_df,
         sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), .truncate_with_tooltip(raw))
       }
     }, character(1))
-    paste0("<tr>", paste0(cells, collapse = ""), "</tr>")
+    cls <- trimws(as.character(row_class[[r]] %||% ""))
+    tr_attr <- if (nzchar(cls)) sprintf(" class=\"%s\"", .escape_html(cls)) else ""
+    paste0("<tr", tr_attr, ">", paste0(cells, collapse = ""), "</tr>")
   }, character(1))
 
   paste0(
@@ -2135,6 +2180,136 @@ validate_outputs <- function(props_df,
   out[keep, , drop = FALSE]
 }
 
+.render_site_css <- function(mode = c("pregame", "live")) {
+  mode <- match.arg(mode)
+  if (identical(mode, "live")) {
+    bg_a <- "#09070c"
+    bg_b <- "#170d13"
+    panel <- "#17101a"
+    panel_soft <- "#211628"
+    border <- "#3c2743"
+    text <- "#f7eef3"
+    muted <- "#c6afbc"
+    accent <- "#00d5ff"
+    accent_alt <- "#ff5f57"
+    ok <- "#33d17a"
+    warn <- "#ffc266"
+    bad <- "#ff6f86"
+    row_even <- "rgba(255, 255, 255, 0.015)"
+    row_hover <- "rgba(0, 213, 255, 0.12)"
+    shadow <- "0 12px 32px rgba(0,0,0,.35)"
+  } else {
+    bg_a <- "#050d1b"
+    bg_b <- "#0c172b"
+    panel <- "#0f1c34"
+    panel_soft <- "#13223d"
+    border <- "#274064"
+    text <- "#e8f0ff"
+    muted <- "#98abc8"
+    accent <- "#55c4ff"
+    accent_alt <- "#8d7bff"
+    ok <- "#2fd279"
+    warn <- "#ffc269"
+    bad <- "#ff7388"
+    row_even <- "rgba(255, 255, 255, 0.012)"
+    row_hover <- "rgba(85, 196, 255, 0.11)"
+    shadow <- "0 12px 30px rgba(1, 9, 25, .35)"
+  }
+
+  paste0(
+    "@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&family=Rajdhani:wght@500;600;700&display=swap');",
+    ":root{",
+    "--bg-a:", bg_a, ";--bg-b:", bg_b, ";--panel:", panel, ";--panel-soft:", panel_soft, ";",
+    "--text:", text, ";--muted:", muted, ";--line:", border, ";--accent:", accent, ";--accent-alt:", accent_alt, ";",
+    "--ok:", ok, ";--warn:", warn, ";--bad:", bad, ";--row-even:", row_even, ";--row-hover:", row_hover, ";",
+    "--shadow:", shadow, ";}",
+    "*{box-sizing:border-box;}",
+    "html,body{height:100%;}",
+    "body{margin:0;color:var(--text);font-family:'Barlow','Trebuchet MS',sans-serif;",
+    "background:radial-gradient(1200px 600px at 8% -10%, rgba(85,196,255,.20), transparent 60%),",
+    "radial-gradient(900px 520px at 100% 0, rgba(141,123,255,.16), transparent 58%),",
+    "linear-gradient(155deg, var(--bg-a), var(--bg-b));}",
+    "body.mode-live{background:radial-gradient(1200px 600px at 8% -10%, rgba(255,95,87,.22), transparent 60%),",
+    "radial-gradient(900px 520px at 100% 0, rgba(0,213,255,.18), transparent 58%),",
+    "linear-gradient(155deg, var(--bg-a), var(--bg-b));}",
+    "body::before{content:'';position:fixed;inset:0;pointer-events:none;",
+    "background-image:linear-gradient(rgba(255,255,255,.03) 1px, transparent 1px),",
+    "linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);",
+    "background-size:34px 34px;opacity:.18;}",
+    ".shell,.wrap{position:relative;max-width:1520px;margin:0 auto;padding:18px 16px 32px;z-index:1;}",
+    ".header,.hero,.card,.panel{background:linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.015));",
+    "border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);backdrop-filter:blur(8px);}",
+    ".header{padding:18px;}",
+    ".hero{padding:16px;display:flex;justify-content:space-between;gap:14px;align-items:flex-start;margin-bottom:12px;}",
+    ".hero h1,.title{margin:0;font-weight:800;letter-spacing:.03em;color:var(--text);text-shadow:0 0 18px rgba(85,196,255,.22);",
+    "font-family:'Rajdhani','Barlow','Trebuchet MS',sans-serif;}",
+    ".hero h1{font-size:24px;} .title{font-size:26px;}",
+    ".meta,.hero p,.muted,.empty-state,.foot{color:var(--muted);} .meta{font-size:12px;letter-spacing:.03em;}",
+    ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:14px;}",
+    ".kpi{background:linear-gradient(180deg, rgba(255,255,255,.045), rgba(255,255,255,.02));",
+    "border:1px solid var(--line);border-radius:12px;padding:12px 14px;position:relative;overflow:hidden;}",
+    ".kpi::before{content:'';position:absolute;inset:auto -30% -60% auto;width:120px;height:120px;border-radius:50%;",
+    "background:radial-gradient(circle, rgba(85,196,255,.26), transparent 65%);opacity:.55;}",
+    "body.mode-live .kpi::before{background:radial-gradient(circle, rgba(255,95,87,.30), transparent 65%);}",
+    ".k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;}",
+    ".v{margin-top:4px;font-size:23px;font-weight:800;line-height:1.05;color:var(--text);font-variant-numeric:tabular-nums;",
+    "font-family:'Rajdhani','Barlow','Trebuchet MS',sans-serif;}",
+    ".tabs{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;position:sticky;top:8px;z-index:30;",
+    "padding:6px;border-radius:999px;background:rgba(4,10,20,.45);backdrop-filter:blur(8px);}",
+    ".tab{position:relative;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted);",
+    "border-radius:999px;padding:9px 14px;cursor:pointer;transition:all .2s ease;}",
+    ".tab:hover{color:var(--text);border-color:color-mix(in srgb, var(--accent) 45%, var(--line));}",
+    ".tab.active{color:#fff;border-color:transparent;background:linear-gradient(135deg, var(--accent), var(--accent-alt));}",
+    ".tab.active::after{content:'';position:absolute;left:18px;right:18px;bottom:3px;height:2px;background:rgba(255,255,255,.8);border-radius:2px;}",
+    ".panel{display:none;padding:14px;margin-top:12px;animation:panelIn .26s ease both;} .panel.active{display:block;}",
+    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;}",
+    ".card{padding:12px;}",
+    ".panel-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin:0 0 8px 0;}",
+    ".panel-title{font-size:16px;font-weight:750;color:var(--text);}",
+    ".panel-search{max-width:430px;width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);",
+    "background:rgba(0,0,0,.18);color:var(--text);outline:none;transition:border-color .2s ease, box-shadow .2s ease;}",
+    ".panel-search:focus{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);}",
+    ".table-title{font-weight:650;font-size:13px;color:var(--muted);margin:0 0 7px 0;}",
+    ".table-wrap{max-height:68vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgba(0,0,0,.15);}",
+    ".data-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px;color:var(--text);}",
+    ".data-table th,.data-table td{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.08);white-space:nowrap;text-align:left;vertical-align:top;}",
+    ".data-table th{position:sticky;top:0;z-index:2;background:linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,.03));",
+    "color:var(--text);font-size:11px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;}",
+    ".data-table th[data-sort-dir='asc']::after{content:' [^]';color:var(--accent);}",
+    ".data-table th[data-sort-dir='desc']::after{content:' [v]';color:var(--accent);}",
+    ".data-table th[data-type='num'],.data-table td[data-sort],.data-table td.num{text-align:right;font-variant-numeric:tabular-nums;}",
+    ".data-table tbody tr:nth-child(even) td{background:var(--row-even);}",
+    ".data-table tbody tr:hover td{background:var(--row-hover);}",
+    "tr.ev-pos td:first-child{border-left:3px solid var(--ok);}",
+    "tr.row-stale td:first-child{border-left:3px solid var(--warn);}",
+    "tr.row-warning td:first-child{border-left:3px solid var(--bad);}",
+    "tr.row-live td:first-child{box-shadow:inset 3px 0 0 rgba(0,213,255,.65);}",
+    "tr.row-signal td{background:linear-gradient(90deg, rgba(47,210,121,.08), transparent 55%);}",
+    ".state-badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;}",
+    ".state-badge.state-A{background:color-mix(in srgb, var(--ok) 20%, transparent);color:var(--ok);border:1px solid color-mix(in srgb, var(--ok) 46%, transparent);}",
+    ".state-badge.state-B{background:color-mix(in srgb, var(--warn) 20%, transparent);color:var(--warn);border:1px solid color-mix(in srgb, var(--warn) 50%, transparent);}",
+    ".state-badge.state-C{background:color-mix(in srgb, var(--bad) 20%, transparent);color:var(--bad);border:1px solid color-mix(in srgb, var(--bad) 50%, transparent);}",
+    ".chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;}",
+    ".chip.ok{color:var(--ok);border-color:color-mix(in srgb, var(--ok) 45%, var(--line));}",
+    ".chip.warn{color:var(--warn);border-color:color-mix(in srgb, var(--warn) 45%, var(--line));}",
+    ".chip.bad{color:var(--bad);border-color:color-mix(in srgb, var(--bad) 45%, var(--line));}",
+    ".note-block,.blocker-panel{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:10px;background:rgba(0,0,0,.18);font-size:12px;line-height:1.45;}",
+    ".blocker-panel{border-color:color-mix(in srgb, var(--bad) 36%, var(--line));}",
+    ".truncate{display:inline-block;max-width:320px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;}",
+    ".empty-state{font-size:12px;padding:8px 2px;}",
+    ".method-block h3,.method-block h4{margin:8px 0;color:var(--text);}",
+    ".foot{font-size:12px;margin-top:12px;opacity:.85;}",
+    ".live-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--accent-alt);",
+    "box-shadow:0 0 0 0 color-mix(in srgb, var(--accent-alt) 55%, transparent);margin-right:8px;vertical-align:middle;}",
+    "body.mode-live .live-dot{animation:livePulse 1.8s ease-in-out infinite;}",
+    "@keyframes livePulse{0%{box-shadow:0 0 0 0 color-mix(in srgb, var(--accent-alt) 55%, transparent);}70%{box-shadow:0 0 0 12px transparent;}100%{box-shadow:0 0 0 0 transparent;}}",
+    "@keyframes panelIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}",
+    "@media (max-width:1100px){.kpis{grid-template-columns:repeat(2,minmax(130px,1fr));}.truncate{max-width:200px;}}",
+    "@media (max-width:700px){.hero{flex-direction:column;}.panel-search{min-width:130px;}.tab{padding:8px 12px;}}",
+    "@media (prefers-reduced-motion:reduce){*{animation:none !important;transition:none !important;}}"
+  )
+}
+
 render_live_latest_html <- function(results,
                                     run_date = Sys.Date(),
                                     output_path = file.path("output", "live_latest.html"),
@@ -2182,6 +2357,89 @@ render_live_latest_html <- function(results,
 
   live_meta <- results$live_ingame_meta %||% list()
   live_loop_meta <- results$live_loop_meta %||% list()
+  publish_policy <- results$publish_policy %||% list()
+  if (!is.null(publish_policy$state) && exists("assert_publish_policy_immutable", mode = "function")) {
+    tryCatch(
+      assert_publish_policy_immutable(results = results, context = "render_live_latest_html"),
+      error = function(e) stop(sprintf("Live render publish-policy immutability assertion failed: %s", conditionMessage(e)))
+    )
+  }
+  publish_state <- as.character(
+    publish_policy$state %||%
+      results$publish_state %||%
+      meta_payload$publish_state %||%
+      "A"
+  )
+  execution_enabled <- isTRUE(
+    publish_policy$execution_enabled %||%
+      results$execution_enabled %||%
+      meta_payload$execution_enabled %||%
+      FALSE
+  )
+  staking_enabled <- isTRUE(
+    publish_policy$staking_enabled %||%
+      results$staking_enabled %||%
+      meta_payload$staking_enabled %||%
+      FALSE
+  )
+  recommendations_enabled <- isTRUE(
+    publish_policy$recommendations_enabled %||% execution_enabled
+  )
+  team_market_domain_disabled <- isTRUE(
+    publish_policy$team_market_domain_disabled %||%
+      meta_payload$team_market_domain_disabled %||%
+      FALSE
+  )
+  .compact_reason <- function(x) {
+    vals <- unique(trimws(as.character(x %||% character())))
+    vals <- vals[nzchar(vals)]
+    if (length(vals) == 0L) return("")
+    paste(vals, collapse = " | ")
+  }
+  live_execution_gate_reasons <- .compact_reason(publish_policy$execution_gate_reasons)
+  live_structural_failures <- .compact_reason(publish_policy$structural_failures)
+  live_advisory_reasons <- .compact_reason(publish_policy$advisory_reasons)
+  live_governance_tbl <- as_tibble(publish_policy$governance_rows %||% tibble())
+  if (!all(c("metric", "value") %in% names(live_governance_tbl))) {
+    live_governance_tbl <- tibble(metric = character(), value = character())
+  } else {
+    live_governance_tbl <- live_governance_tbl %>%
+      transmute(
+        metric = as.character(metric),
+        value = as.character(value)
+      ) %>%
+      filter(nzchar(trimws(metric)))
+  }
+  live_dq_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(publish_policy$dq_rows %||% tibble())))
+  live_cov_game_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(publish_policy$coverage_by_game %||% tibble())))
+  live_domain_states <- publish_policy$domain_states %||% list()
+  live_domain_state_tbl <- tibble(
+    domain = c("player_props", "team_markets", "overall"),
+    state = c(
+      as.character(live_domain_states$player_props %||% publish_state),
+      as.character(live_domain_states$team_markets %||% publish_state),
+      as.character(live_domain_states$overall %||% publish_state)
+    ),
+    execution_enabled = c(
+      ifelse(isTRUE(publish_policy$execution_enabled_player_props %||% FALSE), "yes", "no"),
+      ifelse(isTRUE(publish_policy$execution_enabled_team_markets %||% FALSE), "yes", "no"),
+      ifelse(isTRUE(execution_enabled), "yes", "no")
+    ),
+    gate_reasons = c(
+      .compact_reason(publish_policy$domain_execution_gate_reasons_player_props),
+      .compact_reason(publish_policy$domain_execution_gate_reasons_team_markets),
+      .compact_reason(publish_policy$execution_gate_reasons)
+    )
+  ) %>% .sanitize_unknown_strings()
+  live_compat <- publish_policy$compatibility_report %||% list(
+    game_metrics = tibble(),
+    side_mix_metrics = tibble(),
+    baseline_stats = tibble()
+  )
+  live_compat_summary <- publish_policy$compatibility_summary %||% list()
+  live_compat_game_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(live_compat$game_metrics %||% tibble())))
+  live_compat_side_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(live_compat$side_mix_metrics %||% tibble())))
+  live_compat_base_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(live_compat$baseline_stats %||% tibble())))
   timing_tbl <- as_tibble(results$live_loop_timing %||% tibble())
   if (nrow(timing_tbl) == 0) {
     timing_tbl <- tibble(step = "render_only", elapsed_sec = NA_real_)
@@ -2380,7 +2638,11 @@ render_live_latest_html <- function(results,
       "Run timestamp UTC", "Run date", "Live rows", "Live games on schedule", "Live games simulated",
       "Score completed UTC", "Render reference UTC", "Pipeline latency (min)",
       "Late live prop refresh", "Late refresh rows",
-      "Live odds parity enforced", "Live odds rows suppressed", "Live parity blockers"
+      "Live odds parity enforced", "Live odds rows suppressed", "Live parity blockers",
+      "Publish state", "Execution enabled", "Staking enabled", "Recommendations enabled",
+      "Player props execution enabled", "Team markets execution enabled",
+      "Team market domain disabled", "Execution gate reasons", "Structural failures", "Advisory reasons",
+      "Live backtest meta source", "Live backtest meta message"
     ),
     value = c(
       as.character(meta_payload$run_timestamp_utc %||% format(render_ref_time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")),
@@ -2395,7 +2657,19 @@ render_live_latest_html <- function(results,
       as.character(as.integer(live_meta$late_prop_refresh_rows %||% 0L)),
       ifelse(isTRUE(parity_eval$enforced), "yes", "no"),
       as.character(live_rows_suppressed),
-      ifelse(length(live_parity_blockers) > 0, paste(live_parity_blockers, collapse = " | "), "")
+      ifelse(length(live_parity_blockers) > 0, paste(live_parity_blockers, collapse = " | "), ""),
+      publish_state,
+      ifelse(execution_enabled, "yes", "no"),
+      ifelse(staking_enabled, "yes", "no"),
+      ifelse(recommendations_enabled, "yes", "no"),
+      ifelse(isTRUE(publish_policy$execution_enabled_player_props %||% FALSE), "yes", "no"),
+      ifelse(isTRUE(publish_policy$execution_enabled_team_markets %||% FALSE), "yes", "no"),
+      ifelse(team_market_domain_disabled, "yes", "no"),
+      live_execution_gate_reasons,
+      live_structural_failures,
+      live_advisory_reasons,
+      as.character(meta_payload$live_backtest_meta_source %||% "none"),
+      as.character(meta_payload$live_backtest_meta_message %||% "")
     )
   )
 
@@ -2416,6 +2690,52 @@ render_live_latest_html <- function(results,
     } else "",
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Live Freshness Split</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search freshness\" oninput=\"filterScopedRows('live-freshness-domain-table', this.value)\"></div>",
     .render_df_table_html(.sanitize_unknown_strings(.strip_id_cols(live_fresh_by_domain)), "live-freshness-domain-table", "Feed Age vs Pipeline Latency by Live Domain")
+  )
+
+  governance_html <- paste0(
+    "<div class=\"panel-head\"><div class=\"panel-title\">Live Governance</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search governance\" oninput=\"filterScopedRows('live-governance-table', this.value)\"></div>",
+    if (nrow(live_governance_tbl) > 0) {
+      .render_df_table_html(.sanitize_unknown_strings(.strip_id_cols(live_governance_tbl)), "live-governance-table", "Publish policy gates and governance metrics for this live cycle")
+    } else {
+      "<div class=\"empty-state\">No governance rows were emitted for this live cycle.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Live Domain States</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search domains\" oninput=\"filterScopedRows('live-domain-state-table', this.value)\"></div>",
+    .render_df_table_html(live_domain_state_tbl, "live-domain-state-table", "Domain-decoupled execution states and gate reasons"),
+    if (nzchar(as.character(live_compat_summary$message %||% ""))) {
+      paste0("<div class=\"empty-state\">Compatibility summary: ", .escape_html(as.character(live_compat_summary$message)), "</div>")
+    } else {
+      ""
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Team/Player Compatibility</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search compatibility\" oninput=\"filterScopedRows('live-compat-game-table', this.value)\"></div>",
+    if (nrow(live_compat_game_tbl) > 0) {
+      .render_df_table_html(live_compat_game_tbl, "live-compat-game-table", "Per-game compatibility metrics (player aggregation vs team market lines)")
+    } else {
+      "<div class=\"empty-state\">No compatibility game metrics available for this live cycle.</div>"
+    },
+    if (nrow(live_compat_side_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Side-Mix Compatibility</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search side mix\" oninput=\"filterScopedRows('live-compat-side-table', this.value)\"></div>",
+        .render_df_table_html(live_compat_side_tbl, "live-compat-side-table", "Current side mix vs resolved baseline (advisory only)")
+      )
+    } else "",
+    if (nrow(live_compat_base_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Compatibility Baseline</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search baseline\" oninput=\"filterScopedRows('live-compat-baseline-table', this.value)\"></div>",
+        .render_df_table_html(live_compat_base_tbl, "live-compat-baseline-table", "Resolved lookback baseline used for compatibility z-score bands")
+      )
+    } else "",
+    if (nrow(live_cov_game_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Coverage by Game</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search coverage\" oninput=\"filterScopedRows('live-coverage-by-game-table', this.value)\"></div>",
+        .render_df_table_html(live_cov_game_tbl, "live-coverage-by-game-table", "Coverage numerator/denominator by game for publish policy")
+      )
+    } else "",
+    if (nrow(live_dq_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Data Quality Diagnostics</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search diagnostics\" oninput=\"filterScopedRows('live-dq-table', this.value)\"></div>",
+        .render_df_table_html(live_dq_tbl, "live-dq-table", "Live data quality diagnostics from publish policy")
+      )
+    } else ""
   )
 
   projection_html <- paste0(
@@ -2497,31 +2817,43 @@ render_live_latest_html <- function(results,
     }
   )
 
+  .live_num <- function(x, digits = 3L) {
+    xv <- suppressWarnings(as.numeric(x))
+    if (!is.finite(xv)) return("NA")
+    format(round(xv, as.integer(digits)), nsmall = 0, trim = TRUE, scientific = FALSE)
+  }
+  live_feed_p90 <- .live_num(live_fresh_overall$p90_feed_age_min %||% NA_real_, digits = 3L)
+  live_latency_p90 <- .live_num(live_fresh_overall$p90_pipeline_latency_min %||% NA_real_, digits = 3L)
+  live_stale_share <- if (is.finite(live_fresh_overall$rows_total %||% NA_real_) && as.numeric(live_fresh_overall$rows_total) > 0) {
+    sprintf("%.1f%%", 100 * ((as.numeric(live_fresh_overall$stale_rows %||% 0) / as.numeric(live_fresh_overall$rows_total))))
+  } else {
+    "NA"
+  }
+  publish_class <- paste0("state-", .escape_html(as.character(publish_state %||% "A")))
+
   html <- paste0(
     "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'/>",
     "<meta name='viewport' content='width=device-width, initial-scale=1.0'/>",
     sprintf("<meta http-equiv='refresh' content='%d'/>", as.integer(refresh_seconds)),
     "<title>NBA Live In-Game</title>",
-    "<style>",
-    "body{margin:0;background:#f4f6fb;color:#0f172a;font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;}",
-    ".wrap{max-width:1500px;margin:0 auto;padding:18px 16px 32px;}",
-    ".hero{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:12px;}",
-    ".hero h1{margin:0;font-size:22px;} .hero p{margin:4px 0 0;color:#475569;}",
-    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;}",
-    ".card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px;box-shadow:0 4px 16px rgba(15,23,42,.04);}",
-    ".panel-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 8px 0;}",
-    ".panel-title{font-weight:700;font-size:14px;} .panel-search{padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;min-width:180px;}",
-    ".table-wrap{overflow:auto;border:1px solid #e2e8f0;border-radius:10px;background:#fff;} .table-title{font-size:12px;color:#475569;margin:0 0 6px 0;}",
-    ".data-table{width:100%;border-collapse:collapse;font-size:12px;} .data-table th,.data-table td{padding:7px 8px;border-bottom:1px solid #eef2f7;white-space:nowrap;}",
-    ".data-table th{position:sticky;top:0;background:#f8fafc;cursor:pointer;} .data-table th[data-type='num'],.data-table td[data-sort]{text-align:right;}",
-    ".data-table tr:hover td{background:#fafcff;} .empty-state{font-size:12px;color:#475569;padding:6px 0;}",
-    ".muted{color:#64748b;font-size:12px;}",
-    "@media (max-width:700px){.hero{flex-direction:column}.panel-search{min-width:120px;}}",
-    "</style></head><body><div class='wrap'>",
+    "<style>", .render_site_css("live"), "</style></head><body class='mode-live'><div class='wrap'>",
     "<div class='hero'><div>",
-    "<h1>NBA Live In-Game</h1>",
-    "<p>Lightweight live loop output. Unresolved live rows only; pregame tabs and Overall Accuracy remain resolved-only in the main site.</p>",
-    "</div><div class='muted'>Auto-refresh: ", as.integer(refresh_seconds), "s</div></div>",
+    "<h1><span class='live-dot'></span>NBA Live In-Game</h1>",
+    "<p>Premium live monitoring surface for unresolved in-game markets. Pregame and Overall Accuracy remain resolved-only in the main site.</p>",
+    "</div><div class='meta'>",
+    "<div>Auto-refresh: ", as.integer(refresh_seconds), "s</div>",
+    "<div>Run Date: ", .escape_html(as.character(run_date)), "</div>",
+    "<div>Publish: <span class='state-badge ", publish_class, "'>State ", .escape_html(as.character(publish_state)), "</span></div>",
+    "<div>Execution ", ifelse(isTRUE(execution_enabled), "ON", "OFF"), " | Staking ", ifelse(isTRUE(staking_enabled), "ON", "OFF"), "</div>",
+    "</div></div>",
+    "<div class='kpis'>",
+    "<div class='kpi'><div class='k'>Live Rows</div><div class='v'>", .escape_html(as.character(live_rows_total)), "</div></div>",
+    "<div class='kpi'><div class='k'>Live Games</div><div class='v'>", .escape_html(as.character(live_games_n)), "</div></div>",
+    "<div class='kpi'><div class='k'>Feed P90 (Min)</div><div class='v'>", .escape_html(live_feed_p90), "</div></div>",
+    "<div class='kpi'><div class='k'>Latency P90 (Min)</div><div class='v'>", .escape_html(live_latency_p90), "</div></div>",
+    "<div class='kpi'><div class='k'>Stale Share</div><div class='v'>", .escape_html(live_stale_share), "</div></div>",
+    "<div class='kpi'><div class='k'>Parity Gate</div><div class='v'>", ifelse(isTRUE(parity_eval$enforced), "ON", "OFF"), "</div></div>",
+    "</div>",
     "<div class='grid'>",
     "<div class='card'>",
     "<div class='panel-head'><div class='panel-title'>Live Summary</div><input class='panel-search' type='text' placeholder='Search summary' oninput=\"filterScopedRows('live-summary-table', this.value)\"></div>",
@@ -2536,6 +2868,7 @@ render_live_latest_html <- function(results,
     } else "",
     "</div>",
     "<div class='card'>", timing_html, "</div>",
+    "<div class='card'>", governance_html, "</div>",
     "</div>",
     "<div class='card' style='margin-top:12px;'>", projection_html, "</div>",
     "<div class='card' style='margin-top:12px;'>", live_coverage_html, "</div>",
@@ -2550,6 +2883,262 @@ render_live_latest_html <- function(results,
 
   writeLines(html, output_path, useBytes = TRUE)
   invisible(list(full = output_path))
+}
+
+## ---------------------------------------------------------------------------
+## Phase 3: Always-On Site UI/UX Panels
+## ---------------------------------------------------------------------------
+
+## 3.1 Coverage Diagnostic Panel ------------------------------------------
+.render_coverage_diagnostic_panel <- function(coverage_data = NULL) {
+  if (is.null(coverage_data) || !is.list(coverage_data)) {
+    return("<div id=\"coverage-diagnostic-panel\" class=\"card coverage-diagnostic\"><div class=\"panel-title\">Coverage Diagnostic</div><div class=\"empty-state\">No coverage diagnostic data available.</div></div>")
+  }
+  games <- coverage_data$games %||% list()
+  if (length(games) == 0) {
+    return("<div id=\"coverage-diagnostic-panel\" class=\"card coverage-diagnostic\"><div class=\"panel-title\">Coverage Diagnostic</div><div class=\"empty-state\">No per-game coverage data available.</div></div>")
+  }
+
+  stat_cols <- c("PTS", "REB", "AST")
+  market_cols <- c("h2h", "spreads", "totals")
+  all_cols <- c(stat_cols, market_cols)
+
+  header_cells <- paste0(
+    "<th>Game</th>",
+    paste0(vapply(all_cols, function(c) sprintf("<th>%s</th>", .escape_html(c)), character(1)), collapse = "")
+  )
+
+  row_htmls <- vapply(games, function(g) {
+    matchup <- as.character(g$matchup %||% g$game %||% "Unknown")
+    cells <- vapply(all_cols, function(col) {
+      available <- isTRUE(g[[tolower(col)]] %||% g[[toupper(col)]] %||% FALSE)
+      cls <- if (available) "cov-ok" else "cov-miss"
+      label <- if (available) "Y" else "N"
+      sprintf("<td class=\"%s\">%s</td>", cls, label)
+    }, character(1))
+    sprintf("<tr><td>%s</td>%s</tr>", .escape_html(matchup), paste0(cells, collapse = ""))
+  }, character(1))
+
+  paste0(
+    "<div id=\"coverage-diagnostic-panel\" class=\"card coverage-diagnostic\">",
+    "<div class=\"panel-title\">Coverage Diagnostic</div>",
+    "<div class=\"table-wrap\"><table class=\"data-table\" id=\"coverage-diagnostic-table\">",
+    "<thead><tr>", header_cells, "</tr></thead>",
+    "<tbody>", paste0(row_htmls, collapse = ""), "</tbody>",
+    "</table></div></div>"
+  )
+}
+
+## 3.2 Live Pipeline Health Indicator -------------------------------------
+.render_live_health_indicator <- function(health_data = NULL) {
+  if (is.null(health_data) || !is.list(health_data)) {
+    return("<span id=\"live-health-indicator\" class=\"health-dot health-unknown\" title=\"Health data unavailable\"></span>")
+  }
+  last_cycle_sec <- suppressWarnings(as.numeric(health_data$last_cycle_age_sec %||% NA_real_))
+  error_rate <- suppressWarnings(as.numeric(health_data$error_rate %||% 0))
+  consecutive_failures <- suppressWarnings(as.integer(health_data$consecutive_failures %||% 0L))
+  serving_lkg <- isTRUE(health_data$serving_lkg)
+
+  if (serving_lkg || (!is.na(consecutive_failures) && consecutive_failures >= 3L)) {
+    cls <- "health-red"
+    title_text <- if (serving_lkg) "Serving last-known-good snapshot" else sprintf("%d consecutive failures", consecutive_failures)
+  } else if (is.na(last_cycle_sec) || last_cycle_sec > 120 || (!is.na(error_rate) && error_rate > 0.10)) {
+    cls <- "health-yellow"
+    title_text <- if (is.na(last_cycle_sec)) "Cycle age unknown" else sprintf("Last cycle %.0fs ago", last_cycle_sec)
+  } else {
+    cls <- "health-green"
+    title_text <- sprintf("Healthy (%.0fs ago)", last_cycle_sec)
+  }
+
+  sprintf("<span id=\"live-health-indicator\" class=\"health-dot %s\" title=\"%s\"></span>", cls, .escape_html(title_text))
+}
+
+## 3.3 EV Balance + Model Comparison KPI Cards ----------------------------
+.render_ev_model_kpi_cards <- function(accuracy_data = NULL) {
+  if (is.null(accuracy_data) || !is.list(accuracy_data)) {
+    return("<div id=\"ev-model-kpi-cards\" class=\"kpis ev-model-kpis\"><div class=\"kpi\"><div class=\"k\">EV Balance</div><div class=\"v\">N/A</div></div><div class=\"kpi\"><div class=\"k\">Brier Delta</div><div class=\"v\">N/A</div></div></div>")
+  }
+
+  ## EV Balance card
+  ev_ratio <- suppressWarnings(as.numeric(accuracy_data$ev_balance_ratio %||% NA_real_))
+  if (is.finite(ev_ratio)) {
+    ev_text <- sprintf("Over/Under: %.2f", ev_ratio)
+    ev_color <- if (ev_ratio >= 0.8 && ev_ratio <= 1.2) {
+      "var(--ok)"
+    } else if (ev_ratio >= 0.5 && ev_ratio <= 2.0) {
+      "var(--warn)"
+    } else {
+      "var(--bad)"
+    }
+  } else {
+    ev_text <- "N/A"
+    ev_color <- "var(--muted)"
+  }
+
+  ## Model vs Market Brier delta card
+  brier_delta <- suppressWarnings(as.numeric(accuracy_data$brier_delta %||% NA_real_))
+  if (is.finite(brier_delta)) {
+    brier_text <- sprintf("%.4f", brier_delta)
+    brier_indicator <- if (brier_delta < 0) "WIN" else "LOSS"
+    brier_color <- if (brier_delta < 0) "var(--ok)" else "var(--bad)"
+  } else {
+    brier_text <- "N/A"
+    brier_indicator <- ""
+    brier_color <- "var(--muted)"
+  }
+
+  paste0(
+    "<div id=\"ev-model-kpi-cards\" class=\"kpis ev-model-kpis\">",
+    "<div class=\"kpi ev-balance-card\"><div class=\"k\">EV Balance</div><div class=\"v\" style=\"color:", ev_color, ";\">", .escape_html(ev_text), "</div></div>",
+    "<div class=\"kpi brier-delta-card\"><div class=\"k\">Brier Delta (Model - Market)</div><div class=\"v\" style=\"color:", brier_color, ";\">", .escape_html(brier_text),
+    if (nzchar(brier_indicator)) paste0(" <span class=\"chip ", if (brier_delta < 0) "ok" else "bad", "\">", brier_indicator, "</span>") else "",
+    "</div></div>",
+    "</div>"
+  )
+}
+
+## 3.4 Recommendation Staleness Enrichment --------------------------------
+.enrich_recommendations_staleness <- function(recs_df, ref_time = Sys.time()) {
+  if (is.null(recs_df) || !is.data.frame(recs_df) || nrow(recs_df) == 0) return(recs_df)
+  out <- as_tibble(recs_df)
+
+  ## Confidence level by EV magnitude
+  ev_vals <- suppressWarnings(as.numeric(out$ev %||% NA_real_))
+  out$confidence_level <- dplyr::case_when(
+    is.na(ev_vals) ~ "low",
+    ev_vals >= 0.08 ~ "high",
+    ev_vals >= 0.04 ~ "med",
+    TRUE ~ "low"
+  )
+
+  ## Staleness age
+  if ("last_update_utc" %in% names(out)) {
+    ts <- .parse_utc_timestamp(out$last_update_utc)
+    age_min <- suppressWarnings(as.numeric(difftime(ref_time, ts, units = "mins")))
+    out$price_age_minutes <- round(age_min, 1)
+    out$staleness_class <- dplyr::case_when(
+      is.na(age_min) ~ "stale-unknown",
+      age_min > 15 ~ "stale-red",
+      age_min > 5 ~ "stale-orange",
+      TRUE ~ "stale-fresh"
+    )
+  } else {
+    out$price_age_minutes <- NA_real_
+    out$staleness_class <- "stale-unknown"
+  }
+
+  ## Last refresh timestamp (human-readable)
+  out$last_refresh_display <- if ("last_update_utc" %in% names(out)) {
+    ifelse(is.na(out$last_update_utc) | !nzchar(as.character(out$last_update_utc)),
+           "N/A",
+           as.character(out$last_update_utc))
+  } else {
+    rep("N/A", nrow(out))
+  }
+
+  out
+}
+
+## 3.5 Dark Mode CSS + Toggle ---------------------------------------------
+.render_dark_mode_css <- function() {
+  paste0(
+    "@media (prefers-color-scheme: dark) {",
+    "  body.auto-theme { --bg-a:#050d1b; --bg-b:#0c172b; --panel:#0f1c34; --panel-soft:#13223d;",
+    "    --text:#e8f0ff; --muted:#98abc8; --line:#274064; --ok:#2fd279; --warn:#ffc269; --bad:#ff7388; }",
+    "}",
+    "body.dark-mode {",
+    "  --bg-a:#050d1b !important; --bg-b:#0c172b !important; --panel:#0f1c34 !important; --panel-soft:#13223d !important;",
+    "  --text:#e8f0ff !important; --muted:#98abc8 !important; --line:#274064 !important;",
+    "  --ok:#2fd279 !important; --warn:#ffc269 !important; --bad:#ff7388 !important;",
+    "  --row-even:rgba(255,255,255,0.012) !important; --row-hover:rgba(85,196,255,0.11) !important;",
+    "}",
+    "body.light-mode {",
+    "  --bg-a:#f5f6f8 !important; --bg-b:#ffffff !important; --panel:#ffffff !important; --panel-soft:#f0f2f5 !important;",
+    "  --text:#111111 !important; --muted:#5f6570 !important; --line:#d9dee5 !important;",
+    "  --ok:#1a8a4a !important; --warn:#b8860b !important; --bad:#c0392b !important;",
+    "  --row-even:rgba(0,0,0,0.02) !important; --row-hover:rgba(0,0,0,0.04) !important;",
+    "}",
+    "body.light-mode { background:var(--bg-a) !important; }",
+    "body.light-mode .header, body.light-mode .hero, body.light-mode .card, body.light-mode .panel {",
+    "  background:var(--panel) !important; border-color:var(--line) !important; box-shadow:0 2px 8px rgba(0,0,0,.06) !important; }",
+    "body.light-mode::before { display:none !important; }",
+    ".theme-toggle { cursor:pointer; border:1px solid var(--line); background:rgba(255,255,255,.05);",
+    "  color:var(--muted); border-radius:999px; padding:6px 12px; font-size:11px; font-weight:700;",
+    "  letter-spacing:.04em; text-transform:uppercase; transition:all .2s ease; }",
+    ".theme-toggle:hover { color:var(--text); border-color:var(--accent); }"
+  )
+}
+
+.render_dark_mode_toggle_js <- function() {
+  paste0(
+    "(function(){",
+    "var key='nba-mc-theme';",
+    "var btn=document.getElementById('theme-toggle-btn');",
+    "function applyTheme(t){",
+    "  document.body.classList.remove('dark-mode','light-mode','auto-theme');",
+    "  if(t==='dark') document.body.classList.add('dark-mode');",
+    "  else if(t==='light') document.body.classList.add('light-mode');",
+    "  else document.body.classList.add('auto-theme');",
+    "  if(btn) btn.textContent=(t==='dark'?'Light Mode':t==='light'?'Auto':'Dark Mode');",
+    "}",
+    "var saved=null;try{saved=localStorage.getItem(key);}catch(e){}",
+    "applyTheme(saved||'auto');",
+    "if(btn) btn.addEventListener('click',function(){",
+    "  var cur=null;try{cur=localStorage.getItem(key);}catch(e){}",
+    "  var next=(cur==='dark'?'light':cur==='light'?'auto':'dark');",
+    "  try{localStorage.setItem(key,next);}catch(e){}",
+    "  applyTheme(next);",
+    "});",
+    "})();"
+  )
+}
+
+## 3.6 Mobile Responsive CSS ----------------------------------------------
+.render_mobile_responsive_css <- function() {
+  paste0(
+    "@media (max-width: 768px) {",
+    "  .kpis, .ev-model-kpis { grid-template-columns: repeat(2, 1fr) !important; }",
+    "  .hero { flex-direction: column !important; }",
+    "  .table-wrap { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }",
+    "  .data-table th, .data-table td { padding: 10px 12px !important; min-height: 44px; }",
+    "  .tab { padding: 10px 14px !important; min-height: 44px; font-size: 13px; }",
+    "  .panel-search { width: 100% !important; max-width: 100% !important; min-height: 44px; font-size: 14px; }",
+    "  .shell, .wrap { padding: 10px 8px 24px !important; }",
+    "  .theme-toggle { min-height: 44px; padding: 10px 14px !important; }",
+    "  .health-dot { width: 12px !important; height: 12px !important; }",
+    "  .coverage-diagnostic .data-table { min-width: 500px; }",
+    "}"
+  )
+}
+
+## CSS for new Phase 3 elements -------------------------------------------
+.render_phase3_css <- function() {
+  paste0(
+    ## Coverage diagnostic cells
+    ".cov-ok { background: color-mix(in srgb, var(--ok) 22%, transparent) !important; color: var(--ok); font-weight: 700; text-align: center; }",
+    ".cov-miss { background: color-mix(in srgb, var(--bad) 22%, transparent) !important; color: var(--bad); font-weight: 700; text-align: center; }",
+    ".coverage-diagnostic { margin-top: 10px; }",
+    ## Health indicator
+    ".health-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; vertical-align:middle; }",
+    ".health-green { background:var(--ok); box-shadow:0 0 6px color-mix(in srgb, var(--ok) 55%, transparent); }",
+    ".health-yellow { background:var(--warn); box-shadow:0 0 6px color-mix(in srgb, var(--warn) 55%, transparent); }",
+    ".health-red { background:var(--bad); box-shadow:0 0 6px color-mix(in srgb, var(--bad) 55%, transparent); animation:healthPulse 1.5s ease-in-out infinite; }",
+    ".health-unknown { background:var(--muted); opacity:0.5; }",
+    "@keyframes healthPulse{0%{box-shadow:0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent);}70%{box-shadow:0 0 0 8px transparent;}100%{box-shadow:0 0 0 0 transparent;}}",
+    ## Staleness indicators on recommendation rows
+    ".stale-fresh { }",
+    ".stale-orange { border-left:3px solid var(--warn) !important; }",
+    ".stale-red { border-left:3px solid var(--bad) !important; }",
+    ".stale-unknown { border-left:3px dashed var(--muted) !important; }",
+    "tr.staleness-orange td:first-child { border-left:3px solid var(--warn) !important; }",
+    "tr.staleness-red td:first-child { border-left:3px solid var(--bad) !important; }",
+    ## EV model KPI cards spacing
+    ".ev-model-kpis { margin-top:10px; margin-bottom:10px; }",
+    ## Dark mode / theme toggle
+    .render_dark_mode_css(),
+    ## Mobile responsive
+    .render_mobile_responsive_css()
+  )
 }
 
 render_nba_latest_html <- function(results,
@@ -2578,6 +3167,12 @@ render_nba_latest_html <- function(results,
     dq_rows = tibble(),
     governance_rows = tibble()
   )
+  if (!is.null(publish_policy$state) && exists("assert_publish_policy_immutable", mode = "function")) {
+    tryCatch(
+      assert_publish_policy_immutable(results = results, context = "render_nba_latest_html"),
+      error = function(e) stop(sprintf("Render publish-policy immutability assertion failed: %s", conditionMessage(e)))
+    )
+  }
   meta_payload <- results$meta
   meta_missing <- is.null(meta_payload) || !is.list(meta_payload)
   if (meta_missing) {
@@ -2770,12 +3365,16 @@ render_nba_latest_html <- function(results,
       "Run timestamp", "Run timestamp UTC", "League date", "Model version hash",
       "Calibration method", "Shrinkage", "Kelly fraction", "Max stake",
       "Publish state", "Execution enabled", "Staking enabled",
+      "Player props execution enabled", "Team markets execution enabled",
+      "Domain states (player/team/overall)",
       "Games", "Player props rows", "Team markets rows", "Live rows",
       "Evaluation refreshed UTC", "Evaluation window", "Evaluation latest resolved archive date", "Evaluation lag vs latest resolved (days)",
       "Live In-Game Enabled", "Live Games On Schedule", "Live Games Simulated", "Late Live Prop Refresh",
       "Late Active-Slate Prop Refresh",
       "Best recommendations",
-      "Scoring completed UTC", "Render reference UTC",
+      "Scoring completed UTC", "Lines fetched UTC", "Lines refetched UTC",
+      "Line timing mode", "Line repricer rows (updated/attempted)", "Line repricer unmatched",
+      "Render reference UTC",
       "Meta status", "Meta note"
     ),
     value = c(
@@ -2795,6 +3394,17 @@ render_nba_latest_html <- function(results,
       ),
       ifelse(isTRUE(render_meta$execution_enabled), "yes", "no"),
       ifelse(isTRUE(render_meta$staking_enabled), "yes", "no"),
+      ifelse(isTRUE(render_meta$execution_enabled_player_props %||% publish_policy$execution_enabled_player_props %||% render_meta$execution_enabled), "yes", "no"),
+      ifelse(isTRUE(render_meta$execution_enabled_team_markets %||% publish_policy$execution_enabled_team_markets %||% render_meta$execution_enabled), "yes", "no"),
+      {
+        ds <- publish_policy$domain_states %||% render_meta$domain_states %||% list()
+        sprintf(
+          "%s / %s / %s",
+          as.character(ds$player_props %||% NA_character_),
+          as.character(ds$team_markets %||% NA_character_),
+          as.character(ds$overall %||% render_meta$publish_state %||% publish_state)
+        )
+      },
       as.character(render_meta$games %||% n_games),
       as.character(render_meta$player_props_rows %||% nrow(player_table_non_live)),
       as.character(render_meta$team_markets_rows %||% nrow(team_table_non_live)),
@@ -2814,6 +3424,15 @@ render_nba_latest_html <- function(results,
       as.character(live_ingame_meta$late_active_prop_refresh_message %||% ""),
       as.character(nrow(best_recs)),
       as.character(render_meta$score_completed_utc %||% NA_character_),
+      as.character(render_meta$lines_fetch_ts_utc %||% NA_character_),
+      as.character(render_meta$lines_refetch_ts_utc %||% NA_character_),
+      as.character(render_meta$line_timing_mode %||% "single_stage_snapshot"),
+      sprintf(
+        "%d/%d",
+        as.integer(render_meta$line_reprice_rows_updated %||% 0L),
+        as.integer(render_meta$line_reprice_rows_attempted %||% 0L)
+      ),
+      as.character(as.integer(render_meta$line_reprice_rows_unmatched %||% 0L)),
       format(render_ref_time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
       ifelse(isTRUE(meta_missing), "missing (fail-closed)", "ok"),
       as.character(render_meta$meta_note %||% "")
@@ -2898,9 +3517,102 @@ render_nba_latest_html <- function(results,
     policy_dq_tbl
   )
 
+  coverage_by_game_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(publish_policy$coverage_by_game %||% tibble())))
+  prop_cov <- results$prop_market_coverage %||% list()
+  coverage_source_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(prop_cov$source_breakdown %||% tibble())))
+  coverage_book_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(prop_cov$book_breakdown %||% tibble())))
+  coverage_backfill_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(prop_cov$backfilled_by_source %||% tibble())))
+  compat_report <- results$compatibility_report %||% publish_policy$compatibility_report %||% list(
+    game_metrics = tibble(),
+    side_mix_metrics = tibble(),
+    baseline_stats = tibble()
+  )
+  compat_summary <- publish_policy$compatibility_summary %||% render_meta$compatibility_summary %||% list()
+  compat_game_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(compat_report$game_metrics %||% tibble())))
+  compat_side_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(compat_report$side_mix_metrics %||% tibble())))
+  compat_base_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(compat_report$baseline_stats %||% tibble())))
+  cov_num <- if (nrow(as_tibble(publish_policy$coverage_by_game %||% tibble())) > 0 &&
+                 "required_complete" %in% names(as_tibble(publish_policy$coverage_by_game %||% tibble()))) {
+    suppressWarnings(as.integer(sum(as.logical(as_tibble(publish_policy$coverage_by_game %||% tibble())$required_complete), na.rm = TRUE)))
+  } else {
+    NA_integer_
+  }
+  cov_den <- if (nrow(as_tibble(publish_policy$coverage_by_game %||% tibble())) > 0) {
+    suppressWarnings(as.integer(nrow(as_tibble(publish_policy$coverage_by_game %||% tibble())))
+    )
+  } else {
+    NA_integer_
+  }
+  cov_pct <- if (!is.na(cov_num) && !is.na(cov_den) && cov_den > 0) cov_num / cov_den else NA_real_
+  coverage_summary_tbl <- tibble(
+    metric = c(
+      "Denominator definition",
+      "Numerator definition",
+      "Gate fraction",
+      "Gate coverage",
+      "Required player stats",
+      "Backfilled rows total"
+    ),
+    value = c(
+      "Non-live scheduled games in publish coverage_by_game.",
+      "Games with required_complete=TRUE (required markets + primary book).",
+      ifelse(!is.na(cov_num) && !is.na(cov_den), sprintf("%d/%d", cov_num, cov_den), "NA"),
+      ifelse(!is.na(cov_pct), sprintf("%.1f%%", cov_pct * 100), "NA"),
+      {
+        req <- as.character(prop_cov$required_stats %||% c("points", "rebounds", "assists"))
+        req <- req[!is.na(req) & nzchar(req)]
+        ifelse(length(req) > 0, paste(req, collapse = ","), "points,rebounds,assists")
+      },
+      as.character(as.integer(prop_cov$backfilled_rows_total %||% 0L))
+    )
+  )
+  runtime_stage_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(results$runtime_timing_table %||% tibble())))
+  if (nrow(runtime_stage_tbl) > 0 && all(c("stage", "elapsed_sec") %in% names(runtime_stage_tbl))) {
+    runtime_stage_tbl <- runtime_stage_tbl %>%
+      mutate(
+        elapsed_sec = suppressWarnings(as.numeric(elapsed_sec)),
+        elapsed_sec = ifelse(is.finite(elapsed_sec), round(elapsed_sec, 3), NA_real_)
+      ) %>%
+      arrange(desc(elapsed_sec))
+  }
+  line_diag_tbl <- .sanitize_unknown_strings(.strip_id_cols(as_tibble(results$line_reprice_diagnostics %||% tibble())))
+  line_move <- render_meta$line_movement_summary %||% list()
+  line_move_tbl <- tibble(
+    metric = c(
+      "Rows compared",
+      "Mean delta line",
+      "Mean absolute delta line",
+      "Mean delta over odds",
+      "Mean delta under odds",
+      "Mean delta implied prob over",
+      "EV sign flips",
+      "Team rows updated/attempted",
+      "Team rows unmatched"
+    ),
+    value = c(
+      as.character(as.integer(line_move$rows_compared %||% 0L)),
+      sprintf("%.4f", suppressWarnings(as.numeric(line_move$delta_line_mean %||% NA_real_))),
+      sprintf("%.4f", suppressWarnings(as.numeric(line_move$delta_line_abs_mean %||% NA_real_))),
+      sprintf("%.4f", suppressWarnings(as.numeric(line_move$delta_over_odds_mean %||% NA_real_))),
+      sprintf("%.4f", suppressWarnings(as.numeric(line_move$delta_under_odds_mean %||% NA_real_))),
+      sprintf("%.6f", suppressWarnings(as.numeric(line_move$delta_implied_prob_over_mean %||% NA_real_))),
+      as.character(as.integer(line_move$ev_sign_flips %||% 0L)),
+      sprintf(
+        "%d/%d",
+        as.integer(line_move$team_rows_updated %||% 0L),
+        as.integer(line_move$team_rows_attempted %||% 0L)
+      ),
+      as.character(as.integer(line_move$team_rows_unmatched %||% 0L))
+    )
+  ) %>% .sanitize_unknown_strings()
+
   stats_bundle <- if (exists("build_statistics_panel_data", mode = "function")) {
     tryCatch(
-      build_statistics_panel_data(results = results, run_date = run_date),
+      build_statistics_panel_data(
+        results = results,
+        run_date = run_date,
+        preloaded_logs = results$shared_player_logs %||% results$player_logs %||% NULL
+      ),
       error = function(e) {
         tibble_msg <- tibble(metric = "Statistics error", value = conditionMessage(e))
         list(details = tibble_msg, summary = tibble(), by_stat = tibble(), kfold = tibble(), anova = tibble(), ttest = tibble())
@@ -2997,6 +3709,57 @@ render_nba_latest_html <- function(results,
     team_q_blockers_tbl <- tibble()
   }
 
+  .pull_stats_summary_metric <- function(tbl, metric_name) {
+    tt <- as_tibble(tbl %||% tibble())
+    if (!all(c("metric", "value") %in% names(tt))) return(NA_real_)
+    idx <- which(tolower(trimws(as.character(tt$metric))) == tolower(trimws(as.character(metric_name))))
+    if (length(idx) < 1) return(NA_real_)
+    suppressWarnings(as.numeric(tt$value[[idx[[1]]]]))
+  }
+
+  .fmt_delta <- function(x) {
+    x <- suppressWarnings(as.numeric(x))
+    if (!is.finite(x)) return(NA_character_)
+    sprintf("%.6f", x)
+  }
+
+  cross_tab_accuracy_tbl <- tibble()
+  cross_tab_note <- paste0(
+    "<div class=\"empty-state\">Backtesting accuracy note: Statistics and Overall Accuracy now use the same resolved non-push walk-forward outcomes and published probability semantics (player rows prefer prob_over_recal; team rows prefer blended_prob_over). ",
+    "Similarities should be close on Directional Accuracy, Brier, and LogLoss; differences usually come from display scope (Statistics = latest-file aggregate/by-stat diagnostics, Overall = cumulative trend, side monitor, and game-level detail).</div>"
+  )
+  stats_resolved_n <- .pull_stats_summary_metric(stats_summary_tbl, "Resolved outcomes")
+  overall_resolved_n <- suppressWarnings(as.numeric(cumulative_payload$resolved_rows %||% NA_real_))
+  if (isTRUE(has_cumulative) && nrow(cum_summary_tbl) > 0) {
+    if ("stat_type" %in% names(cum_summary_tbl)) {
+      overall_row <- cum_summary_tbl %>%
+        mutate(.stat_type = tolower(as.character(stat_type))) %>%
+        filter(.stat_type == "overall") %>%
+        slice_head(n = 1)
+    } else {
+      overall_row <- tibble()
+    }
+    if (nrow(overall_row) > 0) {
+      stat_acc <- .pull_stats_summary_metric(stats_summary_tbl, "Accuracy")
+      stat_brier <- .pull_stats_summary_metric(stats_summary_tbl, "Brier score")
+      stat_logloss <- .pull_stats_summary_metric(stats_summary_tbl, "Log loss")
+      overall_acc <- suppressWarnings(as.numeric(overall_row$directional_accuracy[[1]]))
+      overall_brier <- suppressWarnings(as.numeric(overall_row$brier[[1]]))
+      overall_logloss <- suppressWarnings(as.numeric(overall_row$logloss[[1]]))
+      cross_tab_accuracy_tbl <- tibble(
+        metric = c("Directional Accuracy", "Brier", "LogLoss", "Resolved rows"),
+        statistics_tab = c(stat_acc, stat_brier, stat_logloss, stats_resolved_n),
+        overall_accuracy_tab = c(overall_acc, overall_brier, overall_logloss, overall_resolved_n),
+        delta_stats_minus_overall = c(
+          .fmt_delta(stat_acc - overall_acc),
+          .fmt_delta(stat_brier - overall_brier),
+          .fmt_delta(stat_logloss - overall_logloss),
+          .fmt_delta(stats_resolved_n - overall_resolved_n)
+        )
+      )
+    }
+  }
+
   ## Build status line
   cum_status_line <- if (has_cumulative) {
     cum_as_of <- as.character(cumulative_payload$as_of_date %||% postgame_run_date %||% "")
@@ -3033,6 +3796,15 @@ render_nba_latest_html <- function(results,
     "<div class=\"panel-head\"><div class=\"panel-title\">Overall Accuracy Status</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search postgame summary\" oninput=\"filterScopedRows('postgame-summary-table', this.value)\"></div>",
     cum_status_line,
     eval_stamp_line,
+    cross_tab_note,
+    if (nrow(cross_tab_accuracy_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Cross-Tab Accuracy Consistency</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search consistency\" oninput=\"filterScopedRows('cross-tab-accuracy-overall-table', this.value)\"></div>",
+        .render_df_table_html(cross_tab_accuracy_tbl, "cross-tab-accuracy-overall-table", "Statistics vs Overall Accuracy (same resolved non-push backtest base)")
+      )
+    } else {
+      ""
+    },
     "<div class=\"empty-state\">Overall Accuracy is resolved-only (walk-forward backtest + archived outcomes). Live/in-progress games are excluded until final results are recorded; the current date may appear as a pending carry-forward row with zero resolved props.</div>",
     ## Cumulative summary by stat (Brier, logloss, directional accuracy)
     if (has_cumulative && nrow(cum_summary_tbl) > 0) {
@@ -3144,6 +3916,15 @@ render_nba_latest_html <- function(results,
   statistics_html <- paste0(
     "<div class=\"panel-head\"><div class=\"panel-title\">Statistics Metadata</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stats metadata\" oninput=\"filterScopedRows('stats-meta-table', this.value)\"></div>",
     .render_df_table_html(stats_details_tbl, "stats-meta-table", "Statistics Context"),
+    cross_tab_note,
+    if (nrow(cross_tab_accuracy_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Cross-Tab Accuracy Consistency</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search consistency\" oninput=\"filterScopedRows('cross-tab-accuracy-stats-table', this.value)\"></div>",
+        .render_df_table_html(cross_tab_accuracy_tbl, "cross-tab-accuracy-stats-table", "Statistics vs Overall Accuracy (same resolved non-push backtest base)")
+      )
+    } else {
+      ""
+    },
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Season Backtest Summary</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search summary\" oninput=\"filterScopedRows('stats-summary-table', this.value)\"></div>",
     .render_df_table_html(stats_summary_tbl, "stats-summary-table", "Backtest Accuracy and Calibration"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Backtest by Stat Type</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search stat metrics\" oninput=\"filterScopedRows('stats-by-stat-table', this.value)\"></div>",
@@ -3171,28 +3952,19 @@ render_nba_latest_html <- function(results,
     "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"/>",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>",
     "<title>NBA Latest Monte Carlo</title>",
-    "<style>",
-    ":root{--bg:#f4f6f8;--panel:#fff;--text:#13161b;--muted:#5f6977;--line:#d5dbe3;--accent:#0f172a;--accent-soft:#eef3ff;--ok:#0a7a3d;--warn:#9b6a00;--bad:#a61124;}",
-    "*{box-sizing:border-box;}body{margin:0;background:var(--bg);color:var(--text);font-family:'Segoe UI',Tahoma,Arial,sans-serif;}",
-    ".shell{max-width:1500px;margin:0 auto;padding:16px;} .header{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;}",
-    ".title{margin:0;font-size:24px;font-weight:700;} .meta{color:var(--muted);font-size:13px;margin-top:6px;}",
-    ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:14px;} .kpi{background:var(--accent-soft);border:1px solid var(--line);border-radius:10px;padding:10px;}",
-    ".k{font-size:12px;color:var(--muted);} .v{font-size:19px;font-weight:700;margin-top:2px;}",
-    ".tabs{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;} .tab{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 12px;cursor:pointer;color:var(--muted);} .tab.active{background:var(--accent);color:#fff;border-color:var(--accent);}",
-    ".panel{display:none;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:12px;} .panel.active{display:block;}",
-    ".panel-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center;margin-bottom:10px;} .panel-title{font-size:17px;font-weight:600;}",
-    ".panel-search{max-width:420px;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;}",
-    ".table-wrap{max-height:68vh;overflow:auto;border:1px solid var(--line);border-radius:10px;} .data-table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;background:#fff;}",
-    ".data-table th,.data-table td{padding:8px 10px;border-bottom:1px solid #edf1f5;white-space:nowrap;text-align:left;vertical-align:top;} .data-table th{position:sticky;top:0;background:#f9fbfd;z-index:2;cursor:pointer;border-bottom:1px solid var(--line);}",
-    ".data-table th[data-type='num'],.data-table td[data-sort]{text-align:right;} .data-table tr:hover td{background:#fafcff;}",
-    ".truncate{display:inline-block;max-width:280px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;}",
-    ".table-title{font-weight:600;font-size:14px;margin:0 0 8px 0;} .empty-state{color:var(--muted);font-size:13px;padding:10px 2px;}",
-    ".method-block h3,.method-block h4{margin:8px 0;} .foot{font-size:12px;color:var(--muted);margin-top:12px;}",
-    "@media (max-width:1050px){.kpis{grid-template-columns:repeat(2,minmax(120px,1fr));}.truncate{max-width:180px;}}",
-    "</style></head><body><div class=\"shell\">",
+    "<style>", .render_site_css("pregame"), .render_phase3_css(), "</style></head><body class=\"mode-pregame auto-theme\"><div class=\"shell\">",
     "<section class=\"header\">",
-    "<h1 class=\"title\">NBA Latest Monte Carlo</h1>",
+    "<div class=\"hero\"><div>",
+    "<h1 class=\"title\">",
+    .render_live_health_indicator(results$live_health),
+    "NBA Latest Monte Carlo</h1>",
     "<div class=\"meta\">Single latest artifact (overwrite) | ", .escape_html(run_ts), " | Model ", .escape_html(model_hash), "</div>",
+    "</div><div class=\"meta\">",
+    "<div>Run Date: ", .escape_html(as.character(run_date)), "</div>",
+    "<div>Publish: <span class=\"state-badge state-", .escape_html(publish_state), "\">State ", .escape_html(publish_state), "</span></div>",
+    "<div>Execution ", ifelse(execution_enabled, "ON", "OFF"), " | Staking ", ifelse(staking_enabled, "ON", "OFF"), "</div>",
+    "<button type=\"button\" id=\"theme-toggle-btn\" class=\"theme-toggle\">Dark Mode</button>",
+    "</div></div>",
     if (isTRUE(meta_missing)) {
       "<div class=\"empty-state\" style=\"color:var(--bad);font-weight:600;\">Run metadata missing in results payload. UI rendered fail-closed (State C, execution OFF).</div>"
     } else "",
@@ -3202,8 +3974,9 @@ render_nba_latest_html <- function(results,
     "<div class=\"kpi\"><div class=\"k\">Team Markets</div><div class=\"v\">", nrow(team_table_non_live), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Live Rows</div><div class=\"v\">", nrow(live_table), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Validation</div><div class=\"v\">", if (validation$ok) "PASS" else "FAIL", "</div></div>",
-    "<div class=\"kpi\"><div class=\"k\">Publish</div><div class=\"v\">", .escape_html(publish_state), "</div></div>",
+    "<div class=\"kpi\"><div class=\"k\">Publish</div><div class=\"v\"><span class=\"state-badge state-", .escape_html(publish_state), "\">State ", .escape_html(publish_state), "</span></div></div>",
     "<div class=\"kpi\"><div class=\"k\">Execution</div><div class=\"v\">", ifelse(execution_enabled, "ON", "OFF"), "</div></div>",
+    "<div class=\"kpi\"><div class=\"k\">Staking</div><div class=\"v\">", ifelse(staking_enabled, "ON", "OFF"), "</div></div>",
     "</div></section>",
     "<nav class=\"tabs\">",
     "<button type=\"button\" class=\"tab active\" data-panel=\"player-props\" onclick=\"switchTab(this,event)\">Player Props</button>",
@@ -3302,6 +4075,71 @@ render_nba_latest_html <- function(results,
     .render_df_table_html(metadata_tbl, "metadata-table", "Run Metadata"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Freshness</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search freshness\" oninput=\"filterScopedRows('freshness-table', this.value)\"></div>",
     .render_df_table_html(freshness_tbl, "freshness-table", "Data Freshness"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Coverage Breakdown</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search coverage summary\" oninput=\"filterScopedRows('coverage-summary-table', this.value)\"></div>",
+    .render_df_table_html(coverage_summary_tbl, "coverage-summary-table", "Publish Gate Coverage Definitions and Totals"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Coverage By Game</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search games\" oninput=\"filterScopedRows('coverage-game-table', this.value)\"></div>",
+    if (nrow(coverage_by_game_tbl) > 0) {
+      .render_df_table_html(coverage_by_game_tbl, "coverage-game-table", "Per-game required market completeness (publish-policy denominator scope)")
+    } else {
+      "<div class=\"empty-state\">No coverage-by-game rows available.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Prop Coverage by Source</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search sources\" oninput=\"filterScopedRows('coverage-source-table', this.value)\"></div>",
+    if (nrow(coverage_source_tbl) > 0) {
+      .render_df_table_html(coverage_source_tbl, "coverage-source-table", "Prop rows by source used in this run")
+    } else {
+      "<div class=\"empty-state\">No source coverage rows available.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Prop Coverage by Book</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search books\" oninput=\"filterScopedRows('coverage-book-table', this.value)\"></div>",
+    if (nrow(coverage_book_tbl) > 0) {
+      .render_df_table_html(coverage_book_tbl, "coverage-book-table", "Prop rows by normalized bookmaker")
+    } else {
+      "<div class=\"empty-state\">No bookmaker coverage rows available.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Supplement Backfill</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search backfill\" oninput=\"filterScopedRows('coverage-backfill-table', this.value)\"></div>",
+    if (nrow(coverage_backfill_tbl) > 0) {
+      .render_df_table_html(coverage_backfill_tbl, "coverage-backfill-table", "Rows added via deterministic prop supplement merge")
+    } else {
+      "<div class=\"empty-state\">No supplement backfill rows recorded for this run.</div>"
+    },
+    if (nzchar(as.character(compat_summary$message %||% ""))) {
+      paste0("<div class=\"empty-state\">Compatibility summary: ", .escape_html(as.character(compat_summary$message)), "</div>")
+    } else {
+      ""
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Team/Player Compatibility</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search compatibility\" oninput=\"filterScopedRows('compatibility-game-table', this.value)\"></div>",
+    if (nrow(compat_game_tbl) > 0) {
+      .render_df_table_html(compat_game_tbl, "compatibility-game-table", "Per-game compatibility metrics (player aggregation vs team market line context)")
+    } else {
+      "<div class=\"empty-state\">No compatibility game metrics available for this run.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Compatibility Side-Mix Monitor</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search side mix\" oninput=\"filterScopedRows('compatibility-side-table', this.value)\"></div>",
+    if (nrow(compat_side_tbl) > 0) {
+      .render_df_table_html(compat_side_tbl, "compatibility-side-table", "Current side mix vs resolved lookback baseline (advisory, no forced balancing)")
+    } else {
+      "<div class=\"empty-state\">No compatibility side-mix diagnostics available.</div>"
+    },
+    if (nrow(compat_base_tbl) > 0) {
+      paste0(
+        "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Compatibility Baseline Stats</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search baseline stats\" oninput=\"filterScopedRows('compatibility-baseline-table', this.value)\"></div>",
+        .render_df_table_html(compat_base_tbl, "compatibility-baseline-table", "Resolved walk-forward baseline used for adaptive compatibility diagnostics")
+      )
+    } else {
+      ""
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Line Movement Summary</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search line movement\" oninput=\"filterScopedRows('line-move-summary-table', this.value)\"></div>",
+    .render_df_table_html(line_move_tbl, "line-move-summary-table", "Two-stage repricing deltas and EV sign-flip diagnostics"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Line Reprice Diagnostics</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search repricing rows\" oninput=\"filterScopedRows('line-reprice-diagnostics-table', this.value)\"></div>",
+    if (nrow(line_diag_tbl) > 0) {
+      .render_df_table_html(line_diag_tbl, "line-reprice-diagnostics-table", "Row-level old vs refreshed line/odds/probability deltas")
+    } else {
+      "<div class=\"empty-state\">No line repricing diagnostics available for this run.</div>"
+    },
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Runtime Stage Timings</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search runtime timings\" oninput=\"filterScopedRows('runtime-stage-table', this.value)\"></div>",
+    if (nrow(runtime_stage_tbl) > 0) {
+      .render_df_table_html(runtime_stage_tbl, "runtime-stage-table", "Stage elapsed seconds (run-day orchestration + score-phase telemetry)")
+    } else {
+      "<div class=\"empty-state\">No runtime stage timing rows available.</div>"
+    },
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Quality Notes</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search quality notes\" oninput=\"filterScopedRows('dq-table', this.value)\"></div>",
     .render_df_table_html(data_quality_tbl, "dq-table", "Quality Notes"),
     "</section>",

@@ -21,6 +21,12 @@ if (!file.exists(file.path(project_root, "config.R"))) {
   }
 }
 
+## Test run mode: set NBA_TEST_FAST_ONLY=true to skip slow integration tests
+NBA_TEST_FAST_ONLY <- identical(
+  tolower(trimws(Sys.getenv("NBA_TEST_FAST_ONLY", "false"))),
+  "true"
+)
+
 ## Source config (suppress interactive output)
 options(nba_sim.show_config = FALSE)
 tryCatch(source(file.path(project_root, "config.R")), error = function(e) {
@@ -145,8 +151,17 @@ tryCatch(source(file.path(project_root, "R", "postgame_accuracy.R")), error = fu
 tryCatch(source(file.path(project_root, "R", "statistics_report.R")), error = function(e) {
   message("Could not source statistics_report.R: ", conditionMessage(e))
 })
+tryCatch(source(file.path(project_root, "R", "probability_contract.R")), error = function(e) {
+  message("Could not source probability_contract.R: ", conditionMessage(e))
+})
 tryCatch(source(file.path(project_root, "R", "publish_policy.R")), error = function(e) {
   message("Could not source publish_policy.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "market_compatibility.R")), error = function(e) {
+  message("Could not source market_compatibility.R: ", conditionMessage(e))
+})
+tryCatch(source(file.path(project_root, "R", "pregame_line_timing.R")), error = function(e) {
+  message("Could not source pregame_line_timing.R: ", conditionMessage(e))
 })
 
 ## Source prop odds API module
@@ -167,7 +182,4 @@ tryCatch(source(file.path(project_root, "R", "providers", "provider_nba_official
   message("Could not source provider_nba_official.R: ", conditionMessage(e))
 })
 
-## Source synthetic historical provider
-tryCatch(source(file.path(project_root, "R", "providers", "provider_synthetic_history.R")), error = function(e) {
-  message("Could not source provider_synthetic_history.R: ", conditionMessage(e))
-})
+## NOTE: provider_synthetic_history.R removed (synthetic data purged Sprint 6; dead code)

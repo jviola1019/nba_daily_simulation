@@ -10,6 +10,9 @@ suppressWarnings(suppressPackageStartupMessages({
 }))
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
+if (!exists("resolve_published_probability_contract", mode = "function") && file.exists(file.path("R", "probability_contract.R"))) {
+  source(file.path("R", "probability_contract.R"))
+}
 
 postgame_bool_env <- function(name, default = FALSE) {
   raw <- Sys.getenv(name, unset = ifelse(isTRUE(default), "true", "false"))
@@ -292,6 +295,13 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
     if (!"market_prob_over" %in% names(pp)) pp$market_prob_over <- NA_real_
     if (!"final_market_prob_over" %in% names(pp)) pp$final_market_prob_over <- NA_real_
     if (!"research_pending_shrinkage_target" %in% names(pp)) pp$research_pending_shrinkage_target <- NA_real_
+    if (exists("apply_published_probability_contract", mode = "function")) {
+      pp <- tryCatch(
+        apply_published_probability_contract(pp, domain = "player_props", context = "postgame_extract_player_projection_snapshot"),
+        error = function(e) pp
+      )
+    }
+    if (!"published_prob_over" %in% names(pp)) pp$published_prob_over <- NA_real_
 
     sums <- as_tibble(g$summaries %||% tibble())
     if (nrow(sums) > 0) {
@@ -350,7 +360,7 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
         line = suppressWarnings(as.numeric(line)),
         model_prob_over_raw = suppressWarnings(as.numeric(prob_over)),
         model_prob_over_cal = suppressWarnings(as.numeric(prob_over_cal)),
-        model_prob_over_final = suppressWarnings(as.numeric(dplyr::coalesce(prob_over_recal, blended_prob_over, prob_over_cal, prob_over))),
+        model_prob_over_final = suppressWarnings(as.numeric(dplyr::coalesce(published_prob_over, prob_over_recal, blended_prob_over, prob_over_cal, prob_over))),
         market_prob_over = suppressWarnings(as.numeric(market_prob_over)),
         market_prob_over_final = suppressWarnings(as.numeric(dplyr::coalesce(final_market_prob_over, market_prob_over))),
         market_odds_over = suppressWarnings(as.numeric(over_odds)),
@@ -653,12 +663,14 @@ postgame_check_finals <- function(run_date, schedule_tbl = NULL, timezone = if (
   list(all_final = isTRUE(all_final), pending = !isTRUE(all_final), n_games = as.integer(n_games), n_final = as.integer(n_final), after_cutoff = isTRUE(after_cutoff), message = msg, schedule = sch)
 }
 
-postgame_load_player_actuals <- function(run_date) {
+postgame_load_player_actuals <- function(run_date, preloaded_logs = NULL) {
   d <- as.Date(run_date)
   start_d <- as.Date(d - 1L)
   end_d <- as.Date(d + 1L)
   logs <- tibble()
-  if (exists("safe_load_player_logs", mode = "function")) {
+  if (!is.null(preloaded_logs) && is.data.frame(preloaded_logs) && nrow(preloaded_logs) > 0) {
+    logs <- as_tibble(preloaded_logs)
+  } else if (exists("safe_load_player_logs", mode = "function")) {
     logs <- tryCatch(as_tibble(safe_load_player_logs(start_date = start_d, end_date = end_d, force_refresh = FALSE)), error = function(e) tibble())
   } else if (exists("provider_fetch_player_logs", mode = "function")) {
     logs <- tryCatch(as_tibble(provider_fetch_player_logs(start_d, end_d, preferred = c("nba_official", "cache", "balldontlie"))$data %||% tibble()), error = function(e) tibble())
@@ -686,7 +698,7 @@ postgame_load_player_actuals <- function(run_date) {
     mutate(stat_type = tolower(as.character(stat_type)))
 }
 
-postgame_team_actuals_from_schedule <- function(schedule_tbl, run_date) {
+postgame_team_actuals_from_schedule <- function(schedule_tbl, run_date, preloaded_logs = NULL) {
   d <- as.Date(run_date)
   sch <- as_tibble(schedule_tbl %||% tibble())
   if (nrow(sch) == 0) return(tibble())
@@ -705,11 +717,17 @@ postgame_team_actuals_from_schedule <- function(schedule_tbl, run_date) {
     sch %>% transmute(slate_date = d, game_id, game_key, matchup, team_abbrev = away_team, opponent_abbrev = home_team, side = "away", actual_points = away_score, opponent_points = home_score)
   )
 
-  if (any(is.na(out$actual_points)) && exists("safe_load_player_logs", mode = "function")) {
-    logs <- tryCatch(
-      as_tibble(safe_load_player_logs(start_date = d - 1L, end_date = d + 1L, force_refresh = FALSE)),
-      error = function(e) tibble()
-    )
+  if (any(is.na(out$actual_points))) {
+    logs <- if (!is.null(preloaded_logs) && is.data.frame(preloaded_logs) && nrow(preloaded_logs) > 0) {
+      as_tibble(preloaded_logs)
+    } else if (exists("safe_load_player_logs", mode = "function")) {
+      tryCatch(
+        as_tibble(safe_load_player_logs(start_date = d - 1L, end_date = d + 1L, force_refresh = FALSE)),
+        error = function(e) tibble()
+      )
+    } else {
+      tibble()
+    }
     if (nrow(logs) > 0) {
       if (!"minutes" %in% names(logs)) logs$minutes <- NA_real_
       team_scores <- logs %>%
@@ -975,6 +993,19 @@ postgame_compute_extended_metrics <- function(pred, actual) {
   )
 }
 
+.compute_ev_balance <- function(df) {
+  if (nrow(df) == 0 || !all(c("model_prob_over_final", "market_prob_over_final") %in% names(df))) {
+    return(list(n_ev_over = 0L, n_ev_under = 0L, ev_balance_ratio = NA_real_))
+  }
+  mp <- df$model_prob_over_final
+  mk <- df$market_prob_over_final
+  valid <- !is.na(mp) & !is.na(mk)
+  n_over  <- sum(mp[valid] > mk[valid], na.rm = TRUE)
+  n_under <- sum(mp[valid] < mk[valid], na.rm = TRUE)
+  ratio   <- if (n_under > 0L) n_over / n_under else NA_real_
+  list(n_ev_over = as.integer(n_over), n_ev_under = as.integer(n_under), ev_balance_ratio = ratio)
+}
+
 postgame_build_summary <- function(player_resolved, team_resolved, final_state, thresholds) {
   pr <- as_tibble(player_resolved %||% tibble())
   tr <- as_tibble(team_resolved %||% tibble())
@@ -996,6 +1027,13 @@ postgame_build_summary <- function(player_resolved, team_resolved, final_state, 
       df$model_prob_over_final,
       df$actual_over
     )
+
+    ## Per-stat EV balance: count of +EV over vs +EV under recommendations.
+    ## +EV over: model_prob_over_final > market_prob_over_final
+    ## +EV under: (1 - model_prob_over_final) > (1 - market_prob_over_final)
+    ##          i.e. model_prob_over_final < market_prob_over_final
+    ev_bal <- .compute_ev_balance(df)
+
     base %>% mutate(
       scope = scope_name,
       ece = ext$ece,
@@ -1004,7 +1042,10 @@ postgame_build_summary <- function(player_resolved, team_resolved, final_state, 
       cal_slope = ext$cal_slope,
       cal_intercept = ext$cal_intercept,
       sharp_reliability = ext$sharp_reliability,
-      sharp_resolution = ext$sharp_resolution
+      sharp_resolution = ext$sharp_resolution,
+      n_ev_over = ev_bal$n_ev_over,
+      n_ev_under = ev_bal$n_ev_under,
+      ev_balance_ratio = ev_bal$ev_balance_ratio
     )
   }
 
@@ -1219,13 +1260,27 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     rep(ifelse("market_type" %in% names(resolved) & !("player_id" %in% names(resolved)), "team_markets", "player_props"), nrow(resolved))
   }
   is_team_domain <- grepl("^team", projection_domain)
+  resolved_contract <- if (exists("resolve_published_probability_contract", mode = "function")) {
+    tryCatch(
+      resolve_published_probability_contract(
+        df = resolved,
+        domain = projection_domain,
+        context = "postgame_cumulative_from_backtest"
+      ),
+      error = function(e) NULL
+    )
+  } else {
+    NULL
+  }
   pred_props <- dplyr::coalesce(
+    if (!is.null(resolved_contract)) suppressWarnings(as.numeric(resolved_contract$prob)) else NA_real_,
     if ("prob_over_recal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_recal)) else NA_real_,
     if ("blended_prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$blended_prob_over)) else NA_real_,
     if ("prob_over_cal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_cal)) else NA_real_,
     if ("prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over)) else NA_real_
   )
   pred_team_published <- dplyr::coalesce(
+    if (!is.null(resolved_contract)) suppressWarnings(as.numeric(resolved_contract$prob)) else NA_real_,
     if ("blended_prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$blended_prob_over)) else NA_real_,
     if ("prob_over_cal" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over_cal)) else NA_real_,
     if ("prob_over" %in% names(resolved)) suppressWarnings(as.numeric(resolved$prob_over)) else NA_real_,
@@ -1859,7 +1914,8 @@ postgame_process_run <- function(results_payload,
                                  output_dir = "output",
                                  keep_history = NULL,
                                  history_retention = NULL,
-                                 force_resolve = FALSE) {
+                                 force_resolve = FALSE,
+                                 preloaded_logs = NULL) {
   run_date <- as.Date(run_date)
   if (is.null(keep_history)) keep_history <- postgame_bool_env("KEEP_HISTORY", FALSE)
   if (is.null(history_retention)) history_retention <- postgame_int_env("HISTORY_RETENTION", 200L, min_value = 1L)
@@ -1945,8 +2001,8 @@ postgame_process_run <- function(results_payload,
     )
     out
   } else {
-    actual_players <- postgame_load_player_actuals(run_date)
-    actual_teams <- postgame_team_actuals_from_schedule(final_state$schedule, run_date)
+    actual_players <- postgame_load_player_actuals(run_date, preloaded_logs = preloaded_logs)
+    actual_teams <- postgame_team_actuals_from_schedule(final_state$schedule, run_date, preloaded_logs = preloaded_logs)
     player_resolved <- postgame_resolve_player_accuracy(player_proj, actual_players, run_date)
     team_resolved <- postgame_resolve_team_accuracy(team_proj, actual_teams)
     postgame_build_outputs_from_resolved(
@@ -2036,8 +2092,8 @@ postgame_run_for_date <- function(run_date,
     )
     out
   } else {
-    actual_players <- postgame_load_player_actuals(run_date)
-    actual_teams <- postgame_team_actuals_from_schedule(final_state$schedule, run_date)
+    actual_players <- postgame_load_player_actuals(run_date, preloaded_logs = preloaded_logs)
+    actual_teams <- postgame_team_actuals_from_schedule(final_state$schedule, run_date, preloaded_logs = preloaded_logs)
     player_resolved <- postgame_resolve_player_accuracy(player_proj, actual_players, run_date)
     team_resolved <- postgame_resolve_team_accuracy(team_proj, actual_teams)
     postgame_build_outputs_from_resolved(

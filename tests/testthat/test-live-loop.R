@@ -81,6 +81,19 @@ test_that("run_live_loop_once is overwrite-only and uses live scoring contract",
   expect_gte(length(renderer_calls), 2L)
   expect_true(any(vapply(renderer_calls, function(x) isTRUE(x$has_timing), logical(1))))
   expect_equal(sort(list.files(td)), sort(c("live_latest.html", "live_loop_latest.log")))
+  expect_true(nzchar(as.character(res1$results$publish_state %||% "")))
+  expect_true(!is.null(res1$results$execution_enabled))
+  expect_true(!is.null(res1$results$staking_enabled))
+  expect_true(!is.null(res1$results$meta$publish_state))
+  expect_true(!is.null(res1$results$meta$execution_enabled))
+  expect_true(!is.null(res1$results$meta$staking_enabled))
+  log_txt <- paste(readLines(file.path(td, "live_loop_latest.log"), warn = FALSE), collapse = "\n")
+  expect_true(grepl("publish_state=", log_txt, fixed = TRUE))
+  expect_true(grepl("execution_enabled=", log_txt, fixed = TRUE))
+  expect_true(grepl("execution_enabled_player_props=", log_txt, fixed = TRUE))
+  expect_true(grepl("execution_enabled_team_markets=", log_txt, fixed = TRUE))
+  expect_true(grepl("live_backtest_meta_source=", log_txt, fixed = TRUE))
+  expect_true(grepl("staking_enabled=", log_txt, fixed = TRUE))
   expect_true(is.list(res1))
   expect_true(is.list(res2))
 })
@@ -173,10 +186,24 @@ test_that("render_live_latest_html emits timing split and skew diagnostic panels
     results = list(g1 = game),
     schedule = tibble::tibble(game_id = "g1", is_live = TRUE),
     live_ingame_meta = list(enabled = TRUE, live_games_on_schedule = 1L, live_games_simulated = 1L, late_prop_refresh_rows = 1L, late_prop_refresh_message = "ok"),
+    publish_policy = list(
+      state = "B",
+      execution_enabled = FALSE,
+      staking_enabled = FALSE,
+      recommendations_enabled = FALSE,
+      governance_rows = tibble::tibble(metric = c("Publish state", "Execution enabled"), value = c("B", "no")),
+      dq_rows = tibble::tibble(severity = "critical", category = "coverage", message = "Coverage gate failed")
+    ),
+    publish_state = "B",
+    execution_enabled = FALSE,
+    staking_enabled = FALSE,
     live_loop_timing = tibble::tibble(step = c("score_live", "render_live_html", "cycle_total"), elapsed_sec = c(1.2, 0.3, 1.5)),
     meta = list(
       run_timestamp_utc = "2026-02-24T20:06:00Z",
-      score_completed_utc = "2026-02-24T20:05:30Z"
+      score_completed_utc = "2026-02-24T20:05:30Z",
+      publish_state = "B",
+      execution_enabled = FALSE,
+      staking_enabled = FALSE
     )
   )
 
@@ -190,6 +217,12 @@ test_that("render_live_latest_html emits timing split and skew diagnostic panels
   expect_true(grepl("Live Model vs Market Gap Buckets", html, fixed = TRUE))
   expect_true(grepl("Live Freshness Split", html, fixed = TRUE))
   expect_true(grepl("Feed Age vs Pipeline Latency", html, fixed = TRUE))
+  expect_true(grepl("Live Governance", html, fixed = TRUE))
+  expect_true(grepl("Live Domain States", html, fixed = TRUE))
+  expect_true(grepl("Team/Player Compatibility", html, fixed = TRUE))
+  expect_true(grepl("Publish state", html, fixed = TRUE))
+  expect_true(grepl("Execution enabled", html, fixed = TRUE))
+  expect_true(grepl("Data Quality Diagnostics", html, fixed = TRUE))
   expect_true(grepl("id=\"live-table\"", html, fixed = TRUE))
 
   doc <- xml2::read_html(html)
@@ -357,4 +390,196 @@ test_that("run_live_loop_once reuses bounded runtime heavy context cache when sc
   log_txt <- paste(readLines(file.path(td, "live_loop_latest.log"), warn = FALSE), collapse = "\n")
   expect_true(grepl("heavy_context_cache_hit=TRUE", log_txt, fixed = TRUE))
   expect_true(grepl("scoring_scope=only_live_games", log_txt, fixed = TRUE))
+})
+
+test_that("run_live_loop_once completes within wall-clock budget on fixture scorer", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists("run_live_loop_once", mode = "function"))
+
+  td <- tempfile("live_loop_budget_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  out_html <- file.path(td, "live_latest.html")
+
+  RUNTIME_BUDGET_SEC <- 5.0
+  fake_scorer <- function(date, n_sim, force_refresh, live_mode, hide_finished, ...) {
+    list(
+      results = list(),
+      schedule = data.frame(game_id = "g1", is_live = TRUE, stringsAsFactors = FALSE),
+      live_market_table = data.frame(x = 1, stringsAsFactors = FALSE),
+      live_ingame_meta = list(live_games_on_schedule = 1L, live_games_simulated = 1L,
+                              late_prop_refresh_rows = 0L, late_prop_refresh_message = "stub"),
+      meta = list()
+    )
+  }
+  fake_renderer <- function(results, run_date, output_path, refresh_seconds) {
+    writeLines("<html><body>budget test</body></html>", output_path, useBytes = TRUE)
+    invisible(list(full = output_path))
+  }
+
+  t0 <- proc.time()
+  run_live_loop_once(
+    run_date = as.Date("2026-02-24"),
+    output_path = out_html,
+    scorer_fn = fake_scorer,
+    renderer_fn = fake_renderer,
+    quiet = TRUE
+  )
+  elapsed <- as.numeric((proc.time() - t0)[["elapsed"]])
+
+  expect_lt(elapsed, RUNTIME_BUDGET_SEC,
+    label = sprintf("live one-shot elapsed %.2fs exceeds budget %.1fs", elapsed, RUNTIME_BUDGET_SEC))
+})
+
+## ── Game Status Cache ────────────────────────────────────────────────────────
+
+test_that("game status cache returns cached data within TTL", {
+  skip_if_not(exists("load_official_game_status", mode = "function"))
+  skip_if_not(exists(".game_status_cache", mode = "environment"))
+
+  ## Clear cache.
+  .game_status_cache$data <- NULL
+  .game_status_cache$timestamp <- NULL
+  .game_status_cache$date <- NULL
+  on.exit({
+    .game_status_cache$data <- NULL
+    .game_status_cache$timestamp <- NULL
+    .game_status_cache$date <- NULL
+  }, add = TRUE)
+
+  ## Populate cache with synthetic data.
+  fake_status <- tibble::tibble(
+    event_id = "g1",
+    home_team = "Boston Celtics", away_team = "Miami Heat",
+    home_team_abbrev = "BOS", away_team_abbrev = "MIA",
+    commence_time_utc = NA_character_,
+    home_score = 55, away_score = 50,
+    period = 2L, clock_display = "5:00",
+    seconds_remaining = 1500, status_raw = "in_progress",
+    game_status = "in_progress", status_detail = "in_progress",
+    status_source = "nba_official_scoreboard",
+    status_updated_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    is_live = TRUE, is_final = FALSE,
+    .team_key = "BOS__MIA",
+    .source_rank = 1L
+  )
+  .game_status_cache$data <- fake_status
+  .game_status_cache$timestamp <- Sys.time()
+  .game_status_cache$date <- as.Date("2026-02-20")
+
+  ## Should return cached data immediately without network calls.
+  old_ttl <- if (exists("GAME_STATUS_CACHE_TTL_SECONDS")) GAME_STATUS_CACHE_TTL_SECONDS else NULL
+  GAME_STATUS_CACHE_TTL_SECONDS <<- 60
+  on.exit({
+    if (is.null(old_ttl)) suppressWarnings(rm("GAME_STATUS_CACHE_TTL_SECONDS", envir = .GlobalEnv))
+    else GAME_STATUS_CACHE_TTL_SECONDS <<- old_ttl
+  }, add = TRUE)
+
+  result <- load_official_game_status(date = as.Date("2026-02-20"))
+  expect_true(nrow(result) > 0)
+  expect_equal(result$event_id[[1]], "g1")
+})
+
+test_that("game status cache misses on different date", {
+  skip_if_not(exists("load_official_game_status", mode = "function"))
+  skip_if_not(exists(".game_status_cache", mode = "environment"))
+
+  .game_status_cache$data <- tibble::tibble(event_id = "old")
+  .game_status_cache$timestamp <- Sys.time()
+  .game_status_cache$date <- as.Date("2026-01-01")
+  on.exit({
+    .game_status_cache$data <- NULL
+    .game_status_cache$timestamp <- NULL
+    .game_status_cache$date <- NULL
+  }, add = TRUE)
+
+  ## Different date should bypass cache (returns empty since no network in tests).
+  result <- load_official_game_status(date = as.Date("2026-02-20"))
+  ## It won't have our fake "old" event_id since cache key (date) doesn't match.
+  if (nrow(result) > 0) {
+    expect_false(any(result$event_id == "old"))
+  }
+})
+
+## ── Live Boxscore Cache ──────────────────────────────────────────────────────
+
+test_that("boxscore cache env exists with entries list", {
+  skip_if_not(exists(".live_boxscore_cache", mode = "environment"))
+  expect_true(is.list(.live_boxscore_cache$entries))
+})
+
+## ── Team Markets Cache ───────────────────────────────────────────────────────
+
+test_that("team markets cache env exists with data/timestamp/key fields", {
+  skip_if_not(exists(".team_markets_cache", mode = "environment"))
+  expect_true(is.null(.team_markets_cache$data) || is.data.frame(.team_markets_cache$data))
+})
+
+## ── Single Render Call ───────────────────────────────────────────────────────
+
+test_that("run_live_loop_once calls renderer exactly once", {
+  state <- .source_live_loop_script_for_tests()
+  on.exit(.restore_live_loop_script_for_tests(state), add = TRUE)
+  skip_if_not(exists("run_live_loop_once", mode = "function"))
+
+  td <- tempfile("live_single_render_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  out_html <- file.path(td, "live_latest.html")
+
+  render_count <- 0L
+  fake_scorer <- function(date, n_sim, force_refresh, live_mode, hide_finished, ...) {
+    list(
+      results = list(),
+      schedule = data.frame(game_id = "g1", is_live = TRUE, stringsAsFactors = FALSE),
+      live_market_table = data.frame(x = 1, stringsAsFactors = FALSE),
+      live_ingame_meta = list(live_games_on_schedule = 1L, live_games_simulated = 1L,
+                              late_prop_refresh_rows = 0L, late_prop_refresh_message = "stub"),
+      meta = list()
+    )
+  }
+  counting_renderer <- function(results, run_date, output_path, refresh_seconds) {
+    render_count <<- render_count + 1L
+    writeLines("<html><body>render count test</body></html>", output_path, useBytes = TRUE)
+    invisible(list(full = output_path))
+  }
+
+  run_live_loop_once(
+    run_date = as.Date("2026-02-24"),
+    output_path = out_html,
+    scorer_fn = fake_scorer,
+    renderer_fn = counting_renderer,
+    quiet = TRUE
+  )
+
+  expect_equal(render_count, 1L, label = "renderer should be called exactly once per cycle")
+})
+
+## ── Config Validation ────────────────────────────────────────────────────────
+
+test_that("LIVE_SIMULATION_COUNT config is valid (>= 1000)", {
+  skip_if_not(exists("LIVE_SIMULATION_COUNT"))
+  expect_true(is.numeric(LIVE_SIMULATION_COUNT))
+  expect_gte(LIVE_SIMULATION_COUNT, 1000)
+})
+
+test_that("live cache TTL configs are valid non-negative numerics", {
+  skip_if_not(exists("TEAM_MARKETS_CACHE_TTL_SECONDS"))
+  expect_true(is.numeric(TEAM_MARKETS_CACHE_TTL_SECONDS))
+  expect_gte(TEAM_MARKETS_CACHE_TTL_SECONDS, 0)
+
+  skip_if_not(exists("GAME_STATUS_CACHE_TTL_SECONDS"))
+  expect_true(is.numeric(GAME_STATUS_CACHE_TTL_SECONDS))
+  expect_gte(GAME_STATUS_CACHE_TTL_SECONDS, 0)
+
+  skip_if_not(exists("LIVE_BOXSCORE_CACHE_TTL_SECONDS"))
+  expect_true(is.numeric(LIVE_BOXSCORE_CACHE_TTL_SECONDS))
+  expect_gte(LIVE_BOXSCORE_CACHE_TTL_SECONDS, 0)
+})
+
+test_that("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE is valid logical", {
+  skip_if_not(exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE"))
+  expect_true(is.logical(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE))
+  expect_length(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE, 1)
 })

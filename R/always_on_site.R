@@ -745,7 +745,16 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       postgame_status = postgame_status,
       postgame_message = postgame_message,
       postgame_run_date = postgame_run_date,
-      postgame_low_accuracy = isTRUE(postgame_low_accuracy)
+      postgame_low_accuracy = isTRUE(postgame_low_accuracy),
+      coverage_pct = as.numeric(policy$coverage_pct %||% NA_real_),
+      benchmark_pct = as.numeric(policy$benchmark_pct %||% NA_real_),
+      coverage_tbl = as_tibble(policy$coverage_tbl %||% policy$coverage_by_game %||% tibble())
+    ),
+    coverage = list(
+      by_game = as_tibble(policy$coverage_tbl %||% policy$coverage_by_game %||% tibble()),
+      pct = as.numeric(policy$coverage_pct %||% NA_real_),
+      benchmark_pct = as.numeric(policy$benchmark_pct %||% NA_real_),
+      partial_game_ids = as.character(policy$partial_game_ids %||% character())
     ),
     recommendations = list(rows = recs),
     props = list(rows = props_rows),
@@ -1056,6 +1065,13 @@ nba_load_snapshot_bundle <- function(output_dir = "output") {
   if (is.null(snap) && file.exists(lkg_rds)) {
     snap <- tryCatch(readRDS(lkg_rds), error = function(e) NULL)
     source <- "lkg"
+    if (!is.null(snap)) {
+      lkg_gen_utc <- nba_parse_utc(snap$meta$generated_utc %||% NA_character_)
+      lkg_age_sec <- if (!is.na(lkg_gen_utc)) as.numeric(difftime(Sys.time(), lkg_gen_utc, units = "secs")) else NA_real_
+      if (exists("log_warn", mode = "function")) {
+        log_warn("[ALWAYS_ON] Serving stale LKG snapshot (age: %.0f seconds)", lkg_age_sec %||% NA_real_)
+      }
+    }
   }
   if (is.null(snap)) {
     snap <- list(
@@ -1208,6 +1224,10 @@ nba_schedule_updates <- function(output_dir = "output",
   state$failure_count <- 0L
   state$last_result <- NULL
   state$next_delay_sec <- nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L)
+  state$cycle_count <- 0L
+  state$success_count <- 0L
+  state$start_utc <- Sys.time()
+  state$last_success_utc <- NULL
 
   tick <- function() {
     res <- nba_update_once(
@@ -1218,8 +1238,11 @@ nba_schedule_updates <- function(output_dir = "output",
       history_retention = history_retention
     )
     state$last_result <- res
+    state$cycle_count <- as.integer(state$cycle_count %||% 0L) + 1L
     if (isTRUE(res$ok) && isTRUE(res$qa_ok)) {
       state$failure_count <- 0L
+      state$success_count <- as.integer(state$success_count %||% 0L) + 1L
+      state$last_success_utc <- Sys.time()
     } else {
       state$failure_count <- as.integer(state$failure_count %||% 0L) + 1L
     }
@@ -1271,7 +1294,31 @@ nba_build_http_app <- function(output_dir = "output",
         return(nba_http_response(200L, html, "text/html; charset=utf-8"))
       }
 
-      if (path %in% c("/meta", "/recs", "/props", "/teams", "/live", "/accuracy", "/qa", "/health", "/refresh")) {
+      if (path == "/live-health") {
+        lh <- list(
+          uptime_sec = if (!is.null(update_state) && is.environment(update_state) && !is.null(update_state$start_utc)) {
+            as.numeric(difftime(Sys.time(), update_state$start_utc, units = "secs"))
+          } else {
+            NA_real_
+          },
+          cycle_count = if (!is.null(update_state) && is.environment(update_state)) as.integer(update_state$cycle_count %||% 0L) else 0L,
+          last_success_utc = if (!is.null(update_state) && is.environment(update_state) && !is.null(update_state$last_success_utc)) {
+            format(update_state$last_success_utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+          } else {
+            NA_character_
+          },
+          error_rate = if (!is.null(update_state) && is.environment(update_state) && as.integer(update_state$cycle_count %||% 0L) > 0L) {
+            as.numeric(as.integer(update_state$failure_count %||% 0L)) / as.numeric(update_state$cycle_count)
+          } else {
+            0
+          },
+          consecutive_failures = if (!is.null(update_state) && is.environment(update_state)) as.integer(update_state$failure_count %||% 0L) else 0L,
+          odds_api_budget = if (exists("get_odds_api_budget", mode = "function")) get_odds_api_budget() else list()
+        )
+        return(nba_json_response(lh))
+      }
+
+      if (path %in% c("/meta", "/recs", "/props", "/teams", "/live", "/accuracy", "/qa", "/health", "/refresh", "/coverage")) {
         bundle <- nba_load_snapshot_bundle(output_dir = output_dir)
         snap <- bundle$snapshot
         if (path == "/meta") {
@@ -1282,6 +1329,12 @@ nba_build_http_app <- function(output_dir = "output",
               next_delay_sec = as.integer(update_state$next_delay_sec %||% NA_integer_),
               last_result = update_state$last_result %||% list()
             )
+          }
+          meta_gen_utc <- nba_parse_utc(snap$meta$generated_utc %||% NA_character_)
+          meta$lkg_age_sec <- if (identical(bundle$source, "lkg") && !is.na(meta_gen_utc)) {
+            as.numeric(difftime(Sys.time(), meta_gen_utc, units = "secs"))
+          } else {
+            NA_real_
           }
           return(nba_json_response(meta))
         }
@@ -1304,7 +1357,12 @@ nba_build_http_app <- function(output_dir = "output",
         }
         if (path == "/qa") return(nba_json_response(snap$qa %||% list(ok = FALSE, checks = tibble(), failures = "qa_missing")))
         if (path == "/health") {
-          return(nba_json_response(list(ok = TRUE, snapshot_source = bundle$source, generated_utc = snap$meta$generated_utc %||% NA_character_)))
+          return(nba_json_response(list(
+            ok = TRUE,
+            snapshot_source = bundle$source,
+            generated_utc = snap$meta$generated_utc %||% NA_character_,
+            lkg_serving = identical(bundle$source, "lkg")
+          )))
         }
         if (path == "/refresh") {
           if (!is.null(refresh_fn) && is.function(refresh_fn)) {
@@ -1312,6 +1370,15 @@ nba_build_http_app <- function(output_dir = "output",
             return(nba_json_response(fres))
           }
           return(nba_json_response(list(ok = FALSE, message = "Refresh function unavailable"), status = 503L))
+        }
+        if (path == "/coverage") {
+          cov_data <- snap$coverage %||% list(
+            by_game = snap$meta$coverage_tbl %||% snap$meta$coverage_by_game %||% tibble(),
+            pct = snap$meta$coverage_pct %||% NA_real_,
+            benchmark_pct = snap$meta$benchmark_pct %||% NA_real_,
+            partial_game_ids = character()
+          )
+          return(nba_json_response(cov_data))
         }
       }
 

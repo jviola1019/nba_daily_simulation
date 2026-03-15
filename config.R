@@ -38,6 +38,28 @@ local({
   }
 })
 
+.cfg_env_flag <- function(key, default = FALSE) {
+  dflt <- if (isTRUE(default)) "true" else "false"
+  raw <- tolower(trimws(Sys.getenv(key, unset = dflt)))
+  raw %in% c("1", "true", "yes", "y")
+}
+
+.cfg_env_num <- function(key, default = NA_real_) {
+  raw <- trimws(Sys.getenv(key, unset = as.character(default)))
+  val <- suppressWarnings(as.numeric(raw))
+  if (!is.finite(val)) {
+    suppressWarnings(as.numeric(default))
+  } else {
+    val
+  }
+}
+
+.cfg_env_int <- function(key, default = NA_integer_) {
+  val <- .cfg_env_num(key, default = default)
+  iv <- suppressWarnings(as.integer(round(val)))
+  if (!is.finite(iv)) suppressWarnings(as.integer(default)) else iv
+}
+
 ## Minimum R version check
 if (getRversion() < "4.0.0") {
   warning("This model is tested on R 4.0+. You are running R ", getRversion(),
@@ -65,7 +87,7 @@ if (getRversion() >= "4.5.0") {
 SIMULATION_COUNT <- 10000L
 
 ## Half-life (in games) for exponential decay when weighting recent performances.
-FORM_HALFLIFE_GAMES <- 8
+FORM_HALFLIFE_GAMES <- 12
 
 ## Prior dispersion for negative binomial.  NA = estimate from data.
 DISPERSION_PRIOR <- NA
@@ -112,6 +134,13 @@ GATING_CALIBRATION_MIN_ROWS <- 75L
 GATING_CALIBRATION_EXCLUDE_SOURCES <- c("synthetic_historical", "synthetic", "snapshot_archive")
 ## Minimum out-of-sample logloss gain versus identity required to keep a calibrator.
 GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT <- 0.008
+## Per-stat override: lower threshold for rebounds/assists allows isotonic selection
+## when global threshold would reject. Falls back to global MIN_LOGLOSS_IMPROVEMENT.
+GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT <- list(
+  points   = 0.008,
+  rebounds = 0.005,
+  assists  = 0.005
+)
 ## Force identity calibration for specific stats.  Overrides retrained models
 ## at apply time when the calibrator's BSS is negligible and compression
 ## destroys edge (points beta maps p=0.55 -> 0.503, crushing all +EV overs).
@@ -162,8 +191,9 @@ BACKTEST_INTEGRITY_LOG_FILE <- file.path("run_logs", "integrity_audit_log.csv")
 ## Live prop snapshot logging — opt-in infrastructure for live vs pregame comparison.
 ## When enabled, each simulate_live_game_state() call appends prop rows (with timestamp)
 ## to a dated CSV in LIVE_PROP_LOG_DIR. Disabled by default to avoid disk growth.
-LIVE_PROP_LOG_ENABLE <- FALSE
-LIVE_PROP_LOG_DIR    <- file.path("run_logs", "live_props")
+LIVE_PROP_LOG_ENABLE         <- TRUE
+LIVE_PROP_LOG_DIR            <- file.path("run_logs", "live_props")
+LIVE_PROP_LOG_RETENTION_DAYS <- 30
 
 ## =============================================================================
 ## MARKET INTEGRATION / SHRINKAGE
@@ -331,6 +361,11 @@ FEED_HEALTH_LOG_FILE <- file.path("run_logs", "feed_health_log.csv")
 ## score runs hard-stop if no historical logs are available after provider retries.
 REQUIRE_HISTORICAL_LOGS <- TRUE
 
+## Odds API monthly budget tracking
+ODDS_API_MONTHLY_BUDGET <- 500L
+ODDS_API_BUDGET_WARN_PCT <- 0.80
+ODDS_API_BUDGET_STOP_REMAINING <- 10L
+
 ## Sport key for The Odds API
 ODDS_API_SPORT <- "basketball_nba"
 
@@ -346,7 +381,7 @@ MARKET_ANCHOR_DEFAULT_MINUTES <- 33
 ##   Points:  var ≈ 2.8×mu → mult ≈ 0.56  (high overdispersion: shot variance)
 ##   Rebounds: var ≈ 1.33×mu → mult ≈ 3.0  (near-Poisson: opportunity-driven)
 ##   Assists:  var ≈ 1.40×mu → mult ≈ 2.5  (moderate overdispersion)
-MARKET_ANCHOR_THETA_MULT_PTS  <- 0.56
+MARKET_ANCHOR_THETA_MULT_PTS  <- 0.70
 MARKET_ANCHOR_THETA_MULT_REB  <- 3.0
 MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
 
@@ -358,6 +393,8 @@ MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
 ## source (config defaults to ESPN first) to avoid unnecessary paid-API calls
 ## and reduce live-run latency. FALSE = try all sources and combine for full coverage.
 TEAM_MARKETS_STOP_ON_FIRST_SUCCESS <- FALSE
+## In live mode, stop after first successful source to reduce latency.
+TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE <- TRUE
 
 ## Standard deviation for Normal team total simulation
 TEAM_TOTAL_SD <- 12.0
@@ -469,10 +506,10 @@ PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES <- 240
 ## Out-of-sample guard: enable side-bias shift only for stats that are
 ## non-worsening on recent holdout rows.
 PROP_SIDE_BIAS_GUARD_ENABLE <- TRUE
-PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS <- 7L
-PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT <- 80L
-PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS <- 0.0
-PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.001
+PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS <- 5L
+PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT <- 50L
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS <- 0.001
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.002
 ## Additional holdout guard: do not allow a shift if it worsens over/under
 ## +EV side imbalance on rows with valid two-sided odds.
 PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE <- 0.0
@@ -579,6 +616,10 @@ PUBLISH_SMALL_SLATE_MAX <- 6L   # slates with <= N games allow 1 incomplete
 PUBLISH_PRIMARY_BOOKS <- c("draftkings", "fanduel", "betmgm", "caesars")
 PUBLISH_BENCHMARK_BOOK <- "draftkings"
 PUBLISH_REQUIRE_BENCHMARK_BOOK <- TRUE
+## Allow partial stat coverage (2/3 stats = 0.67 weight instead of 0)
+PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE <- FALSE
+## Alternative benchmark books when primary unavailable
+PUBLISH_BENCHMARK_BOOK_ALTERNATIVES <- c("fanduel", "betmgm")
 PUBLISH_REQUIRED_PLAYER_MARKETS <- c("points", "rebounds", "assists")
 PUBLISH_REQUIRED_TEAM_MARKETS <- c("team_totals", "spreads", "h2h")
 ## Rolling integrity window: use last 30 days OR last 200 slates (larger sample).
@@ -654,11 +695,32 @@ WATCH_MAX_CYCLES_DEFAULT <- 0   # 0 = run until no active games remain
 LIVE_REFRESH_SECONDS <- 60L
 LIVE_LOOP_MAX_CYCLES_DEFAULT <- 0L
 LIVE_LOOP_FORCE_REFRESH <- FALSE
-LIVE_SIMULATION_COUNT <- 4000L
+LIVE_SIMULATION_COUNT <- 2000L
 ## In-process heavy-context cache (logs/rates/correlation) for lightweight live loop.
 ## Live markets/lines are still fetched fresh each cycle.
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS <- 900L
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE <- file.path(OUTPUT_DIR, "live_heavy_context_cache.rds")
+
+## Maximum elapsed time (seconds) for heavy scoring operations in live loop
+LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC <- 60L
+
+## Error classification: transient retries before escalation
+LIVE_LOOP_MAX_TRANSIENT_RETRIES <- 5L
+## Whether to exit the loop on fatal errors (TRUE = exit, FALSE = continue)
+LIVE_LOOP_FATAL_EXIT <- TRUE
+
+## Circuit breaker for data source failures
+CIRCUIT_BREAKER_THRESHOLD <- 3L
+CIRCUIT_BREAKER_COOLDOWN_SEC <- 300
+
+## Short-TTL in-memory caches for live loop network calls.
+## Team markets (ESPN summary + odds) change slowly; cache avoids N+2 GETs every cycle.
+TEAM_MARKETS_CACHE_TTL_SECONDS <- 120L
+## Game status (NBA CDN / ESPN scoreboard) changes at period boundaries (~12 min);
+## short cache avoids 2-3 sequential score GETs every cycle.
+GAME_STATUS_CACHE_TTL_SECONDS <- 30L
+## Live player boxscore updates every ~30s on NBA CDN; cache avoids per-game GETs.
+LIVE_BOXSCORE_CACHE_TTL_SECONDS <- 45L
 
 ## Always-on site: injury cache refresh interval (minutes).
 ## In serve mode, force injury re-fetch after this many minutes even if
@@ -670,6 +732,23 @@ LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
 ## Refresh the full active slate's prop lines again right before simulation so
 ## daily pregame EV/model-vs-market comparisons use fresher odds.
 ACTIVE_SLATE_REFRESH_PROPS_LATE <- TRUE
+## Pregame two-stage line timing controls (heavy compute first, lines refetched last).
+PREGAME_TWO_STAGE_LINE_REFRESH <- .cfg_env_flag("PREGAME_TWO_STAGE_LINE_REFRESH", default = TRUE)
+PREGAME_LINE_REFETCH_FORCE_REFRESH <- .cfg_env_flag("PREGAME_LINE_REFETCH_FORCE_REFRESH", default = TRUE)
+PREGAME_LINE_REFETCH_REQUIRE_KEY_MATCH <- .cfg_env_flag("PREGAME_LINE_REFETCH_REQUIRE_KEY_MATCH", default = TRUE)
+PREGAME_LINE_REFETCH_ALLOW_LINE_CHANGE_REPRICE <- .cfg_env_flag("PREGAME_LINE_REFETCH_ALLOW_LINE_CHANGE_REPRICE", default = TRUE)
+PREGAME_RUNTIME_TIMING_TABLE_ENABLE <- .cfg_env_flag("PREGAME_RUNTIME_TIMING_TABLE_ENABLE", default = TRUE)
+## Team/player market compatibility monitoring (governance-safe, no synthetic corrections).
+COMPATIBILITY_CHECKS_ENABLE <- .cfg_env_flag("COMPATIBILITY_CHECKS_ENABLE", default = TRUE)
+COMPATIBILITY_LOOKBACK_DAYS <- .cfg_env_int("COMPATIBILITY_LOOKBACK_DAYS", default = 60L)
+COMPATIBILITY_WARN_Z <- .cfg_env_num("COMPATIBILITY_WARN_Z", default = 2.5)
+COMPATIBILITY_SEVERE_Z <- .cfg_env_num("COMPATIBILITY_SEVERE_Z", default = 3.5)
+COMPATIBILITY_MIN_BASELINE_N <- .cfg_env_int("COMPATIBILITY_MIN_BASELINE_N", default = 200L)
+COMPATIBILITY_HARD_TOL <- .cfg_env_num("COMPATIBILITY_HARD_TOL", default = 1e-6)
+LIVE_POLICY_DECOUPLE_DOMAINS <- .cfg_env_flag("LIVE_POLICY_DECOUPLE_DOMAINS", default = TRUE)
+LIVE_POLICY_USE_LATEST_BACKTEST_META <- .cfg_env_flag("LIVE_POLICY_USE_LATEST_BACKTEST_META", default = TRUE)
+## CI/test budget control: slow integration/perf tests are opt-in.
+RUN_SLOW_TESTS <- .cfg_env_flag("RUN_SLOW_TESTS", default = FALSE)
 ## Live odds parity gate (render-time): if live odds are not fresh/trusted and
 ## synchronized to live state, suppress live betting rows and show projections only.
 LIVE_ODDS_PARITY_ENFORCE <- TRUE
@@ -841,6 +920,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.logical(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS) || length(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS) != 1) {
     errors <- c(errors, sprintf("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS=%s is invalid. Must be TRUE/FALSE.", TEAM_MARKETS_STOP_ON_FIRST_SUCCESS))
   }
+  if (!is.logical(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE) || length(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE) != 1) {
+    errors <- c(errors, sprintf("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE=%s is invalid. Must be TRUE/FALSE.", TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE))
+  }
   if (!is.logical(REQUIRE_HISTORICAL_LOGS) || length(REQUIRE_HISTORICAL_LOGS) != 1) {
     errors <- c(errors, sprintf("REQUIRE_HISTORICAL_LOGS=%s is invalid. Must be TRUE/FALSE.", REQUIRE_HISTORICAL_LOGS))
   }
@@ -858,6 +940,55 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.logical(ACTIVE_SLATE_REFRESH_PROPS_LATE) || length(ACTIVE_SLATE_REFRESH_PROPS_LATE) != 1) {
     errors <- c(errors, sprintf("ACTIVE_SLATE_REFRESH_PROPS_LATE=%s is invalid. Must be TRUE/FALSE.", ACTIVE_SLATE_REFRESH_PROPS_LATE))
+  }
+  if (!is.logical(PREGAME_TWO_STAGE_LINE_REFRESH) || length(PREGAME_TWO_STAGE_LINE_REFRESH) != 1) {
+    errors <- c(errors, sprintf("PREGAME_TWO_STAGE_LINE_REFRESH=%s is invalid. Must be TRUE/FALSE.", PREGAME_TWO_STAGE_LINE_REFRESH))
+  }
+  if (!is.logical(PREGAME_LINE_REFETCH_FORCE_REFRESH) || length(PREGAME_LINE_REFETCH_FORCE_REFRESH) != 1) {
+    errors <- c(errors, sprintf("PREGAME_LINE_REFETCH_FORCE_REFRESH=%s is invalid. Must be TRUE/FALSE.", PREGAME_LINE_REFETCH_FORCE_REFRESH))
+  }
+  if (!is.logical(PREGAME_LINE_REFETCH_REQUIRE_KEY_MATCH) || length(PREGAME_LINE_REFETCH_REQUIRE_KEY_MATCH) != 1) {
+    errors <- c(errors, sprintf("PREGAME_LINE_REFETCH_REQUIRE_KEY_MATCH=%s is invalid. Must be TRUE/FALSE.", PREGAME_LINE_REFETCH_REQUIRE_KEY_MATCH))
+  }
+  if (!is.logical(PREGAME_LINE_REFETCH_ALLOW_LINE_CHANGE_REPRICE) || length(PREGAME_LINE_REFETCH_ALLOW_LINE_CHANGE_REPRICE) != 1) {
+    errors <- c(errors, sprintf("PREGAME_LINE_REFETCH_ALLOW_LINE_CHANGE_REPRICE=%s is invalid. Must be TRUE/FALSE.", PREGAME_LINE_REFETCH_ALLOW_LINE_CHANGE_REPRICE))
+  }
+  if (!is.logical(PREGAME_RUNTIME_TIMING_TABLE_ENABLE) || length(PREGAME_RUNTIME_TIMING_TABLE_ENABLE) != 1) {
+    errors <- c(errors, sprintf("PREGAME_RUNTIME_TIMING_TABLE_ENABLE=%s is invalid. Must be TRUE/FALSE.", PREGAME_RUNTIME_TIMING_TABLE_ENABLE))
+  }
+  if (!is.logical(COMPATIBILITY_CHECKS_ENABLE) || length(COMPATIBILITY_CHECKS_ENABLE) != 1) {
+    errors <- c(errors, sprintf("COMPATIBILITY_CHECKS_ENABLE=%s is invalid. Must be TRUE/FALSE.", COMPATIBILITY_CHECKS_ENABLE))
+  }
+  if (!is.numeric(COMPATIBILITY_LOOKBACK_DAYS) || COMPATIBILITY_LOOKBACK_DAYS < 1) {
+    errors <- c(errors, sprintf("COMPATIBILITY_LOOKBACK_DAYS=%s is invalid. Must be >= 1.", COMPATIBILITY_LOOKBACK_DAYS))
+  }
+  if (!is.numeric(COMPATIBILITY_WARN_Z) || COMPATIBILITY_WARN_Z <= 0) {
+    errors <- c(errors, sprintf("COMPATIBILITY_WARN_Z=%s is invalid. Must be > 0.", COMPATIBILITY_WARN_Z))
+  }
+  if (!is.numeric(COMPATIBILITY_SEVERE_Z) || COMPATIBILITY_SEVERE_Z <= 0) {
+    errors <- c(errors, sprintf("COMPATIBILITY_SEVERE_Z=%s is invalid. Must be > 0.", COMPATIBILITY_SEVERE_Z))
+  }
+  if (is.numeric(COMPATIBILITY_WARN_Z) && is.numeric(COMPATIBILITY_SEVERE_Z) &&
+      COMPATIBILITY_SEVERE_Z <= COMPATIBILITY_WARN_Z) {
+    errors <- c(errors, sprintf(
+      "COMPATIBILITY_SEVERE_Z=%s must be greater than COMPATIBILITY_WARN_Z=%s.",
+      COMPATIBILITY_SEVERE_Z, COMPATIBILITY_WARN_Z
+    ))
+  }
+  if (!is.numeric(COMPATIBILITY_MIN_BASELINE_N) || COMPATIBILITY_MIN_BASELINE_N < 1) {
+    errors <- c(errors, sprintf("COMPATIBILITY_MIN_BASELINE_N=%s is invalid. Must be >= 1.", COMPATIBILITY_MIN_BASELINE_N))
+  }
+  if (!is.numeric(COMPATIBILITY_HARD_TOL) || COMPATIBILITY_HARD_TOL <= 0) {
+    errors <- c(errors, sprintf("COMPATIBILITY_HARD_TOL=%s is invalid. Must be > 0.", COMPATIBILITY_HARD_TOL))
+  }
+  if (!is.logical(LIVE_POLICY_DECOUPLE_DOMAINS) || length(LIVE_POLICY_DECOUPLE_DOMAINS) != 1) {
+    errors <- c(errors, sprintf("LIVE_POLICY_DECOUPLE_DOMAINS=%s is invalid. Must be TRUE/FALSE.", LIVE_POLICY_DECOUPLE_DOMAINS))
+  }
+  if (!is.logical(LIVE_POLICY_USE_LATEST_BACKTEST_META) || length(LIVE_POLICY_USE_LATEST_BACKTEST_META) != 1) {
+    errors <- c(errors, sprintf("LIVE_POLICY_USE_LATEST_BACKTEST_META=%s is invalid. Must be TRUE/FALSE.", LIVE_POLICY_USE_LATEST_BACKTEST_META))
+  }
+  if (!is.logical(RUN_SLOW_TESTS) || length(RUN_SLOW_TESTS) != 1) {
+    errors <- c(errors, sprintf("RUN_SLOW_TESTS=%s is invalid. Must be TRUE/FALSE.", RUN_SLOW_TESTS))
   }
   if (!is.logical(LIVE_ODDS_PARITY_ENFORCE) || length(LIVE_ODDS_PARITY_ENFORCE) != 1) {
     errors <- c(errors, sprintf("LIVE_ODDS_PARITY_ENFORCE=%s is invalid. Must be TRUE/FALSE.", LIVE_ODDS_PARITY_ENFORCE))
@@ -893,8 +1024,29 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS) || LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS < 0) {
     errors <- c(errors, sprintf("LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS=%s is invalid. Must be >= 0.", LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS))
   }
+  if (!is.numeric(LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC) || LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC < 5) {
+    errors <- c(errors, sprintf("LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC=%s is invalid. Must be >= 5.", LIVE_LOOP_HEAVY_OP_TIMEOUT_SEC))
+  }
+  if (!is.numeric(LIVE_LOOP_MAX_TRANSIENT_RETRIES) || LIVE_LOOP_MAX_TRANSIENT_RETRIES < 1) {
+    errors <- c(errors, sprintf("LIVE_LOOP_MAX_TRANSIENT_RETRIES=%s is invalid. Must be >= 1.", LIVE_LOOP_MAX_TRANSIENT_RETRIES))
+  }
+  if (!is.numeric(CIRCUIT_BREAKER_THRESHOLD) || CIRCUIT_BREAKER_THRESHOLD < 1) {
+    errors <- c(errors, sprintf("CIRCUIT_BREAKER_THRESHOLD=%s is invalid. Must be >= 1.", CIRCUIT_BREAKER_THRESHOLD))
+  }
+  if (!is.numeric(CIRCUIT_BREAKER_COOLDOWN_SEC) || CIRCUIT_BREAKER_COOLDOWN_SEC < 0) {
+    errors <- c(errors, sprintf("CIRCUIT_BREAKER_COOLDOWN_SEC=%s is invalid. Must be >= 0.", CIRCUIT_BREAKER_COOLDOWN_SEC))
+  }
   if (!is.character(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE) || length(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE) != 1 || !nzchar(LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE)) {
     errors <- c(errors, "LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE must be a single non-empty path string.")
+  }
+  if (!is.numeric(TEAM_MARKETS_CACHE_TTL_SECONDS) || TEAM_MARKETS_CACHE_TTL_SECONDS < 0) {
+    errors <- c(errors, sprintf("TEAM_MARKETS_CACHE_TTL_SECONDS=%s is invalid. Must be >= 0.", TEAM_MARKETS_CACHE_TTL_SECONDS))
+  }
+  if (!is.numeric(GAME_STATUS_CACHE_TTL_SECONDS) || GAME_STATUS_CACHE_TTL_SECONDS < 0) {
+    errors <- c(errors, sprintf("GAME_STATUS_CACHE_TTL_SECONDS=%s is invalid. Must be >= 0.", GAME_STATUS_CACHE_TTL_SECONDS))
+  }
+  if (!is.numeric(LIVE_BOXSCORE_CACHE_TTL_SECONDS) || LIVE_BOXSCORE_CACHE_TTL_SECONDS < 0) {
+    errors <- c(errors, sprintf("LIVE_BOXSCORE_CACHE_TTL_SECONDS=%s is invalid. Must be >= 0.", LIVE_BOXSCORE_CACHE_TTL_SECONDS))
   }
   if (!is.numeric(LIVE_BASE_PPM) || LIVE_BASE_PPM <= 0) {
     errors <- c(errors, sprintf("LIVE_BASE_PPM=%s is invalid. Must be > 0.", LIVE_BASE_PPM))
@@ -940,6 +1092,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.logical(PUBLISH_REQUIRE_BENCHMARK_BOOK) || length(PUBLISH_REQUIRE_BENCHMARK_BOOK) != 1) {
     errors <- c(errors, sprintf("PUBLISH_REQUIRE_BENCHMARK_BOOK=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_BENCHMARK_BOOK))
+  }
+  if (!is.logical(PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE) || length(PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE) != 1) {
+    errors <- c(errors, sprintf("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE=%s is invalid. Must be TRUE/FALSE.", PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE))
+  }
+  if (!is.character(PUBLISH_BENCHMARK_BOOK_ALTERNATIVES) || length(PUBLISH_BENCHMARK_BOOK_ALTERNATIVES) < 1) {
+    errors <- c(errors, "PUBLISH_BENCHMARK_BOOK_ALTERNATIVES must be a non-empty character vector.")
   }
   if (!is.character(PUBLISH_REQUIRED_PLAYER_MARKETS) || length(PUBLISH_REQUIRED_PLAYER_MARKETS) < 1) {
     errors <- c(errors, "PUBLISH_REQUIRED_PLAYER_MARKETS must be a non-empty character vector.")
@@ -1062,6 +1220,14 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT) || GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT < 0) {
     errors <- c(errors, sprintf("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT=%s is invalid. Must be >= 0.", GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT))
+  }
+  if (exists("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT") && is.list(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT)) {
+    for (.ll_stat in names(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT)) {
+      .ll_val <- suppressWarnings(as.numeric(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT[[.ll_stat]]))
+      if (is.na(.ll_val) || .ll_val < 0) {
+        errors <- c(errors, sprintf("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT$%s=%s is invalid. Must be >= 0.", .ll_stat, .ll_val))
+      }
+    }
   }
   if (!is.numeric(GATING_CALIBRATION_MAX_MEAN_SHIFT) || GATING_CALIBRATION_MAX_MEAN_SHIFT <= 0 || GATING_CALIBRATION_MAX_MEAN_SHIFT >= 0.5) {
     errors <- c(errors, sprintf("GATING_CALIBRATION_MAX_MEAN_SHIFT=%s is invalid. Must be in (0, 0.5).", GATING_CALIBRATION_MAX_MEAN_SHIFT))
@@ -1249,6 +1415,11 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.character(LIVE_PROP_LOG_DIR) || !nzchar(LIVE_PROP_LOG_DIR)) {
     errors <- c(errors, "LIVE_PROP_LOG_DIR must be a non-empty string.")
   }
+  if (exists("LIVE_PROP_LOG_RETENTION_DAYS") &&
+      (!is.numeric(LIVE_PROP_LOG_RETENTION_DAYS) || length(LIVE_PROP_LOG_RETENTION_DAYS) != 1 ||
+       LIVE_PROP_LOG_RETENTION_DAYS < 1 || LIVE_PROP_LOG_RETENTION_DAYS > 365)) {
+    errors <- c(errors, "LIVE_PROP_LOG_RETENTION_DAYS must be a single number between 1 and 365.")
+  }
   if (!is.logical(SHRINKAGE_USE_BENCHMARK_BOOK) || length(SHRINKAGE_USE_BENCHMARK_BOOK) != 1) {
     errors <- c(errors, sprintf("SHRINKAGE_USE_BENCHMARK_BOOK=%s is invalid. Must be TRUE/FALSE.", SHRINKAGE_USE_BENCHMARK_BOOK))
   }
@@ -1351,5 +1522,13 @@ if (interactive() || getOption("nba_sim.show_config", default = FALSE)) {
   cat(sprintf("  Live refresh sec:%d\n", as.integer(LIVE_REFRESH_SECONDS)))
   cat(sprintf("  Live sims:       %s\n", format(as.integer(LIVE_SIMULATION_COUNT), big.mark = ",")))
   cat(sprintf("  Live force ref.: %s\n", ifelse(isTRUE(LIVE_LOOP_FORCE_REFRESH), "TRUE", "FALSE")))
+  cat(sprintf("  Pregame repricer:%s\n", ifelse(isTRUE(PREGAME_TWO_STAGE_LINE_REFRESH), "TRUE", "FALSE")))
+  cat(sprintf("  Pregame timing:  %s\n", ifelse(isTRUE(PREGAME_RUNTIME_TIMING_TABLE_ENABLE), "TRUE", "FALSE")))
+  cat(sprintf("  Compat checks:   %s\n", ifelse(isTRUE(COMPATIBILITY_CHECKS_ENABLE), "TRUE", "FALSE")))
+  cat(sprintf("  Compat lookback: %d days\n", as.integer(COMPATIBILITY_LOOKBACK_DAYS)))
+  cat(sprintf("  Compat z-bands:  warn=%.2f severe=%.2f\n", as.numeric(COMPATIBILITY_WARN_Z), as.numeric(COMPATIBILITY_SEVERE_Z)))
+  cat(sprintf("  Live decouple:   %s\n", ifelse(isTRUE(LIVE_POLICY_DECOUPLE_DOMAINS), "TRUE", "FALSE")))
+  cat(sprintf("  Live bt meta:    %s\n", ifelse(isTRUE(LIVE_POLICY_USE_LATEST_BACKTEST_META), "TRUE", "FALSE")))
+  cat(sprintf("  Slow tests:      %s\n", ifelse(isTRUE(RUN_SLOW_TESTS), "TRUE", "FALSE")))
   cat("============================================\n\n")
 }

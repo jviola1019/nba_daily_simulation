@@ -40,6 +40,33 @@ test_that("build_statistics_panel_data summarizes backtest metrics", {
   expect_true(is.data.frame(stats$ttest))
 })
 
+test_that(".stats_backtest_metrics uses resolved non-push rows and published probability semantics by domain", {
+  skip_if_not(exists(".stats_backtest_metrics", mode = "function"))
+
+  bt <- tibble::tibble(
+    game_date = as.Date(c("2026-01-10", "2026-01-11", "2026-01-12", "2026-01-13", "2026-01-14")),
+    stat_type = c("points", "rebounds", "team_total", "spread", "points"),
+    projection_domain = c("player_props", "player_props", "team_markets", "team_markets", "player_props"),
+    actual_over = c(1, 0, 1, 0, 1),
+    actual_push = c(0L, 0L, 0L, 0L, 1L),
+    prob_over_recal = c(0.70, 0.40, 0.20, 0.80, 0.99),
+    blended_prob_over = c(0.10, 0.20, 0.80, 0.30, 0.01)
+  )
+
+  out <- .stats_backtest_metrics(bt)
+  expect_true(is.data.frame(out$summary))
+
+  metric_map <- setNames(as.character(out$summary$value), as.character(out$summary$metric))
+  expect_equal(as.integer(metric_map[["Backtest rows"]]), 5L)
+  expect_equal(as.integer(metric_map[["Resolved outcomes"]]), 4L)
+  expect_equal(as.numeric(metric_map[["Accuracy"]]), 1.0, tolerance = 1e-6)
+
+  expected_pred <- c(0.70, 0.40, 0.80, 0.30) # player uses prob_over_recal; team uses blended_prob_over
+  expected_actual <- c(1, 0, 1, 0)
+  expected_brier <- mean((expected_pred - expected_actual)^2)
+  expect_equal(as.numeric(metric_map[["Brier score"]]), expected_brier, tolerance = 1e-4)
+})
+
 test_that(".stats_anova_metrics returns significance rows with sufficient logs", {
   skip_if_not(exists(".stats_anova_metrics", mode = "function"))
 
@@ -118,5 +145,56 @@ test_that("future run_date skips impossible historical log fetch in stats helper
   out <- .stats_anova_metrics(run_date = as.Date("2099-12-25"))
   expect_true(is.data.frame(out))
   expect_equal(nrow(out), 0)
+  expect_false(called)
+})
+
+test_that("build_statistics_panel_data reuses preloaded logs when supplied", {
+  skip_if_not(exists("build_statistics_panel_data", mode = "function"))
+
+  td <- tempfile("bt_preloaded_")
+  dir.create(td, recursive = TRUE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  bt <- tibble::tibble(
+    game_date = as.Date(c("2026-01-10", "2026-01-11")),
+    game_id = c("g1", "g2"),
+    player_id = c("p1", "p2"),
+    player_name = c("A", "B"),
+    stat_type = c("points", "rebounds"),
+    line = c(20.5, 8.5),
+    blended_prob_over = c(0.62, 0.48),
+    actual_over = c(1, 0)
+  )
+  utils::write.csv(bt, file.path(td, "walk_forward_2026-01-01_2026-01-31.csv"), row.names = FALSE)
+
+  called <- FALSE
+  old_logs <- if (exists("safe_load_player_logs", mode = "function")) get("safe_load_player_logs", mode = "function") else NULL
+  assign("safe_load_player_logs", function(...) {
+    called <<- TRUE
+    tibble::tibble()
+  }, envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_logs)) assign("safe_load_player_logs", old_logs, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  preloaded <- tibble::tibble(
+    game_date = as.Date(c("2026-01-10", "2026-01-11")),
+    game_id = c("g1", "g2"),
+    player_id = c("p1", "p2"),
+    player_name = c("A", "B"),
+    team = c("BOS", "LAL"),
+    points = c(25, 12),
+    rebounds = c(7, 10),
+    assists = c(5, 4)
+  )
+
+  stats <- build_statistics_panel_data(
+    results = list(player_logs = preloaded),
+    run_date = as.Date("2026-02-16"),
+    backtest_dir = td,
+    preloaded_logs = preloaded
+  )
+
+  expect_true(is.data.frame(stats$summary))
   expect_false(called)
 })

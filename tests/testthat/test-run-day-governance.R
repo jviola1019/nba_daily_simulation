@@ -245,3 +245,44 @@ test_that("span_recovered reset clears consecutive skips after non-span skip rea
   expect_equal(as.integer(health$consecutive_skips %||% NA_integer_), 0L)
   expect_equal(as.character(health$latest_event_type %||% NA_character_), "span_recovered")
 })
+
+test_that("shared player-log preload decision skips no-games runs by default and honors overrides", {
+  skip_if_not(file.exists(file.path(project_root, "run_day.R")))
+
+  old_cmd <- if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) get("commandArgs", envir = .GlobalEnv) else NULL
+  old_source_only <- Sys.getenv("RUN_DAY_SOURCE_ONLY", unset = NA_character_)
+  old_preload_mode <- Sys.getenv("PREGAME_PRELOAD_LOGS_FOR_REPORTS", unset = NA_character_)
+  on.exit({
+    if (is.null(old_cmd)) {
+      if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) rm("commandArgs", envir = .GlobalEnv)
+    } else {
+      assign("commandArgs", old_cmd, envir = .GlobalEnv)
+    }
+    if (is.na(old_source_only)) {
+      Sys.unsetenv("RUN_DAY_SOURCE_ONLY")
+    } else {
+      Sys.setenv(RUN_DAY_SOURCE_ONLY = old_source_only)
+    }
+    if (is.na(old_preload_mode)) {
+      Sys.unsetenv("PREGAME_PRELOAD_LOGS_FOR_REPORTS")
+    } else {
+      Sys.setenv(PREGAME_PRELOAD_LOGS_FOR_REPORTS = old_preload_mode)
+    }
+  }, add = TRUE)
+
+  assign("commandArgs", function(trailingOnly = TRUE) character(), envir = .GlobalEnv)
+  Sys.setenv(RUN_DAY_SOURCE_ONLY = "true")
+  source(file.path(project_root, "run_day.R"), local = .GlobalEnv, chdir = TRUE)
+
+  skip_if_not(exists(".should_preload_shared_logs", mode = "function"))
+
+  Sys.unsetenv("PREGAME_PRELOAD_LOGS_FOR_REPORTS")
+  expect_true(.should_preload_shared_logs(no_games_available = FALSE))
+  expect_false(.should_preload_shared_logs(no_games_available = TRUE))
+
+  Sys.setenv(PREGAME_PRELOAD_LOGS_FOR_REPORTS = "true")
+  expect_true(.should_preload_shared_logs(no_games_available = TRUE))
+
+  Sys.setenv(PREGAME_PRELOAD_LOGS_FOR_REPORTS = "false")
+  expect_false(.should_preload_shared_logs(no_games_available = FALSE))
+})

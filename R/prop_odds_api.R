@@ -23,6 +23,98 @@ suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
+## =============================================================================
+## Circuit Breaker for Data Sources
+## =============================================================================
+## ESPN JSON fetch helper — adds User-Agent to avoid 403/401 blocks.
+.espn_fetch_json <- function(url, timeout_sec = 15) {
+  resp <- tryCatch(
+    httr::GET(url,
+      httr::user_agent("Mozilla/5.0 (compatible; NBASimBot/1.0)"),
+      httr::timeout(timeout_sec)),
+    error = function(e) NULL
+  )
+  if (is.null(resp) || httr::status_code(resp) != 200) return(NULL)
+  jsonlite::fromJSON(
+    httr::content(resp, as = "text", encoding = "UTF-8"),
+    simplifyVector = FALSE
+  )
+}
+
+## =============================================================================
+## Tracks per-source failure counts. After CIRCUIT_BREAKER_THRESHOLD consecutive
+## failures, the source is "open" (tripped) and skipped for
+## CIRCUIT_BREAKER_COOLDOWN_SEC seconds.
+
+.circuit_breaker_state <- new.env(parent = emptyenv())
+.circuit_breaker_state$sources <- list()
+
+.cb_record_failure <- function(source) {
+  source <- as.character(source)
+  entry <- .circuit_breaker_state$sources[[source]] %||% list(failures = 0L, last_failure = NULL)
+  entry$failures <- as.integer(entry$failures) + 1L
+  entry$last_failure <- Sys.time()
+  .circuit_breaker_state$sources[[source]] <- entry
+  invisible(entry)
+}
+
+.cb_record_success <- function(source) {
+  source <- as.character(source)
+  .circuit_breaker_state$sources[[source]] <- list(failures = 0L, last_failure = NULL)
+  invisible(TRUE)
+}
+
+.cb_is_open <- function(source) {
+  source <- as.character(source)
+  threshold <- if (exists("CIRCUIT_BREAKER_THRESHOLD", inherits = TRUE)) {
+    suppressWarnings(as.integer(get("CIRCUIT_BREAKER_THRESHOLD")))
+  } else {
+    3L
+  }
+  cooldown <- if (exists("CIRCUIT_BREAKER_COOLDOWN_SEC", inherits = TRUE)) {
+    suppressWarnings(as.numeric(get("CIRCUIT_BREAKER_COOLDOWN_SEC")))
+  } else {
+    300
+  }
+  if (!is.finite(threshold) || threshold < 1L) threshold <- 3L
+  if (!is.finite(cooldown) || cooldown < 0) cooldown <- 300
+
+  entry <- .circuit_breaker_state$sources[[source]]
+  if (is.null(entry)) return(FALSE)
+  if (as.integer(entry$failures %||% 0L) < threshold) return(FALSE)
+
+  # Breaker is tripped -- check cooldown
+
+  if (!is.null(entry$last_failure)) {
+    age_sec <- as.numeric(difftime(Sys.time(), entry$last_failure, units = "secs"))
+    if (is.finite(age_sec) && age_sec >= cooldown) {
+      # Cooldown expired, allow retry (half-open)
+      return(FALSE)
+    }
+  }
+  TRUE
+}
+
+.cb_reset_all <- function() {
+  .circuit_breaker_state$sources <- list()
+  invisible(TRUE)
+}
+
+.cb_status <- function() {
+  sources <- .circuit_breaker_state$sources
+  if (length(sources) == 0) return(list())
+  lapply(sources, function(entry) {
+    list(
+      failures = as.integer(entry$failures %||% 0L),
+      last_failure = as.character(entry$last_failure %||% NA_character_),
+      is_open = .cb_is_open(names(which(vapply(
+        .circuit_breaker_state$sources,
+        identical, logical(1), entry
+      )))[1] %||% "")
+    )
+  })
+}
+
 ## NBA API market keys -> internal stat names
 .nba_market_map <- c(
   "player_points"                    = "points",
@@ -41,6 +133,23 @@ suppressPackageStartupMessages({
 .odds_api_events_store$last_props_status <- NA_integer_
 .odds_api_events_store$last_team_status <- NA_integer_
 .odds_api_events_store$team_market_health <- list()
+.odds_api_events_store$budget_remaining <- NA_integer_
+.odds_api_events_store$budget_used <- NA_integer_
+.odds_api_events_store$budget_updated_utc <- NULL
+
+## Short-TTL in-memory caches for live loop performance.
+.game_status_cache <- new.env(parent = emptyenv())
+.game_status_cache$data <- NULL
+.game_status_cache$timestamp <- NULL
+.game_status_cache$date <- NULL
+
+.team_markets_cache <- new.env(parent = emptyenv())
+.team_markets_cache$data <- NULL
+.team_markets_cache$timestamp <- NULL
+.team_markets_cache$key <- NULL
+
+.live_boxscore_cache <- new.env(parent = emptyenv())
+.live_boxscore_cache$entries <- list()
 
 .store_odds_api_events <- function(events) {
   .odds_api_events_store$events <- events
@@ -76,6 +185,16 @@ get_odds_api_last_team_status <- function() {
 
 get_team_markets_health <- function() {
   .odds_api_events_store$team_market_health
+}
+
+get_odds_api_budget <- function() {
+  list(
+    remaining = .odds_api_events_store$budget_remaining,
+    used = .odds_api_events_store$budget_used,
+    updated_utc = .odds_api_events_store$budget_updated_utc,
+    pct_used = if (!is.na(.odds_api_events_store$budget_used) && exists("ODDS_API_MONTHLY_BUDGET"))
+      .odds_api_events_store$budget_used / ODDS_API_MONTHLY_BUDGET else NA_real_
+  )
 }
 
 .feed_health_log_path <- function() {
@@ -284,10 +403,10 @@ normalize_player_props_schema <- function(props, events = NULL) {
   if (exists("nba_team_to_abbrev", mode = "function")) {
     vals <- vapply(vals, function(v) {
       if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
-      v_trim <- toupper(trimws(v))
-      if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
-      out <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
-      if (is.na(out) || !nzchar(trimws(out))) NA_character_ else out
+      raw <- trimws(as.character(v))
+      out <- tryCatch(as.character(nba_team_to_abbrev(raw)), error = function(e) NA_character_)
+      if (length(out) == 0 || is.na(out) || !nzchar(trimws(out))) out <- raw
+      toupper(trimws(as.character(out)))
     }, character(1))
   }
   vals <- toupper(trimws(vals))
@@ -681,7 +800,9 @@ nba_list_scores_official <- function(date = Sys.Date()) {
 
   payload <- NULL
   for (u in urls) {
-    resp <- tryCatch(httr::GET(u, httr::timeout(20)), error = function(e) NULL)
+    resp <- tryCatch(httr::GET(u,
+      httr::user_agent("Mozilla/5.0 (compatible; NBASimBot/1.0)"),
+      httr::timeout(20)), error = function(e) NULL)
     if (is.null(resp) || httr::status_code(resp) != 200) next
     parsed <- tryCatch(
       jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
@@ -767,7 +888,9 @@ nba_fetch_live_player_boxscore <- function(game_id) {
   }
 
   url <- sprintf("https://cdn.nba.com/static/json/liveData/boxscore/boxscore_%s.json", game_id)
-  resp <- tryCatch(httr::GET(url, httr::timeout(20)), error = function(e) NULL)
+  resp <- tryCatch(httr::GET(url,
+    httr::user_agent("Mozilla/5.0 (compatible; NBASimBot/1.0)"),
+    httr::timeout(20)), error = function(e) NULL)
   if (is.null(resp) || httr::status_code(resp) != 200) return(tibble())
   payload <- tryCatch(
     jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
@@ -815,7 +938,7 @@ espn_fetch_live_player_boxscore <- function(event_id) {
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=%s",
     event_id
   )
-  payload <- tryCatch(jsonlite::fromJSON(summary_url, simplifyVector = FALSE), error = function(e) NULL)
+  payload <- .espn_fetch_json(summary_url)
   if (is.null(payload)) return(tibble())
 
   box <- payload[["boxscore"]] %||% list()
@@ -911,7 +1034,9 @@ espn_list_scores <- function(date = Sys.Date()) {
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s",
     date_yyyymmdd
   )
-  resp <- tryCatch(httr::GET(url, httr::timeout(20)), error = function(e) NULL)
+  resp <- tryCatch(httr::GET(url,
+    httr::user_agent("Mozilla/5.0 (compatible; NBASimBot/1.0)"),
+    httr::timeout(20)), error = function(e) NULL)
   if (is.null(resp) || httr::status_code(resp) != 200) return(NULL)
   payload <- tryCatch(
     jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"), simplifyVector = FALSE),
@@ -996,6 +1121,13 @@ theodds_event_props <- function(event_id,
     }
   }
 
+  ## Budget guard: skip Odds API if remaining requests critically low
+  if (!is.na(.odds_api_events_store$budget_remaining) &&
+      .odds_api_events_store$budget_remaining <= (if (exists("ODDS_API_BUDGET_STOP_REMAINING")) ODDS_API_BUDGET_STOP_REMAINING else 10L)) {
+    log_info("[ODDS_API] Budget exhausted (remaining=%d). Skipping API call.", .odds_api_events_store$budget_remaining)
+    return(NULL)
+  }
+
   ## Batch all markets in one call
   markets_str <- paste(markets, collapse = ",")
   books_str   <- paste(bookmakers, collapse = ",")
@@ -1017,11 +1149,14 @@ theodds_event_props <- function(event_id,
   status <- httr::status_code(resp)
   .odds_api_events_store$last_props_status <- suppressWarnings(as.integer(status))
 
-  ## Log remaining quota from headers
+  ## Log remaining quota from headers and store in budget tracker
   remaining <- httr::headers(resp)[["x-requests-remaining"]]
   used      <- httr::headers(resp)[["x-requests-used"]]
   if (!is.null(remaining)) {
     log_debug("Odds API quota: %s remaining, %s used", remaining, used)
+    .odds_api_events_store$budget_remaining <- suppressWarnings(as.integer(remaining))
+    .odds_api_events_store$budget_used <- suppressWarnings(as.integer(used))
+    .odds_api_events_store$budget_updated_utc <- Sys.time()
   }
 
   if (status != 200) {
@@ -1300,6 +1435,13 @@ theodds_load_team_markets <- function(date = Sys.Date(),
     }
   }
 
+  ## Budget guard: skip Odds API if remaining requests critically low
+  if (!is.na(.odds_api_events_store$budget_remaining) &&
+      .odds_api_events_store$budget_remaining <= (if (exists("ODDS_API_BUDGET_STOP_REMAINING")) ODDS_API_BUDGET_STOP_REMAINING else 10L)) {
+    log_info("[ODDS_API] Budget exhausted (remaining=%d). Skipping API call.", .odds_api_events_store$budget_remaining)
+    return(NULL)
+  }
+
   window <- .date_window_utc(date)
   url <- sprintf(
     "https://api.the-odds-api.com/v4/sports/%s/odds?apiKey=%s&regions=us&markets=h2h,spreads,totals&oddsFormat=american&commenceTimeFrom=%s&commenceTimeTo=%s&dateFormat=iso",
@@ -1320,7 +1462,13 @@ theodds_load_team_markets <- function(date = Sys.Date(),
   }
 
   remaining <- httr::headers(resp)[["x-requests-remaining"]]
-  if (!is.null(remaining)) log_info("Odds API quota remaining: %s", remaining)
+  used      <- httr::headers(resp)[["x-requests-used"]]
+  if (!is.null(remaining)) {
+    log_info("Odds API quota remaining: %s", remaining)
+    .odds_api_events_store$budget_remaining <- suppressWarnings(as.integer(remaining))
+    .odds_api_events_store$budget_used <- suppressWarnings(as.integer(used))
+    .odds_api_events_store$budget_updated_utc <- Sys.time()
+  }
 
   data <- jsonlite::fromJSON(httr::content(resp, "text", encoding = "UTF-8"),
                              simplifyVector = FALSE)
@@ -1481,7 +1629,7 @@ espn_load_team_markets <- function(date = Sys.Date(), event_ids = NULL) {
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s",
     date_yyyymmdd
   )
-  payload <- tryCatch(jsonlite::fromJSON(url, simplifyVector = FALSE), error = function(e) NULL)
+  payload <- .espn_fetch_json(url)
   events <- payload$events %||% list()
   if (length(events) == 0) return(tibble())
 
@@ -1623,7 +1771,7 @@ espn_load_team_markets_summary <- function(date = Sys.Date(), event_ids = NULL, 
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s",
     date_yyyymmdd
   )
-  scoreboard <- tryCatch(jsonlite::fromJSON(scoreboard_url, simplifyVector = FALSE), error = function(e) NULL)
+  scoreboard <- .espn_fetch_json(scoreboard_url)
   events <- scoreboard$events %||% list()
   if (!is.list(events) || length(events) == 0) return(tibble())
 
@@ -1682,7 +1830,7 @@ espn_load_team_markets_summary <- function(date = Sys.Date(), event_ids = NULL, 
       "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=%s",
       eid
     )
-    payload <- tryCatch(jsonlite::fromJSON(summary_url, simplifyVector = FALSE), error = function(e) NULL)
+    payload <- .espn_fetch_json(summary_url)
     if (is.null(payload)) next
     pc <- payload[["pickcenter"]]
     if (!is.list(pc) || length(pc) == 0 || !is.list(pc[[1]])) next
@@ -1782,16 +1930,36 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
   src_order <- src_order[src_order %in% c("odds_api", "espn", "espn_summary")]
   if (length(src_order) == 0) src_order <- c("espn_summary", "espn", "odds_api")
 
+  ## Short-TTL in-memory cache: team markets change slowly; avoids N+2 ESPN GETs every cycle.
+  cache_ttl <- if (exists("TEAM_MARKETS_CACHE_TTL_SECONDS")) {
+    suppressWarnings(as.numeric(TEAM_MARKETS_CACHE_TTL_SECONDS))
+  } else {
+    120
+  }
+  eid_sig <- paste(sort(unique(as.character(event_ids %||% "ALL"))), collapse = ",")
+  cache_key <- paste(as.character(date), as.character(isTRUE(live_mode)),
+                     paste(src_order, collapse = ","), eid_sig, sep = "|")
+  ## Only cache in live_mode (purpose: avoid redundant GETs in live loop's 60s cycle).
+  if (isTRUE(live_mode) && !isTRUE(force_refresh) &&
+      !is.null(.team_markets_cache$data) &&
+      !is.null(.team_markets_cache$timestamp) &&
+      identical(.team_markets_cache$key, cache_key)) {
+    age_sec <- as.numeric(difftime(Sys.time(), .team_markets_cache$timestamp, units = "secs"))
+    if (is.finite(age_sec) && age_sec < cache_ttl) {
+      return(.team_markets_cache$data)
+    }
+  }
+
   .norm_tm_team <- function(x) {
     vals <- as.character(x %||% NA_character_)
     vals[!nzchar(trimws(vals))] <- NA_character_
     if (exists("nba_team_to_abbrev", mode = "function")) {
       vals <- vapply(vals, function(v) {
         if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
-        v_trim <- toupper(trimws(v))
-        if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
-        out <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
-        if (is.na(out) || !nzchar(trimws(out))) NA_character_ else out
+        raw <- trimws(as.character(v))
+        out <- tryCatch(as.character(nba_team_to_abbrev(raw)), error = function(e) NA_character_)
+        if (length(out) == 0 || is.na(out) || !nzchar(trimws(out))) out <- raw
+        toupper(trimws(as.character(out)))
       }, character(1))
     }
     vals <- toupper(trimws(vals))
@@ -1882,7 +2050,9 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
 
   batches <- list()
   source_rows <- setNames(rep(0L, length(src_order)), src_order)
-  stop_on_first_success <- if (exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS")) {
+  stop_on_first_success <- if (isTRUE(live_mode) && exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE")) {
+    isTRUE(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS_LIVE)
+  } else if (exists("TEAM_MARKETS_STOP_ON_FIRST_SUCCESS")) {
     isTRUE(TEAM_MARKETS_STOP_ON_FIRST_SUCCESS)
   } else {
     FALSE
@@ -1947,7 +2117,10 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
       sprintf("; skipped_after_success=%s", paste(skipped, collapse = ","))
     )
   }
-  team_status <- if ("odds_api" %in% attempted_sources) {
+  ## Only attribute Odds API status when odds_api is the primary source;
+
+  ## otherwise the 401 from odds_api is misleadingly labeled "primary_status".
+  team_status <- if (primary_src == "odds_api" && "odds_api" %in% attempted_sources) {
     suppressWarnings(as.integer(get_odds_api_last_team_status() %||% NA_integer_))
   } else {
     NA_integer_
@@ -2057,6 +2230,12 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
   }
 
   attr(out, "team_market_health") <- health
+
+  ## Store in team markets cache.
+  .team_markets_cache$data <- out
+  .team_markets_cache$timestamp <- Sys.time()
+  .team_markets_cache$key <- cache_key
+
   out
 }
 
@@ -3674,19 +3853,31 @@ scrape_prop_lines <- function(book = "DraftKings",
   }
 
   for (src in source_order) {
+    ## Circuit breaker: skip source if tripped
+    if (.cb_is_open(src)) {
+      if (exists("log_info", mode = "function")) {
+        log_info("Circuit breaker open for source '%s' — skipping (cooldown active)", src)
+      }
+      add_attempt(src, "circuit_breaker_open", 0L, "skipped by circuit breaker")
+      next
+    }
+
     if (identical(src, "bettingpros_scrape")) {
       log_info("Trying BettingPros props source...")
       bp_rows <- tryCatch(load_prop_odds_from_bettingpros(date = date), error = function(e) {
         log_warn("BettingPros props source failed: %s", conditionMessage(e))
+        .cb_record_failure(src)
         NULL
       })
       bp_n <- if (!is.null(bp_rows)) nrow(bp_rows) else 0L
       add_attempt(src, ifelse(bp_n > 0, "ok", "no_rows"), bp_n, NA_character_)
       if (!is.null(bp_rows) && bp_n > 0) {
+        .cb_record_success(src)
         result <- bp_rows
         selected_source <- src
         break
       }
+      if (is.null(bp_rows)) .cb_record_failure(src)
       next
     }
 
@@ -3694,12 +3885,14 @@ scrape_prop_lines <- function(book = "DraftKings",
       log_info("Trying Prop Odds API...")
       pa_rows <- tryCatch(load_prop_odds_from_prop_odds_api(date = date), error = function(e) {
         log_warn("Prop Odds API failed: %s", conditionMessage(e))
+        .cb_record_failure(src)
         NULL
       })
       pa_n <- if (!is.null(pa_rows)) nrow(pa_rows) else 0L
       pa_status <- if (!nzchar(if (exists("PROP_ODDS_API_KEY")) as.character(PROP_ODDS_API_KEY %||% "") else "")) "skipped_no_api_key" else ifelse(pa_n > 0, "ok", "no_rows")
       add_attempt(src, pa_status, pa_n, NA_character_)
       if (!is.null(pa_rows) && pa_n > 0) {
+        .cb_record_success(src)
         result <- pa_rows
         selected_source <- src
         break
@@ -3711,12 +3904,14 @@ scrape_prop_lines <- function(book = "DraftKings",
       log_info("Trying SportsDataIO API...")
       sd_rows <- tryCatch(load_prop_odds_from_sportsdataio_api(date = date), error = function(e) {
         log_warn("SportsDataIO API failed: %s", conditionMessage(e))
+        .cb_record_failure(src)
         NULL
       })
       sd_n <- if (!is.null(sd_rows)) nrow(sd_rows) else 0L
       sd_status <- if (!nzchar(if (exists("SPORTSDATAIO_API_KEY")) as.character(SPORTSDATAIO_API_KEY %||% "") else "")) "skipped_no_api_key" else ifelse(sd_n > 0, "ok", "no_rows")
       add_attempt(src, sd_status, sd_n, NA_character_)
       if (!is.null(sd_rows) && sd_n > 0) {
+        .cb_record_success(src)
         result <- sd_rows
         selected_source <- src
         break
@@ -3728,11 +3923,13 @@ scrape_prop_lines <- function(book = "DraftKings",
       log_info("Trying historical odds archive...")
       arch_rows <- tryCatch(load_prop_odds_from_odds_api_archive(date = date), error = function(e) {
         log_warn("Odds archive load failed: %s", conditionMessage(e))
+        .cb_record_failure(src)
         NULL
       })
       arch_n <- if (!is.null(arch_rows)) nrow(arch_rows) else 0L
       add_attempt(src, ifelse(arch_n > 0, "ok", "no_rows"), arch_n, NA_character_)
       if (!is.null(arch_rows) && arch_n > 0) {
+        .cb_record_success(src)
         result <- arch_rows
         selected_source <- src
         break
@@ -3753,12 +3950,14 @@ scrape_prop_lines <- function(book = "DraftKings",
         scrape_prop_lines_rotowire(date = date, events = map_events),
         error = function(e) {
           log_warn("RotoWire scrape failed: %s", conditionMessage(e))
+          .cb_record_failure(src)
           NULL
         }
       )
       rw_n <- if (!is.null(rw_rows)) nrow(rw_rows) else 0L
       add_attempt(src, ifelse(rw_n > 0, "ok", "no_rows"), rw_n, NA_character_)
       if (!is.null(rw_rows) && rw_n > 0) {
+        .cb_record_success(src)
         result <- rw_rows
         selected_source <- src
         break
@@ -3783,12 +3982,14 @@ scrape_prop_lines <- function(book = "DraftKings",
         ),
         error = function(e) {
           log_warn("Odds API failed: %s", conditionMessage(e))
+          .cb_record_failure(src)
           list(props = NULL, events = NULL, hard_stop = FALSE, message = conditionMessage(e))
         }
       )
       if (isTRUE(api_result$hard_stop)) {
         msg <- api_result$message %||% "Odds API quality gate failed"
         add_attempt(src, "hard_stop", 0L, msg)
+        .cb_record_failure(src)
         if (isTRUE(live_mode) || isTRUE(allow_empty)) {
           log_warn("Odds API quality gate in live mode: %s", msg)
         } else {
@@ -3798,6 +3999,7 @@ scrape_prop_lines <- function(book = "DraftKings",
         odds_rows <- api_result$props %||% tibble()
         add_attempt(src, ifelse(nrow(odds_rows) > 0, "ok", "no_rows"), nrow(odds_rows), api_result$message %||% NA_character_)
         if (nrow(odds_rows) > 0) {
+          .cb_record_success(src)
           result <- odds_rows
           selected_source <- src
           break
@@ -3810,11 +4012,13 @@ scrape_prop_lines <- function(book = "DraftKings",
       log_info("Trying DraftKings scraping...")
       dk_rows <- tryCatch(scrape_prop_lines_dk(date), error = function(e) {
         log_warn("DraftKings scrape failed: %s", conditionMessage(e))
+        .cb_record_failure(src)
         NULL
       })
       dk_n <- if (!is.null(dk_rows)) nrow(dk_rows) else 0L
       add_attempt(src, ifelse(dk_n > 0, "ok", "no_rows"), dk_n, NA_character_)
       if (!is.null(dk_rows) && dk_n > 0) {
+        .cb_record_success(src)
         result <- dk_rows
         selected_source <- src
         break
@@ -3826,11 +4030,13 @@ scrape_prop_lines <- function(book = "DraftKings",
       log_info("Trying CSV fallback...")
       csv_rows <- tryCatch(load_prop_odds_from_csv(date), error = function(e) {
         log_warn("CSV fallback failed: %s", conditionMessage(e))
+        .cb_record_failure(src)
         NULL
       })
       csv_n <- if (!is.null(csv_rows)) nrow(csv_rows) else 0L
       add_attempt(src, ifelse(csv_n > 0, "ok", "no_rows"), csv_n, NA_character_)
       if (!is.null(csv_rows) && csv_n > 0) {
+        .cb_record_success(src)
         result <- csv_rows
         selected_source <- src
         break
@@ -3940,6 +4146,7 @@ scrape_prop_lines <- function(book = "DraftKings",
   ## matchup-level missing stats from secondary scraped sources.
   supplement_added <- 0L
   supplement_sources <- character()
+  supplement_rows_by_source <- integer(0)
   if (!isTRUE(live_mode) &&
       !is.na(selected_source) &&
       identical(as.character(selected_source), "bettingpros_scrape")) {
@@ -3977,6 +4184,8 @@ scrape_prop_lines <- function(book = "DraftKings",
           result <- merged
           supplement_added <- supplement_added + added_n
           supplement_sources <- unique(c(supplement_sources, supp_src))
+          prev_n <- suppressWarnings(as.integer(supplement_rows_by_source[[supp_src]] %||% 0L))
+          supplement_rows_by_source[[supp_src]] <- as.integer(prev_n + added_n)
         }
         if (is.finite(missing_after) && missing_after == 0L) break
       }
@@ -4022,6 +4231,9 @@ scrape_prop_lines <- function(book = "DraftKings",
     )
   }
   attr(result, "active_prop_source") <- selected_source
+  attr(result, "supplement_rows_added") <- as.integer(supplement_added %||% 0L)
+  attr(result, "supplement_sources") <- as.character(supplement_sources %||% character())
+  attr(result, "supplement_rows_by_source") <- supplement_rows_by_source
   if (!is.null(ids_aligned)) {
     attr(result, "event_ids_aligned") <- isTRUE(ids_aligned)
   }
@@ -4074,8 +4286,12 @@ scrape_prop_lines <- function(book = "DraftKings",
 
 ## Normalize player names for fuzzy matching
 .normalize_player_name <- function(x) {
-  x <- tolower(trimws(x))
+  x <- trimws(x)
+  ## ASCII transliteration: ć→c, č→c, ü→u, ñ→n, etc.
+  x <- iconv(x, from = "UTF-8", to = "ASCII//TRANSLIT", sub = "")
+  x[is.na(x)] <- ""
+  x <- tolower(x)
   x <- gsub("[^a-z ]", "", x)       # strip non-alpha
   x <- gsub("\\s+", " ", x)         # collapse whitespace
-  x
+  trimws(x)
 }

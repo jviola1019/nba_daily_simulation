@@ -434,6 +434,17 @@ fit_gating_calibration_models <- function(predictions_df,
     min_logloss_improvement <- 0.003
   }
 
+  ## Per-stat override: look up stat-specific logloss improvement thresholds
+  ## from GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT list. Falls back
+
+  ## to the global min_logloss_improvement when stat is not in the list.
+  min_logloss_by_stat <- if (exists("GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT") &&
+                             is.list(GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT)) {
+    GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT
+  } else {
+    list()
+  }
+
   min_rows <- if (exists("GATING_CALIBRATION_MIN_ROWS")) suppressWarnings(as.integer(GATING_CALIBRATION_MIN_ROWS)) else 75L
   if (is.na(min_rows) || min_rows < 30L) min_rows <- 75L
 
@@ -509,9 +520,17 @@ fit_gating_calibration_models <- function(predictions_df,
     train_start <- min(sub$.date, na.rm = TRUE)
     train_end <- max(sub$.date, na.rm = TRUE)
     identity_row <- method_tbl %>% filter(tolower(method) == "identity") %>% slice(1)
+
+    ## Resolve stat-specific logloss improvement threshold
+    stat_logloss_threshold <- min_logloss_improvement
+    if (length(min_logloss_by_stat) > 0 && st %in% names(min_logloss_by_stat)) {
+      stat_val <- suppressWarnings(as.numeric(min_logloss_by_stat[[st]]))
+      if (is.finite(stat_val) && stat_val >= 0) stat_logloss_threshold <- stat_val
+    }
+
     best_calibrated <- .gcal_pick_best_calibrated_row(
       method_tbl = method_tbl,
-      min_logloss_improvement = min_logloss_improvement
+      min_logloss_improvement = stat_logloss_threshold
     )
     if (nrow(best_calibrated) == 0) next
 
@@ -520,7 +539,7 @@ fit_gating_calibration_models <- function(predictions_df,
       gain <- identity_row$cv_logloss[[1]] - best_calibrated$cv_logloss[[1]]
       use_identity <- .gcal_should_use_identity(
         gain = gain,
-        min_logloss_improvement = min_logloss_improvement,
+        min_logloss_improvement = stat_logloss_threshold,
         identity_slope = suppressWarnings(as.numeric(identity_row$cv_cal_slope[[1]])),
         best_calibrated_slope = suppressWarnings(as.numeric(best_calibrated$cv_cal_slope[[1]]))
       )

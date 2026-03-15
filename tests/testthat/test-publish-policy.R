@@ -193,6 +193,112 @@ test_that("evaluate_publish_policy excludes in-progress games from coverage deno
   expect_equal(pol$state, "A")
 })
 
+test_that("coverage regression: alias ID mismatch can reproduce 80% and team-key alignment recovers full coverage", {
+  skip_if_not(exists("evaluate_publish_policy", mode = "function"))
+  skip_if_not(exists(".align_prop_ids_by_teams", mode = "function"))
+
+  old_cov <- if (exists("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", inherits = TRUE)) get("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", envir = .GlobalEnv) else 0.95
+  old_req_bt <- if (exists("PUBLISH_REQUIRE_BACKTEST_CSV", inherits = TRUE)) get("PUBLISH_REQUIRE_BACKTEST_CSV", envir = .GlobalEnv) else TRUE
+  on.exit({
+    assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", old_cov, envir = .GlobalEnv)
+    assign("PUBLISH_REQUIRE_BACKTEST_CSV", old_req_bt, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", 0.95, envir = .GlobalEnv)
+  assign("PUBLISH_REQUIRE_BACKTEST_CSV", FALSE, envir = .GlobalEnv)
+
+  schedule <- tibble::tibble(
+    game_id = c(sprintf("g%02d", 1:8), "g_nop_lal", "g_phx_sac"),
+    home_team = c("BOS", "MIA", "DAL", "DEN", "CHI", "CLE", "DET", "ATL", "NOP", "PHX"),
+    away_team = c("NYK", "ORL", "HOU", "LAL", "MIL", "IND", "TOR", "BKN", "LAL", "SAC"),
+    game_status = "scheduled",
+    is_live = FALSE
+  )
+
+  mk_props <- function(gid) {
+    tibble::tibble(
+      game_id = gid,
+      event_id = gid,
+      player_id = c(paste0(gid, "_p"), paste0(gid, "_p"), paste0(gid, "_p")),
+      player_name = c(paste0("Player ", gid), paste0("Player ", gid), paste0("Player ", gid)),
+      stat_type = c("points", "rebounds", "assists"),
+      stat = c("points", "rebounds", "assists"),
+      line = c(20.5, 7.5, 5.5),
+      over_odds = c(-110, -110, -110),
+      under_odds = c(-110, -110, -110),
+      odds_over = c(-110, -110, -110),
+      odds_under = c(-110, -110, -110),
+      market_prob_over = c(0.5, 0.5, 0.5),
+      market_prob_under = c(0.5, 0.5, 0.5),
+      blended_prob_over = c(0.54, 0.55, 0.56),
+      ev_over = c(0.01, 0.01, 0.01),
+      ev_under = c(-0.01, -0.01, -0.01),
+      bookmaker = c("draftkings", "draftkings", "draftkings"),
+      home_team = NA_character_,
+      away_team = NA_character_
+    )
+  }
+
+  aligned_game_ids <- as.character(schedule$game_id[1:8])
+  props_aligned <- dplyr::bind_rows(lapply(aligned_game_ids, mk_props))
+  props_alias <- dplyr::bind_rows(
+    mk_props("27365") %>% dplyr::mutate(home_team = "Los Angeles Lakers", away_team = "NOR"),
+    mk_props("27366") %>% dplyr::mutate(home_team = "Sacramento Kings", away_team = "PHO")
+  )
+  props_raw <- dplyr::bind_rows(props_aligned, props_alias)
+
+  team <- tibble::tibble(
+    game_id = rep(as.character(schedule$game_id), each = 3),
+    event_id = rep(as.character(schedule$game_id), each = 3),
+    market_type = rep(c("team_totals", "spreads", "h2h"), times = nrow(schedule)),
+    side = rep(c("over", "home", "home"), times = nrow(schedule)),
+    line = rep(c(110.5, -3.5, NA_real_), times = nrow(schedule)),
+    odds = -110,
+    market_prob = 0.5,
+    blended_prob = 0.55,
+    ev = 0.01,
+    bookmaker = "draftkings"
+  )
+
+  mk_results <- function(props_df) {
+    game_ids <- as.character(schedule$game_id)
+    game_list <- setNames(
+      lapply(game_ids, function(gid) {
+        list(game_id = gid, prop_probs = props_df %>% dplyr::filter(as.character(game_id) == gid))
+      }),
+      game_ids
+    )
+    list(
+      schedule = schedule,
+      results = game_list,
+      team_markets_raw = team,
+      team_market_table = tibble::tibble(),
+      live_market_table = tibble::tibble()
+    )
+  }
+
+  pol_before <- evaluate_publish_policy(
+    results = mk_results(props_raw),
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
+    user_supplied_date = TRUE,
+    backtest_meta = list(rows = 0L, resolved_rows = 0L)
+  )
+  expect_equal(pol_before$coverage_pct, 0.8)
+  expect_equal(pol_before$state, "B")
+
+  props_fixed <- .align_prop_ids_by_teams(props_raw, schedule)
+  pol_after <- evaluate_publish_policy(
+    results = mk_results(props_fixed),
+    run_date = as.Date(test_run_date),
+    schedule_date_used = as.Date(test_run_date),
+    user_supplied_date = TRUE,
+    backtest_meta = list(rows = 0L, resolved_rows = 0L)
+  )
+  expect_equal(pol_after$coverage_pct, 1.0)
+  expect_equal(pol_after$state, "A")
+})
+
 test_that("evaluate_publish_policy returns State C on structural validation failure", {
   skip_if_not(exists("evaluate_publish_policy", mode = "function"))
 
@@ -875,4 +981,350 @@ test_that("team-market 401 degradation disables team domain without forcing Stat
   expect_true(isTRUE(pol$team_market_domain_disabled))
   expect_true(pol$state %in% c("A", "B"))
   expect_false(pol$state == "C")
+})
+
+## =============================================================================
+## Phase 1.3 / 1.4 Tests: Coverage Policy Relaxation + Diagnostic Endpoint
+## =============================================================================
+
+test_that("partial stat coverage scoring: game with 2/3 stats scores at ~0.67 when enabled", {
+  skip_if_not(exists(".pp_calc_game_market_coverage", mode = "function"))
+
+  old_partial <- if (exists("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", inherits = TRUE)) get("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", envir = .GlobalEnv) else FALSE
+  on.exit(assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", old_partial, envir = .GlobalEnv), add = TRUE)
+  assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", TRUE, envir = .GlobalEnv)
+
+  schedule <- tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA")
+
+  ## Only points and rebounds, missing assists
+  player_props <- tibble::tibble(
+    game_id = "g1",
+    event_id = "g1",
+    stat_type = c("points", "rebounds"),
+    line = c(20.5, 7.5),
+    over_odds = c(-110, -110),
+    under_odds = c(-110, -110),
+    bookmaker = c("draftkings", "draftkings")
+  )
+  team_markets <- tibble::tibble(
+    game_id = "g1",
+    event_id = "g1",
+    market_type = c("team_totals", "spreads", "h2h"),
+    side = c("over", "home", "home"),
+    line = c(110.5, -3.5, NA_real_),
+    odds = c(-110, -110, -110),
+    bookmaker = c("draftkings", "draftkings", "draftkings")
+  )
+
+  cov <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets,
+    required_player = c("points", "rebounds", "assists"),
+    required_team = c("team_totals", "spreads", "h2h")
+  )
+
+  expect_equal(nrow(cov), 1)
+  ## 5 out of 6 required markets present -> weight = 5/6
+  expect_equal(cov$stat_coverage_frac, 5 / 6, tolerance = 0.001)
+  expect_equal(cov$required_complete_weight, 5 / 6, tolerance = 0.001)
+  expect_false(cov$required_complete)
+  expect_equal(cov$coverage_confidence, "partial")
+})
+
+test_that("benchmark book alternative relaxation works with >= 3 distinct books", {
+  skip_if_not(exists(".pp_calc_game_market_coverage", mode = "function"))
+
+  old_alt <- if (exists("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", inherits = TRUE)) get("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", envir = .GlobalEnv) else c("fanduel", "betmgm")
+  on.exit(assign("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", old_alt, envir = .GlobalEnv), add = TRUE)
+  assign("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", c("fanduel", "betmgm"), envir = .GlobalEnv)
+
+  schedule <- tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA")
+
+  ## No draftkings (the benchmark_book), but 3 other books including fanduel
+  player_props <- tibble::tibble(
+    game_id = rep("g1", 3),
+    event_id = rep("g1", 3),
+    stat_type = c("points", "rebounds", "assists"),
+    line = c(20.5, 7.5, 5.5),
+    over_odds = c(-110, -110, -110),
+    under_odds = c(-110, -110, -110),
+    bookmaker = c("fanduel", "caesars", "espnbet")
+  )
+  team_markets <- tibble::tibble(
+    game_id = "g1",
+    event_id = "g1",
+    market_type = c("team_totals", "spreads", "h2h"),
+    side = c("over", "home", "home"),
+    line = c(110.5, -3.5, NA_real_),
+    odds = c(-110, -110, -110),
+    bookmaker = c("fanduel", "caesars", "espnbet")
+  )
+
+  cov <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets,
+    benchmark_book = "draftkings"
+  )
+
+  expect_equal(nrow(cov), 1)
+  ## fanduel is in alternatives and >= 3 distinct books -> benchmark satisfied
+
+  expect_true(cov$has_benchmark_book)
+})
+
+test_that("benchmark book alternatives rejected with < 3 distinct books", {
+  skip_if_not(exists(".pp_calc_game_market_coverage", mode = "function"))
+
+  old_alt <- if (exists("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", inherits = TRUE)) get("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", envir = .GlobalEnv) else c("fanduel", "betmgm")
+  on.exit(assign("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", old_alt, envir = .GlobalEnv), add = TRUE)
+  assign("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES", c("fanduel", "betmgm"), envir = .GlobalEnv)
+
+  schedule <- tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA")
+
+  ## Only 2 distinct books (fanduel, caesars) — below the 3-book threshold
+  player_props <- tibble::tibble(
+    game_id = rep("g1", 3),
+    event_id = rep("g1", 3),
+    stat_type = c("points", "rebounds", "assists"),
+    line = c(20.5, 7.5, 5.5),
+    over_odds = c(-110, -110, -110),
+    under_odds = c(-110, -110, -110),
+    bookmaker = c("fanduel", "fanduel", "caesars")
+  )
+  team_markets <- tibble::tibble(
+    game_id = "g1",
+    event_id = "g1",
+    market_type = c("team_totals", "spreads", "h2h"),
+    side = c("over", "home", "home"),
+    line = c(110.5, -3.5, NA_real_),
+    odds = c(-110, -110, -110),
+    bookmaker = c("fanduel", "fanduel", "caesars")
+  )
+
+  cov <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets,
+    benchmark_book = "draftkings"
+  )
+
+  expect_equal(nrow(cov), 1)
+  ## Only 2 distinct books — alternative fallback should NOT activate
+  expect_false(cov$has_benchmark_book)
+})
+
+test_that("coverage_confidence='partial' tagging on partial games", {
+  skip_if_not(exists(".pp_calc_game_market_coverage", mode = "function"))
+
+  old_partial <- if (exists("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", inherits = TRUE)) get("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", envir = .GlobalEnv) else FALSE
+  on.exit(assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", old_partial, envir = .GlobalEnv), add = TRUE)
+
+  schedule <- tibble::tibble(
+    game_id = c("g1", "g2"),
+    home_team = c("BOS", "LAL"),
+    away_team = c("MIA", "DEN")
+  )
+
+  ## g1: full coverage (3/3 player stats + 3/3 team markets)
+  ## g2: partial (only points, missing rebounds+assists)
+  player_props <- tibble::tibble(
+    game_id = c(rep("g1", 3), "g2"),
+    event_id = c(rep("g1", 3), "g2"),
+    stat_type = c("points", "rebounds", "assists", "points"),
+    line = c(20.5, 7.5, 5.5, 22.5),
+    over_odds = c(-110, -110, -110, -110),
+    under_odds = c(-110, -110, -110, -110),
+    bookmaker = c("draftkings", "draftkings", "draftkings", "draftkings")
+  )
+  team_markets <- tibble::tibble(
+    game_id = rep(c("g1", "g2"), each = 3),
+    event_id = rep(c("g1", "g2"), each = 3),
+    market_type = rep(c("team_totals", "spreads", "h2h"), 2),
+    side = rep(c("over", "home", "home"), 2),
+    line = c(110.5, -3.5, NA_real_, 112.5, -1.5, NA_real_),
+    odds = rep(-110, 6),
+    bookmaker = rep("draftkings", 6)
+  )
+
+  ## With partial coverage DISABLED: both should be "full"
+  assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", FALSE, envir = .GlobalEnv)
+  cov_disabled <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets
+  )
+  expect_true(all(cov_disabled$coverage_confidence == "full"))
+
+  ## With partial coverage ENABLED: g2 should be "partial"
+  assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", TRUE, envir = .GlobalEnv)
+  cov_enabled <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets
+  )
+  expect_equal(cov_enabled$coverage_confidence[cov_enabled$game_id == "g1"], "full")
+  expect_equal(cov_enabled$coverage_confidence[cov_enabled$game_id == "g2"], "partial")
+})
+
+test_that("default (disabled) partial coverage behavior is unchanged", {
+  skip_if_not(exists(".pp_calc_game_market_coverage", mode = "function"))
+
+  old_partial <- if (exists("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", inherits = TRUE)) get("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", envir = .GlobalEnv) else FALSE
+  on.exit(assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", old_partial, envir = .GlobalEnv), add = TRUE)
+  assign("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE", FALSE, envir = .GlobalEnv)
+
+  schedule <- tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA")
+
+  ## Missing assists -> not complete
+  player_props <- tibble::tibble(
+    game_id = "g1",
+    event_id = "g1",
+    stat_type = c("points", "rebounds"),
+    line = c(20.5, 7.5),
+    over_odds = c(-110, -110),
+    under_odds = c(-110, -110),
+    bookmaker = c("draftkings", "draftkings")
+  )
+  team_markets <- tibble::tibble(
+    game_id = "g1",
+    event_id = "g1",
+    market_type = c("team_totals", "spreads", "h2h"),
+    side = c("over", "home", "home"),
+    line = c(110.5, -3.5, NA_real_),
+    odds = c(-110, -110, -110),
+    bookmaker = c("draftkings", "draftkings", "draftkings")
+  )
+
+  cov <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets
+  )
+
+  expect_equal(nrow(cov), 1)
+  ## When disabled, required_complete_weight should be binary 0 (not fractional)
+  expect_equal(cov$required_complete_weight, 0)
+  expect_false(cov$required_complete)
+  ## coverage_confidence should be "full" even for incomplete games when partial mode is disabled
+  expect_equal(cov$coverage_confidence, "full")
+})
+
+test_that("/coverage endpoint returns valid JSON structure (mock test)", {
+  skip_if_not(exists("nba_build_site_app", mode = "function"))
+  skip_if_not(exists("nba_json_response", mode = "function"))
+  skip_if_not(exists("nba_load_snapshot_bundle", mode = "function"))
+
+  ## Build a mock snapshot with coverage data and write it to temp dir
+  td <- tempfile("coverage_endpoint_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  mock_snap <- list(
+    meta = list(
+      generated_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+      publish_state = "A",
+      coverage_pct = 0.85,
+      benchmark_pct = 0.90,
+      coverage_tbl = tibble::tibble(
+        game_id = c("g1", "g2"),
+        required_complete = c(TRUE, FALSE),
+        required_complete_weight = c(1.0, 0.67),
+        stat_coverage_frac = c(1.0, 0.67),
+        coverage_confidence = c("full", "partial"),
+        has_primary_book = c(TRUE, TRUE),
+        has_benchmark_book = c(TRUE, FALSE),
+        has_any_odds = c(TRUE, TRUE),
+        missing_market_count = c(0L, 1L),
+        missing_markets = c("", "player_assists")
+      )
+    ),
+    coverage = list(
+      by_game = tibble::tibble(
+        game_id = c("g1", "g2"),
+        required_complete = c(TRUE, FALSE),
+        required_complete_weight = c(1.0, 0.67),
+        stat_coverage_frac = c(1.0, 0.67),
+        coverage_confidence = c("full", "partial"),
+        has_primary_book = c(TRUE, TRUE),
+        has_benchmark_book = c(TRUE, FALSE),
+        has_any_odds = c(TRUE, TRUE),
+        missing_market_count = c(0L, 1L),
+        missing_markets = c("", "player_assists")
+      ),
+      pct = 0.85,
+      benchmark_pct = 0.90,
+      partial_game_ids = "g2"
+    ),
+    recommendations = list(rows = tibble::tibble()),
+    props = list(rows = tibble::tibble()),
+    teams = list(rows = tibble::tibble()),
+    live = list(rows = tibble::tibble()),
+    accuracy = list(status = "unavailable"),
+    qa = list(ok = TRUE, checks = tibble::tibble(), failures = character())
+  )
+  saveRDS(mock_snap, file.path(td, "latest_snapshot.rds"))
+
+  bundle <- nba_load_snapshot_bundle(output_dir = td)
+  snap <- bundle$snapshot
+  expect_true(!is.null(snap$coverage) || !is.null(snap$meta$coverage_tbl))
+
+  ## Verify JSON serialization works
+  cov_data <- snap$coverage %||% list(
+    by_game = snap$meta$coverage_tbl %||% tibble::tibble(),
+    pct = snap$meta$coverage_pct %||% NA_real_,
+    benchmark_pct = snap$meta$benchmark_pct %||% NA_real_,
+    partial_game_ids = character()
+  )
+  json_out <- jsonlite::toJSON(cov_data, auto_unbox = TRUE, pretty = TRUE)
+  parsed <- jsonlite::fromJSON(as.character(json_out))
+
+  expect_true("by_game" %in% names(parsed) || "pct" %in% names(parsed))
+  if ("pct" %in% names(parsed)) expect_equal(parsed$pct, 0.85)
+  if ("by_game" %in% names(parsed)) expect_equal(nrow(parsed$by_game), 2)
+})
+
+test_that("coverage matrix matches game count", {
+  skip_if_not(exists(".pp_calc_game_market_coverage", mode = "function"))
+
+  n_games <- 5L
+  schedule <- tibble::tibble(
+    game_id = paste0("g", seq_len(n_games)),
+    home_team = c("BOS", "LAL", "CHI", "MIA", "DEN"),
+    away_team = c("NYK", "GSW", "MIL", "ORL", "PHX")
+  )
+
+  mk_props <- function(gid) {
+    tibble::tibble(
+      game_id = gid,
+      event_id = gid,
+      stat_type = c("points", "rebounds", "assists"),
+      line = c(20.5, 7.5, 5.5),
+      over_odds = c(-110, -110, -110),
+      under_odds = c(-110, -110, -110),
+      bookmaker = c("draftkings", "draftkings", "draftkings")
+    )
+  }
+  player_props <- dplyr::bind_rows(lapply(schedule$game_id, mk_props))
+  team_markets <- tibble::tibble(
+    game_id = rep(schedule$game_id, each = 3),
+    event_id = rep(schedule$game_id, each = 3),
+    market_type = rep(c("team_totals", "spreads", "h2h"), n_games),
+    side = rep(c("over", "home", "home"), n_games),
+    line = rep(c(110.5, -3.5, NA_real_), n_games),
+    odds = rep(-110, 3 * n_games),
+    bookmaker = rep("draftkings", 3 * n_games)
+  )
+
+  cov <- .pp_calc_game_market_coverage(
+    schedule = schedule,
+    player_props = player_props,
+    team_markets = team_markets
+  )
+
+  expect_equal(nrow(cov), n_games)
+  expect_equal(length(unique(cov$game_id)), n_games)
+  expect_true(all(cov$required_complete))
+  expect_true(all(cov$stat_coverage_frac == 1.0))
 })

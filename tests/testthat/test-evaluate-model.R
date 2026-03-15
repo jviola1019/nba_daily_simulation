@@ -210,3 +210,48 @@ test_that("team market evaluation uses blended_prob_over as primary published pr
   expect_true(nrow(bt_tm) > 0L)
   expect_equal(bt_tm$p_model_cal, bt_tm$p_blended, tolerance = 1e-12)
 })
+
+test_that("run_eval accepts preloaded backtest_df for multi-domain reuse", {
+  script_path <- file.path(project_root, "scripts", "evaluate_model.R")
+  skip_if_not(file.exists(script_path))
+
+  old_flag <- Sys.getenv("EVALUATE_MODEL_SOURCE_ONLY", unset = NA_character_)
+  on.exit({
+    if (is.na(old_flag)) Sys.unsetenv("EVALUATE_MODEL_SOURCE_ONLY") else Sys.setenv(EVALUATE_MODEL_SOURCE_ONLY = old_flag)
+  }, add = TRUE)
+  Sys.setenv(EVALUATE_MODEL_SOURCE_ONLY = "true")
+  source(script_path, local = .GlobalEnv)
+
+  td <- tempfile("eval_preloaded_df_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  out_dir <- file.path(td, "eval_latest")
+
+  bt <- tibble::tibble(
+    game_date = as.Date(c("2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04")),
+    actual_over = c(1, 0, 1, 0),
+    actual_push = c(0L, 0L, 0L, 0L),
+    eval_domain = c("player_props", "player_props", "team_markets", "team_markets"),
+    p_market = c(0.52, 0.48, 0.55, 0.45),
+    p_model_raw = c(0.58, 0.42, 0.60, 0.40),
+    p_model_cal = c(0.57, 0.43, 0.59, 0.41),
+    p_blended = c(0.55, 0.45, 0.57, 0.43),
+    line = c(20.5, 19.5, 210.5, 211.5),
+    stat_type = c("points", "points", "totals", "totals"),
+    source_backtest_file = "fixture.csv"
+  )
+
+  res <- run_eval(
+    start_date = as.Date("2026-01-01"),
+    end_date = as.Date("2026-01-05"),
+    domain = "overall",
+    out_dir = out_dir,
+    cv = "walk_forward",
+    backtest_dir = file.path(td, "missing_backtest_dir"),
+    keep_history = FALSE,
+    backtest_df = bt
+  )
+
+  expect_true(file.exists(file.path(out_dir, "metrics_summary.csv")))
+  expect_gt(as.integer(res$rows), 0L)
+})

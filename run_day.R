@@ -92,6 +92,14 @@ tryCatch(source("R/postgame_accuracy.R"), error = function(e) {
 tryCatch(source("R/daily_eval_contract.R"), error = function(e) {
   message("Note: Could not source daily_eval_contract.R: ", conditionMessage(e))
 })
+## Source pregame line timing / runtime stage helpers
+tryCatch(source("R/pregame_line_timing.R"), error = function(e) {
+  message("Note: Could not source pregame_line_timing.R: ", conditionMessage(e))
+})
+## Source published probability contract / lineage / provenance helpers
+tryCatch(source("R/probability_contract.R"), error = function(e) {
+  message("Note: Could not source probability_contract.R: ", conditionMessage(e))
+})
 
 ## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
 default_date_note <- NULL
@@ -246,6 +254,13 @@ count_positive_ev <- function(results) {
   }, integer(1)))
 }
 
+.should_preload_shared_logs <- function(no_games_available = FALSE) {
+  mode <- tolower(trimws(Sys.getenv("PREGAME_PRELOAD_LOGS_FOR_REPORTS", unset = "auto")))
+  if (mode %in% c("1", "true", "yes", "on")) return(TRUE)
+  if (mode %in% c("0", "false", "no", "off")) return(FALSE)
+  !isTRUE(no_games_available)
+}
+
 latest_backtest_file <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results")) {
   if (is.null(backtest_dir) || !nzchar(backtest_dir) || !dir.exists(backtest_dir)) return(NA_character_)
   files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
@@ -397,11 +412,18 @@ validate_publish_readiness <- function(results, backtest_meta = NULL) {
     return(list(
       state = "A",
       execution_enabled = TRUE,
+      execution_enabled_player_props = TRUE,
+      execution_enabled_team_markets = TRUE,
       staking_enabled = TRUE,
       recommendations_enabled = TRUE,
+      domain_states = list(player_props = "A", team_markets = "A", overall = "A"),
+      domain_execution_gate_reasons_player_props = character(),
+      domain_execution_gate_reasons_team_markets = character(),
       structural_reasons = character(),
+      structural_failures = character(),
       execution_gate_reasons = character(),
       advisory = character(),
+      advisory_reasons = character(),
       coverage_pct = NA_real_,
       benchmark_pct = NA_real_,
       coverage_by_game = tibble::tibble(),
@@ -410,7 +432,10 @@ validate_publish_readiness <- function(results, backtest_meta = NULL) {
       validation_checks = tibble::tibble(),
       windows = tibble::tibble(),
       governance_rows = tibble::tibble(),
-      dq_rows = tibble::tibble()
+      dq_rows = tibble::tibble(),
+      compatibility_rows = tibble::tibble(),
+      compatibility_summary = list(enabled = FALSE, scope = "pregame", message = "publish_policy unavailable"),
+      compatibility_report = list(game_metrics = tibble::tibble(), side_mix_metrics = tibble::tibble(), baseline_stats = tibble::tibble())
     ))
   }
   policy <- evaluate_publish_policy(
@@ -418,7 +443,8 @@ validate_publish_readiness <- function(results, backtest_meta = NULL) {
     run_date = run_date,
     schedule_date_used = as.Date(results$schedule_date_used %||% run_date),
     user_supplied_date = isTRUE(user_supplied_date),
-    backtest_meta = backtest_meta
+    backtest_meta = backtest_meta,
+    policy_scope = "pregame"
   )
   if (identical(policy$state, "C")) {
     msg <- paste(unique(policy$structural_reasons %||% "Structural publish failure"), collapse = "; ")
@@ -431,11 +457,18 @@ build_no_games_publish_policy <- function(availability_reason = NA_character_) {
   list(
     state = "B",
     execution_enabled = FALSE,
+    execution_enabled_player_props = FALSE,
+    execution_enabled_team_markets = FALSE,
     staking_enabled = FALSE,
     recommendations_enabled = FALSE,
+    domain_states = list(player_props = "B", team_markets = "B", overall = "B"),
+    domain_execution_gate_reasons_player_props = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
+    domain_execution_gate_reasons_team_markets = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
     structural_reasons = character(),
+    structural_failures = character(),
     execution_gate_reasons = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
     advisory = character(),
+    advisory_reasons = character(),
     coverage_pct = NA_real_,
     benchmark_pct = NA_real_,
     coverage_by_game = tibble::tibble(),
@@ -444,7 +477,10 @@ build_no_games_publish_policy <- function(availability_reason = NA_character_) {
     validation_checks = tibble::tibble(),
     windows = tibble::tibble(),
     governance_rows = tibble::tibble(),
-    dq_rows = tibble::tibble()
+    dq_rows = tibble::tibble(),
+    compatibility_rows = tibble::tibble(),
+    compatibility_summary = list(enabled = TRUE, scope = "pregame", message = "No games available."),
+    compatibility_report = list(game_metrics = tibble::tibble(), side_mix_metrics = tibble::tibble(), baseline_stats = tibble::tibble())
   )
 }
 
@@ -828,6 +864,91 @@ append_retraining_telemetry <- function(policy, retrain_info, cause_categories =
   policy
 }
 
+append_prop_coverage_telemetry <- function(policy, results = NULL) {
+  if (is.null(policy)) return(policy)
+  gov <- policy$governance_rows %||% tibble::tibble(metric = character(), value = character())
+  if (!all(c("metric", "value") %in% names(gov))) gov <- tibble::tibble(metric = character(), value = character())
+
+  cov_tbl <- as_tibble(policy$coverage_by_game %||% tibble())
+  gate_num <- if (nrow(cov_tbl) > 0 && "required_complete" %in% names(cov_tbl)) {
+    suppressWarnings(as.integer(sum(as.logical(cov_tbl$required_complete), na.rm = TRUE)))
+  } else {
+    NA_integer_
+  }
+  gate_den <- if (nrow(cov_tbl) > 0) suppressWarnings(as.integer(nrow(cov_tbl))) else NA_integer_
+  gate_pct <- if (!is.na(gate_num) && !is.na(gate_den) && gate_den > 0) gate_num / gate_den else NA_real_
+  missing_games <- if (nrow(cov_tbl) > 0 && all(c("game_id", "required_complete", "missing_markets") %in% names(cov_tbl))) {
+    miss <- cov_tbl %>%
+      filter(!as.logical(required_complete)) %>%
+      mutate(
+        game_id = as.character(game_id),
+        missing_markets = as.character(missing_markets %||% "")
+      )
+    if (nrow(miss) > 0) {
+      paste(sprintf("%s[%s]", miss$game_id, ifelse(nzchar(miss$missing_markets), miss$missing_markets, "none")), collapse = "; ")
+    } else {
+      "none"
+    }
+  } else {
+    "unavailable"
+  }
+
+  prop_cov <- results$prop_market_coverage %||% list()
+  req_stats <- as.character(prop_cov$required_stats %||% c("points", "rebounds", "assists"))
+  req_stats <- req_stats[!is.na(req_stats) & nzchar(req_stats)]
+  req_stats_line <- if (length(req_stats) > 0) paste(req_stats, collapse = ",") else "points,rebounds,assists"
+
+  fmt_counts <- function(tbl, key_col, value_col = "rows") {
+    tt <- as_tibble(tbl %||% tibble())
+    if (nrow(tt) == 0 || !all(c(key_col, value_col) %in% names(tt))) return("none")
+    key <- as.character(tt[[key_col]] %||% "")
+    val <- suppressWarnings(as.integer(tt[[value_col]] %||% 0L))
+    keep <- !is.na(key) & nzchar(key) & !is.na(val)
+    key <- key[keep]
+    val <- val[keep]
+    if (length(key) == 0) return("none")
+    paste(sprintf("%s=%d", key, val), collapse = "; ")
+  }
+
+  source_counts <- fmt_counts(prop_cov$source_breakdown, "source", "rows")
+  book_counts <- fmt_counts(prop_cov$book_breakdown, "bookmaker", "rows")
+  backfill_counts <- fmt_counts(prop_cov$backfilled_by_source, "source", "backfilled_rows")
+
+  gov_add <- tibble::tibble(
+    metric = c(
+      "Coverage Breakdown Denominator Definition",
+      "Coverage Breakdown Numerator Definition",
+      "Coverage Breakdown Required Stats",
+      "Coverage Breakdown Gate Fraction",
+      "Coverage Breakdown Gate Percent",
+      "Coverage Breakdown Missing Games",
+      "Coverage Breakdown Prop Sources",
+      "Coverage Breakdown Prop Books",
+      "Coverage Breakdown Backfill"
+    ),
+    value = c(
+      "Denominator = non-live scheduled games in publish coverage_by_game.",
+      "Numerator = games where publish-policy required_complete=TRUE (required markets + primary book).",
+      req_stats_line,
+      ifelse(!is.na(gate_num) && !is.na(gate_den), sprintf("%d/%d", gate_num, gate_den), "NA"),
+      ifelse(!is.na(gate_pct), sprintf("%.1f%%", gate_pct * 100), "NA"),
+      missing_games,
+      source_counts,
+      book_counts,
+      backfill_counts
+    )
+  )
+  policy$governance_rows <- dplyr::bind_rows(gov, gov_add)
+
+  message(sprintf(
+    "Coverage breakdown telemetry: gate=%s | sources=%s | books=%s | backfill=%s",
+    ifelse(!is.na(gate_num) && !is.na(gate_den), sprintf("%d/%d", gate_num, gate_den), "NA"),
+    source_counts, book_counts, backfill_counts
+  ))
+
+  policy
+}
+
 .parse_dated_files <- function(dir_path, pattern, date_regex) {
   if (is.null(dir_path) || !nzchar(as.character(dir_path)) || !dir.exists(dir_path)) return(as.Date(character()))
   files <- list.files(dir_path, pattern = pattern, full.names = FALSE)
@@ -1061,7 +1182,14 @@ export_artifacts <- function(results, html_path, run_date, n_games, total_props,
     sprintf("total_props=%d", total_props),
     sprintf("positive_ev=%d", pos_ev),
     sprintf("simulations=%s", format(SIMULATION_COUNT, big.mark = ",")),
-    sprintf("elapsed_sec=%.1f", elapsed)
+    sprintf("elapsed_sec=%.1f", elapsed),
+    sprintf("publish_state=%s", as.character((results$publish_policy %||% list())$state %||% results$publish_state %||% NA_character_)),
+    sprintf("input_snapshot_hash=%s", as.character((results$meta %||% list())$input_snapshot_hash %||% NA_character_)),
+    sprintf("calibration_artifact_hash=%s", as.character((results$meta %||% list())$calibration_artifact_hash %||% NA_character_)),
+    sprintf("backtest_file_hash=%s", as.character((results$meta %||% list())$backtest_file_hash %||% NA_character_)),
+    sprintf("pipeline_version_hash=%s", as.character((results$meta %||% list())$pipeline_version_hash %||% NA_character_)),
+    sprintf("cache_provenance=%s", as.character((results$meta %||% list())$cache_provenance %||% "")),
+    sprintf("published_prob_contract_fallback_rows=%s", as.character(((results$meta %||% list())$published_probability_contract %||% list())$fallback_rows %||% 0L))
   )
   writeLines(log_lines, file.path(log_dir, "audit_context_latest.txt"))
   ## Optional historical run-context retention (disabled by default).
@@ -1199,6 +1327,18 @@ resolve_cycle_force_refresh <- function(cycle_idx = 1L, watch_mode = FALSE) {
 
 run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   force_refresh_cycle <- resolve_cycle_force_refresh(cycle_idx = cycle_idx, watch_mode = watch_mode)
+  runtime_timer <- if (exists("create_runtime_stage_timer", mode = "function")) {
+    create_runtime_stage_timer(enable = if (exists("PREGAME_RUNTIME_TIMING_TABLE_ENABLE")) isTRUE(PREGAME_RUNTIME_TIMING_TABLE_ENABLE) else TRUE)
+  } else {
+    NULL
+  }
+  .stage <- function(stage, expr) {
+    if (exists("runtime_stage_measure", mode = "function")) {
+      runtime_stage_measure(runtime_timer, stage, expr)
+    } else {
+      force(expr)
+    }
+  }
   if (exists("log_info", mode = "function")) {
     log_info(
       "Cycle %d refresh mode: %s",
@@ -1213,20 +1353,21 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     )
   }
 
-  results <- score_games_today(
+  results <- .stage("score_games_today_initial", score_games_today(
     date = run_date,
     n_sim = SIMULATION_COUNT,
     force_refresh = isTRUE(force_refresh_cycle),
     live_mode = live_mode,
     hide_finished = LIVE_HIDE_FINISHED_GAMES,
+    only_live_games = isTRUE(live_mode),
     allow_rollover = isTRUE(allow_rollover_run)
-  )
+  ))
   score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   live_games_input <- read_live_state_file(cli_live_game_state)
   live_players_input <- read_live_state_file(cli_live_player_state)
   if (nrow(live_games_input) > 0) {
-    results <- apply_live_overrides(results, live_games_input, live_players_input)
+    results <- .stage("apply_live_overrides", apply_live_overrides(results, live_games_input, live_players_input))
   }
 
   n_games <- length(results$results)
@@ -1387,11 +1528,11 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     meta
   }
 
-  backtest_meta <- compute_backtest_meta(no_games_available, schedule_date_used)
+  backtest_meta <- .stage("backtest_archive_refresh_initial", compute_backtest_meta(no_games_available, schedule_date_used))
   policy <- if (isTRUE(no_games_available)) {
     build_no_games_publish_policy(availability_reason = availability_reason)
   } else {
-    validate_publish_readiness(results, backtest_meta = backtest_meta)
+    .stage("publish_policy_initial", validate_publish_readiness(results, backtest_meta = backtest_meta))
   }
 
   cause_categories <- classify_publish_gate_causes(policy, results = results)
@@ -1412,10 +1553,10 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
          should_trigger_auto_retraining(policy, cause_categories, attempt_n = retrain_attempt)) {
     retrain_attempt <- retrain_attempt + 1L
     retrain_info$triggered <- TRUE
-    retrain_out <- run_retraining_pipeline(
+    retrain_out <- .stage("retraining_reactive", run_retraining_pipeline(
       backtest_file = backtest_meta$file %||% latest_backtest_file(),
       policy = policy
-    )
+    ))
     retrain_info$attempted <- TRUE
     retrain_info$success <- isTRUE(retrain_out$success)
     retrain_msg <- as.character(retrain_out$message %||% "")
@@ -1430,14 +1571,15 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     if (!isTRUE(retrain_out$success)) break
 
     ## Re-run scoring so new calibration models are applied to current slate output.
-    results <- score_games_today(
+    results <- .stage("score_games_today_reactive_rescore", score_games_today(
       date = run_date,
       n_sim = SIMULATION_COUNT,
       force_refresh = isTRUE(force_refresh_cycle),
       live_mode = live_mode,
       hide_finished = LIVE_HIDE_FINISHED_GAMES,
+      only_live_games = isTRUE(live_mode),
       allow_rollover = isTRUE(allow_rollover_run)
-    )
+    ))
     score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
     if (nrow(live_games_input) > 0) {
       results <- apply_live_overrides(results, live_games_input, live_players_input)
@@ -1451,11 +1593,11 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     if (length(availability_reason) == 0) availability_reason <- NA_character_
     no_games_available <- n_games == 0L
 
-    backtest_meta <- compute_backtest_meta(no_games_available, schedule_date_used)
+    backtest_meta <- .stage("backtest_archive_refresh_reactive", compute_backtest_meta(no_games_available, schedule_date_used))
     policy <- if (isTRUE(no_games_available)) {
       build_no_games_publish_policy(availability_reason = availability_reason)
     } else {
-      validate_publish_readiness(results, backtest_meta = backtest_meta)
+      .stage("publish_policy_reactive", validate_publish_readiness(results, backtest_meta = backtest_meta))
     }
     cause_categories <- classify_publish_gate_causes(policy, results = results)
 
@@ -1499,10 +1641,10 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     if (isTRUE(proactive_decision$trigger)) {
       proactive_retrain_info$triggered <- TRUE
       message(sprintf("Proactive recalibration triggered: %s", proactive_retrain_info$reason))
-      proactive_out <- run_retraining_pipeline(
+      proactive_out <- .stage("retraining_proactive", run_retraining_pipeline(
         backtest_file = backtest_meta$file %||% latest_backtest_file(),
         policy = policy
-      )
+      ))
       proactive_retrain_info$attempted <- TRUE
       proactive_retrain_info$success <- isTRUE(proactive_out$success)
       proactive_retrain_info$models <- as.integer(proactive_out$models %||% 0L)
@@ -1551,14 +1693,15 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
           proactive_retrain_info$train_rows,
           proactive_retrain_info$resolved_rows
         ))
-        results <- score_games_today(
+        results <- .stage("score_games_today_proactive_rescore", score_games_today(
           date = run_date,
           n_sim = SIMULATION_COUNT,
           force_refresh = isTRUE(force_refresh_cycle),
           live_mode = live_mode,
           hide_finished = LIVE_HIDE_FINISHED_GAMES,
+          only_live_games = isTRUE(live_mode),
           allow_rollover = isTRUE(allow_rollover_run)
-        )
+        ))
         score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
         if (nrow(live_games_input) > 0) {
           results <- apply_live_overrides(results, live_games_input, live_players_input)
@@ -1581,11 +1724,11 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
         if (length(availability_reason) == 0) availability_reason <- NA_character_
         no_games_available <- n_games == 0L
 
-        backtest_meta <- compute_backtest_meta(no_games_available, schedule_date_used)
+        backtest_meta <- .stage("backtest_archive_refresh_proactive", compute_backtest_meta(no_games_available, schedule_date_used))
         policy <- if (isTRUE(no_games_available)) {
           build_no_games_publish_policy(availability_reason = availability_reason)
         } else {
-          validate_publish_readiness(results, backtest_meta = backtest_meta)
+          .stage("publish_policy_proactive", validate_publish_readiness(results, backtest_meta = backtest_meta))
         }
         cause_categories <- classify_publish_gate_causes(policy, results = results)
       } else {
@@ -1599,14 +1742,61 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     proactive_retrain_info$message <- "No games available."
   }
 
+  policy <- append_prop_coverage_telemetry(policy, results = results)
   policy <- append_retraining_telemetry(policy, retrain_info, cause_categories = cause_categories)
   results$publish_policy <- policy
+  results$compatibility_report <- policy$compatibility_report %||% list(
+    game_metrics = tibble::tibble(),
+    side_mix_metrics = tibble::tibble(),
+    baseline_stats = tibble::tibble()
+  )
   results$execution_enabled <- isTRUE(policy$execution_enabled)
+  results$execution_enabled_player_props <- isTRUE(policy$execution_enabled_player_props %||% policy$execution_enabled)
+  results$execution_enabled_team_markets <- isTRUE(policy$execution_enabled_team_markets %||% policy$execution_enabled)
   results$staking_enabled <- isTRUE(policy$staking_enabled)
   results$recommendations_enabled <- isTRUE(policy$recommendations_enabled)
   results$publish_state <- as.character(policy$state %||% "A")
   results$proactive_recalibration <- proactive_retrain_info
   results$proactive_recalibration$decision <- proactive_decision
+
+  shared_player_logs <- results$shared_player_logs %||% results$player_logs %||% NULL
+  preload_shared_logs <- .should_preload_shared_logs(no_games_available = no_games_available)
+  if (isTRUE(preload_shared_logs)) {
+    tryCatch({
+      if (exists("safe_load_player_logs", mode = "function")) {
+        need_refresh <- is.null(shared_player_logs) || !is.data.frame(shared_player_logs) || nrow(shared_player_logs) == 0L
+        if (!isTRUE(need_refresh) && "game_date" %in% names(shared_player_logs)) {
+          gd <- suppressWarnings(as.Date(shared_player_logs$game_date))
+          min_loaded <- suppressWarnings(min(gd, na.rm = TRUE))
+          season_start <- if (exists(".stats_season_start", mode = "function")) {
+            suppressWarnings(as.Date(.stats_season_start(as.Date(schedule_date_used %||% run_date))))
+          } else {
+            as.Date(as.Date(schedule_date_used %||% run_date) - 180L)
+          }
+          if (is.finite(as.numeric(min_loaded)) && is.finite(as.numeric(season_start))) {
+            need_refresh <- isTRUE(min_loaded > season_start)
+          }
+        }
+        if (isTRUE(need_refresh)) {
+          season_start <- if (exists(".stats_season_start", mode = "function")) {
+            suppressWarnings(as.Date(.stats_season_start(as.Date(schedule_date_used %||% run_date))))
+          } else {
+            as.Date(as.Date(schedule_date_used %||% run_date) - 180L)
+          }
+          shared_player_logs <- .stage("load_shared_player_logs_for_reports", safe_load_player_logs(
+            start_date = season_start,
+            end_date = as.Date(schedule_date_used %||% run_date),
+            force_refresh = FALSE
+          ))
+        }
+      }
+    }, error = function(e) {
+      message(sprintf("Shared player log preload failed: %s", conditionMessage(e)))
+    })
+  } else if (exists("log_info", mode = "function")) {
+    log_info("Skipping shared player-log preload (no active games and auto preload mode).")
+  }
+  results$shared_player_logs <- shared_player_logs
 
   postgame_info <- list(
     status = "unavailable",
@@ -1620,13 +1810,14 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       history_retention <- suppressWarnings(as.integer(Sys.getenv("HISTORY_RETENTION", unset = "200")))
       if (is.na(history_retention) || history_retention < 1L) history_retention <- 200L
       postgame_date <- as.Date(results$requested_date %||% run_date)
-      postgame_payload <- postgame_process_run(
+      postgame_payload <- .stage("postgame_accuracy_update", postgame_process_run(
         results_payload = results,
         run_date = postgame_date,
         output_dir = OUTPUT_DIR,
         keep_history = keep_history,
-        history_retention = history_retention
-      )
+        history_retention = history_retention,
+        preloaded_logs = results$shared_player_logs %||% results$player_logs %||% NULL
+      ))
       results$postgame_accuracy <- postgame_payload
       postgame_info <- list(
         status = as.character(postgame_payload$status %||% "unavailable"),
@@ -1649,10 +1840,10 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   ## Cumulative accuracy from backtest CSV (all resolved rows across all dates)
   tryCatch({
     if (exists("postgame_cumulative_from_backtest", mode = "function")) {
-      results$cumulative_accuracy <- postgame_cumulative_from_backtest(
+      results$cumulative_accuracy <- .stage("postgame_cumulative_accuracy", postgame_cumulative_from_backtest(
         backtest_file = backtest_meta$file %||% latest_backtest_file(),
         as_of_date = as.Date(results$requested_date %||% run_date)
-      )
+      ))
     }
   }, error = function(e) {
     message(sprintf("Cumulative accuracy computation failed: %s", conditionMessage(e)))
@@ -1665,7 +1856,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       keep_history <- tolower(Sys.getenv("EVAL_KEEP_HISTORY", unset = "false")) %in% c("1", "true", "yes")
       hist_ret <- suppressWarnings(as.integer(Sys.getenv("EVAL_HISTORY_RETENTION", unset = "200")))
       if (is.na(hist_ret) || hist_ret < 1L) hist_ret <- 200L
-      eval_stamp <- daily_stats_update(
+      eval_stamp <- .stage("daily_eval_refresh", daily_stats_update(
         run_date = as.Date(schedule_date_used %||% run_date),
         output_dir = OUTPUT_DIR,
         backtest_file = backtest_meta$file %||% latest_backtest_file(),
@@ -1674,25 +1865,166 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
         keep_history = keep_history,
         history_retention = hist_ret,
         log_fn = function(msg) message(msg)
-      )
+      ))
       results$eval_latest_meta <- eval_stamp
     }
   }, error = function(e) {
     message(sprintf("Daily evaluation refresh failed: %s", conditionMessage(e)))
   })
 
+  line_reprice <- list(
+    attempted = FALSE,
+    line_timing_mode = "single_stage_snapshot",
+    lines_refetch_ts_utc = as.character(NA),
+    rows_attempted = 0L,
+    rows_updated = 0L,
+    rows_unmatched = 0L,
+    movement_summary = list(),
+    diagnostics = tibble::tibble(),
+    message = "Not attempted."
+  )
+  tryCatch({
+    if (exists("apply_two_stage_pregame_reprice", mode = "function")) {
+      line_reprice <- .stage("pregame_two_stage_line_reprice", apply_two_stage_pregame_reprice(
+        results = results,
+        run_date = as.Date(schedule_date_used %||% run_date),
+        force_refresh_cycle = isTRUE(force_refresh_cycle),
+        live_mode = isTRUE(live_mode),
+        log_fn = function(msg) message(msg)
+      ))
+      results <- line_reprice$results %||% results
+      results$line_reprice_diagnostics <- tibble::as_tibble(line_reprice$diagnostics %||% tibble::tibble())
+    }
+  }, error = function(e) {
+    message(sprintf("Two-stage line repricing failed: %s", conditionMessage(e)))
+  })
+
+  contract_summary <- list(
+    total_rows = 0L,
+    fallback_rows = 0L,
+    fallback_rate = NA_real_,
+    by_frame = data.frame()
+  )
+  tryCatch({
+    if (exists("apply_results_probability_contract", mode = "function")) {
+      results <- .stage("apply_probability_contract", apply_results_probability_contract(
+        results = results,
+        context = "run_day"
+      ))
+    }
+    if (exists("probability_contract_fallback_summary", mode = "function")) {
+      contract_summary <- probability_contract_fallback_summary(results)
+      results$published_probability_contract <- list(
+        player_props_primary = "prob_over_recal",
+        team_markets_primary = "blended_prob_over",
+        fallback_rows = as.integer(contract_summary$fallback_rows %||% 0L),
+        total_rows = as.integer(contract_summary$total_rows %||% 0L),
+        fallback_rate = suppressWarnings(as.numeric(contract_summary$fallback_rate %||% NA_real_)),
+        by_frame = as.data.frame(contract_summary$by_frame %||% data.frame())
+      )
+    }
+  }, error = function(e) {
+    message(sprintf("Probability contract application failed: %s", conditionMessage(e)))
+  })
+
+  n_games <- length(results$results)
+  total_props <- count_total_props(results)
+  pos_ev <- count_positive_ev(results)
+
+  runtime_tbl <- if (exists("runtime_stage_table", mode = "function")) {
+    runtime_stage_table(runtime_timer)
+  } else {
+    data.frame(stage = character(), elapsed_sec = numeric(), stringsAsFactors = FALSE)
+  }
+  if (!is.data.frame(runtime_tbl)) {
+    runtime_tbl <- data.frame(stage = character(), elapsed_sec = numeric(), stringsAsFactors = FALSE)
+  }
+  phase_times <- results$phase_times_sec %||% list()
+  if (length(phase_times) > 0) {
+    pt_names <- names(phase_times)
+    pt_vals <- suppressWarnings(as.numeric(unlist(phase_times)))
+    if (length(pt_names) == length(pt_vals) && length(pt_vals) > 0) {
+      runtime_tbl <- rbind(
+        runtime_tbl,
+        data.frame(
+          stage = paste0("score_phase_", as.character(pt_names)),
+          elapsed_sec = pt_vals,
+          stringsAsFactors = FALSE
+        )
+      )
+    }
+  }
+  results$runtime_timing_table <- runtime_tbl
+
   run_ts_now <- Sys.time()
   model_hash_now <- tryCatch({
     if (exists(".compute_model_version_hash", mode = "function")) .compute_model_version_hash() else NA_character_
   }, error = function(e) NA_character_)
+  input_snapshot_hash_now <- tryCatch({
+    if (exists("compute_results_snapshot_hash", mode = "function")) compute_results_snapshot_hash(results) else NA_character_
+  }, error = function(e) NA_character_)
+  calibration_artifact_hash_now <- tryCatch({
+    if (exists("compute_calibration_artifact_hash", mode = "function")) compute_calibration_artifact_hash() else NA_character_
+  }, error = function(e) NA_character_)
+  backtest_file_hash_now <- tryCatch({
+    if (exists("compute_backtest_file_hash", mode = "function")) compute_backtest_file_hash(backtest_meta$file %||% NA_character_) else NA_character_
+  }, error = function(e) NA_character_)
+  pipeline_version_hash_now <- tryCatch({
+    if (exists("compute_pipeline_version_hash", mode = "function")) compute_pipeline_version_hash() else NA_character_
+  }, error = function(e) NA_character_)
+  cache_provenance_now <- tryCatch({
+    rc <- results$runtime_context_cache %||% list()
+    if (length(rc) == 0) {
+      "run_day:no_runtime_context_cache"
+    } else {
+      sprintf(
+        "run_day:hit=%s;age_sec=%s;ttl_sec=%s",
+        as.character(isTRUE(rc$hit)),
+        as.character(suppressWarnings(as.numeric(rc$age_sec %||% NA_real_))),
+        as.character(suppressWarnings(as.numeric(rc$ttl_sec %||% NA_real_)))
+      )
+    }
+  }, error = function(e) "run_day:cache_provenance_unavailable")
   results$meta <- list(
     run_timestamp_local = format(run_ts_now, "%Y-%m-%d %H:%M:%S %Z"),
     run_timestamp_utc = format(run_ts_now, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    lines_fetch_ts_utc = as.character(results$prop_lines_loaded_utc %||% NA_character_),
+    lines_refetch_ts_utc = as.character(line_reprice$lines_refetch_ts_utc %||% NA_character_),
+    report_render_ts_utc = as.character(NA_character_),
+    line_timing_mode = as.character(line_reprice$line_timing_mode %||% "single_stage_snapshot"),
+    line_reprice_rows_attempted = as.integer(line_reprice$rows_attempted %||% 0L),
+    line_reprice_rows_updated = as.integer(line_reprice$rows_updated %||% 0L),
+    line_reprice_rows_unmatched = as.integer(line_reprice$rows_unmatched %||% 0L),
+    line_movement_summary = line_reprice$movement_summary %||% list(),
+    runtime_stage_timing_sec = stats::setNames(
+      suppressWarnings(as.numeric(runtime_tbl$elapsed_sec %||% numeric())),
+      as.character(runtime_tbl$stage %||% character())
+    ),
     score_completed_utc = as.character(score_completed_utc %||% NA_character_),
     league_date = as.character(as.Date(schedule_date_used %||% run_date)),
     model_version_hash = as.character(model_hash_now %||% NA_character_),
+    input_snapshot_hash = as.character(input_snapshot_hash_now %||% NA_character_),
+    calibration_artifact_hash = as.character(calibration_artifact_hash_now %||% NA_character_),
+    backtest_file_hash = as.character(backtest_file_hash_now %||% NA_character_),
+    cache_provenance = as.character(cache_provenance_now %||% ""),
+    pipeline_version_hash = as.character(pipeline_version_hash_now %||% NA_character_),
+    published_probability_contract = list(
+      player_props_primary = "prob_over_recal",
+      team_markets_primary = "blended_prob_over",
+      fallback_rows = as.integer(contract_summary$fallback_rows %||% 0L),
+      total_rows = as.integer(contract_summary$total_rows %||% 0L),
+      fallback_rate = suppressWarnings(as.numeric(contract_summary$fallback_rate %||% NA_real_))
+    ),
     publish_state = as.character(policy$state %||% "C"),
     execution_enabled = isTRUE(policy$execution_enabled),
+    execution_enabled_player_props = isTRUE(policy$execution_enabled_player_props %||% policy$execution_enabled),
+    execution_enabled_team_markets = isTRUE(policy$execution_enabled_team_markets %||% policy$execution_enabled),
+    domain_states = policy$domain_states %||% list(
+      player_props = as.character(ifelse(isTRUE(policy$execution_enabled), "A", "B")),
+      team_markets = as.character(ifelse(isTRUE(policy$execution_enabled), "A", "B")),
+      overall = as.character(policy$state %||% "B")
+    ),
+    compatibility_summary = policy$compatibility_summary %||% list(),
     staking_enabled = isTRUE(policy$staking_enabled),
     recommendations_enabled = isTRUE(policy$recommendations_enabled),
     games = as.integer(n_games),
@@ -1725,23 +2057,36 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     meta_note = ""
   )
 
+  tryCatch({
+    if (exists("assert_publish_policy_immutable", mode = "function")) {
+      .stage("assert_publish_policy_immutable_pre_render", assert_publish_policy_immutable(
+        results = results,
+        context = "run_day_pre_render"
+      ))
+    }
+  }, error = function(e) {
+    stop(sprintf("Publish policy immutability assertion failed pre-render: %s", conditionMessage(e)))
+  })
+
   report_dir <- OUTPUT_DIR
   dir.create(report_dir, showWarnings = FALSE, recursive = TRUE)
 
   report_result <- tryCatch({
-    render_nba_latest_html(results, run_date = run_date, output_path = file.path(report_dir, "nba_latest.html"))
+    .stage("render_html_report", render_nba_latest_html(results, run_date = run_date, output_path = file.path(report_dir, "nba_latest.html")))
   }, error = function(e) {
     message(sprintf("Report generation failed: %s", conditionMessage(e)))
     NULL
   })
+  results$meta$report_render_ts_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
   html_path <- if (!is.null(report_result)) report_result$full else NULL
 
   if (SAVE_DETAILED_RESULTS) {
-    saveRDS(results, file.path(report_dir, "full_results_latest.rds"))
+    .stage("save_full_results_rds", saveRDS(results, file.path(report_dir, "full_results_latest.rds")))
   }
 
   snapshot_status <- NA_character_
   tryCatch({
+    .stage("publish_always_on_snapshot", {
     always_on_src <- file.path("R", "always_on_site.R")
     if (file.exists(always_on_src)) {
       source(always_on_src, local = TRUE)
@@ -1759,16 +2104,72 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
         snapshot_status <- as.character((snap$meta %||% list())$snapshot_publish_status %||% NA_character_)
       }
     }
+    })
   }, error = function(e) {
     message(sprintf("Always-on snapshot update skipped: %s", conditionMessage(e)))
   })
 
-  writeLines(capture.output(sessionInfo()), file.path(report_dir, "session_info_latest.txt"))
-  config_vars <- ls(pattern = "^[A-Z]", envir = .GlobalEnv)
-  config_list <- mget(config_vars, envir = .GlobalEnv)
-  saveRDS(config_list, file.path(report_dir, "config_snapshot_latest.rds"))
+  .stage("write_session_and_config_snapshots", {
+    writeLines(capture.output(sessionInfo()), file.path(report_dir, "session_info_latest.txt"))
+    config_vars <- ls(pattern = "^[A-Z]", envir = .GlobalEnv)
+    config_list <- mget(config_vars, envir = .GlobalEnv)
+    saveRDS(config_list, file.path(report_dir, "config_snapshot_latest.rds"))
+  })
 
-  export_artifacts(results, html_path, run_date, n_games, total_props, pos_ev, cycle_idx = cycle_idx)
+  .stage("export_artifacts", export_artifacts(results, html_path, run_date, n_games, total_props, pos_ev, cycle_idx = cycle_idx))
+
+  runtime_tbl_final <- if (exists("runtime_stage_table", mode = "function")) {
+    runtime_stage_table(runtime_timer)
+  } else {
+    data.frame(stage = character(), elapsed_sec = numeric(), stringsAsFactors = FALSE)
+  }
+  if (!is.data.frame(runtime_tbl_final)) {
+    runtime_tbl_final <- data.frame(stage = character(), elapsed_sec = numeric(), stringsAsFactors = FALSE)
+  }
+  phase_times_final <- results$phase_times_sec %||% list()
+  if (length(phase_times_final) > 0) {
+    pt_names <- names(phase_times_final)
+    pt_vals <- suppressWarnings(as.numeric(unlist(phase_times_final)))
+    if (length(pt_names) == length(pt_vals) && length(pt_vals) > 0) {
+      runtime_tbl_final <- rbind(
+        runtime_tbl_final,
+        data.frame(
+          stage = paste0("score_phase_", as.character(pt_names)),
+          elapsed_sec = pt_vals,
+          stringsAsFactors = FALSE
+        )
+      )
+    }
+  }
+  results$runtime_timing_table <- runtime_tbl_final
+  results$meta$runtime_stage_timing_sec <- stats::setNames(
+    suppressWarnings(as.numeric(runtime_tbl_final$elapsed_sec %||% numeric())),
+    as.character(runtime_tbl_final$stage %||% character())
+  )
+  results$meta$line_movement_summary <- line_reprice$movement_summary %||% list()
+  if (exists("log_info", mode = "function")) {
+    log_info(
+      "Line timing mode=%s rows_attempted=%d rows_updated=%d rows_unmatched=%d",
+      as.character(results$meta$line_timing_mode %||% "single_stage_snapshot"),
+      as.integer(results$meta$line_reprice_rows_attempted %||% 0L),
+      as.integer(results$meta$line_reprice_rows_updated %||% 0L),
+      as.integer(results$meta$line_reprice_rows_unmatched %||% 0L)
+    )
+  }
+  if (SAVE_DETAILED_RESULTS) {
+    .stage("save_full_results_rds_final", saveRDS(results, file.path(report_dir, "full_results_latest.rds")))
+  }
+
+  tryCatch({
+    if (exists("assert_publish_policy_immutable", mode = "function")) {
+      .stage("assert_publish_policy_immutable_post_render", assert_publish_policy_immutable(
+        results = results,
+        context = "run_day_post_render"
+      ))
+    }
+  }, error = function(e) {
+    stop(sprintf("Publish policy immutability assertion failed post-render: %s", conditionMessage(e)))
+  })
 
   list(
     results = results,
@@ -1788,12 +2189,20 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     backfill_message = as.character((backtest_meta$backfill %||% list())$message %||% ""),
     publish_state = as.character(policy$state %||% "A"),
     execution_enabled = isTRUE(policy$execution_enabled),
+    execution_enabled_player_props = isTRUE(policy$execution_enabled_player_props %||% policy$execution_enabled),
+    execution_enabled_team_markets = isTRUE(policy$execution_enabled_team_markets %||% policy$execution_enabled),
     staking_enabled = isTRUE(policy$staking_enabled),
+    domain_states = policy$domain_states %||% list(),
     publish_gate_reasons = as.character(paste(unique(policy$execution_gate_reasons %||% character()), collapse = "; ")),
+    compatibility_summary = policy$compatibility_summary %||% list(),
     retrain_attempted = isTRUE(retrain_info$attempted),
     retrain_success = isTRUE(retrain_info$success),
     retrain_message = as.character(retrain_info$message %||% ""),
     retrain_models = as.integer(retrain_info$models %||% 0L),
+    line_timing_mode = as.character(results$meta$line_timing_mode %||% "single_stage_snapshot"),
+    line_reprice_rows_attempted = as.integer(results$meta$line_reprice_rows_attempted %||% 0L),
+    line_reprice_rows_updated = as.integer(results$meta$line_reprice_rows_updated %||% 0L),
+    line_reprice_rows_unmatched = as.integer(results$meta$line_reprice_rows_unmatched %||% 0L),
     snapshot_status = as.character(snapshot_status %||% NA_character_),
     postgame_status = as.character(postgame_info$status %||% "unavailable"),
     postgame_message = as.character(postgame_info$message %||% ""),
@@ -1824,6 +2233,15 @@ if (!isTRUE(run_day_source_only)) tryCatch({
     cat(sprintf("  Games simulated: %d\n", out$n_games))
     cat(sprintf("  Total props:     %d\n", out$total_props))
     cat(sprintf("  Positive EV:     %d\n", out$pos_ev))
+    if (!is.null(out$line_timing_mode) && nzchar(out$line_timing_mode %||% "")) {
+      cat(sprintf(
+        "  Line timing:    %s (%d/%d updated, %d unmatched)\n",
+        as.character(out$line_timing_mode %||% "single_stage_snapshot"),
+        as.integer(out$line_reprice_rows_updated %||% 0L),
+        as.integer(out$line_reprice_rows_attempted %||% 0L),
+        as.integer(out$line_reprice_rows_unmatched %||% 0L)
+      ))
+    }
     if (!is.na(out$schedule_date_used) && as.Date(out$schedule_date_used) != as.Date(run_date)) {
       cat(sprintf("  Data date used:  %s (requested %s)\n", as.Date(out$schedule_date_used), as.Date(run_date)))
     }
@@ -1907,6 +2325,15 @@ if (!isTRUE(run_day_source_only)) tryCatch({
   }
   cat(sprintf("  Props analyzed:  %d\n", last_cycle$total_props %||% 0L))
   cat(sprintf("  Positive EV:     %d\n", last_cycle$pos_ev %||% 0L))
+  if (!is.null(last_cycle$line_timing_mode) && nzchar(last_cycle$line_timing_mode %||% "")) {
+    cat(sprintf(
+      "  Line timing:     %s (%d/%d updated, %d unmatched)\n",
+      as.character(last_cycle$line_timing_mode %||% "single_stage_snapshot"),
+      as.integer(last_cycle$line_reprice_rows_updated %||% 0L),
+      as.integer(last_cycle$line_reprice_rows_attempted %||% 0L),
+      as.integer(last_cycle$line_reprice_rows_unmatched %||% 0L)
+    ))
+  }
   if (!is.null(last_cycle$backtest_file) && !is.na(last_cycle$backtest_file) && nzchar(last_cycle$backtest_file)) {
     cat(sprintf("  Backtest CSV:    %s (%d rows; %d resolved_non_push; span=%d days)\n",
                 last_cycle$backtest_file,

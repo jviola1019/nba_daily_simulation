@@ -1,0 +1,22 @@
+path,status,justification,owner,last_validated_utc
+run_day.R,keep,Primary pregame entrypoint,quant-eng,2026-03-06T00:00:00Z
+scripts/run_live_loop.R,keep,Primary live entrypoint,quant-eng,2026-03-06T00:00:00Z
+NBAsimulation.R,keep,Core modeling/scoring pipeline,quant-eng,2026-03-06T00:00:00Z
+NBAmarket.R,keep,Canonical HTML renderer for pregame/live,quant-eng,2026-03-06T00:00:00Z
+R/publish_policy.R,keep,Sole A/B/C governance authority,quant-eng,2026-03-06T00:00:00Z
+R/probability_contract.R,keep,Authoritative published-probability contract and lineage helpers,quant-eng,2026-03-06T00:00:00Z
+R/market_compatibility.R,keep,Compatibility diagnostics integrated in governance,quant-eng,2026-03-06T00:00:00Z
+scripts/evaluate_model.R,keep,Canonical evaluation/stat testing entrypoint,quant-eng,2026-03-06T00:00:00Z
+evaluate_model.R,keep,Thin root wrapper for mandatory commands,quant-eng,2026-03-06T00:00:00Z
+R/daily_eval_contract.R,keep,Deterministic eval refresh contract,quant-eng,2026-03-06T00:00:00Z
+R/statistics_report.R,keep,Statistics panel helper with shared semantics,quant-eng,2026-03-06T00:00:00Z
+R/postgame_accuracy.R,keep,Resolved accuracy pipeline,quant-eng,2026-03-06T00:00:00Z
+scripts/audit_over_under_skew.R,consolidate,Retain as one canonical skew audit script until merged into eval,quant-eng,2026-03-06T00:00:00Z
+scripts/audit_team_markets_ab.R,consolidate,Retain as one canonical team-market AB audit until merged into eval,quant-eng,2026-03-06T00:00:00Z
+scripts/audit_rate_prior_ab.R,archive,One-off AB decomposition retained for provenance only,quant-eng,2026-03-06T00:00:00Z
+scripts/audit_live_vs_pregame.R,consolidate,Retain while live/pregame parity is monitored,quant-eng,2026-03-06T00:00:00Z
+scripts/audit_math.R,archive,Legacy spot-check script superseded by testthat and contract checks,quant-eng,2026-03-06T00:00:00Z
+docs/audits/AUDIT_FULL_SYSTEM_2026-02-28.md,archive,Historical run artifact not active runbook,quant-eng,2026-03-06T00:00:00Z
+docs/audits/AUDIT_FULL_SYSTEM_2026-02-28_VERIFICATION.md,archive,Historical verification artifact,quant-eng,2026-03-06T00:00:00Z
+docs/audits/PLAN_MASTER_SKEW_EXTREMES_FORENSICS.md,archive,Moved to legacy/docs/audits/ during Sprint 12 cleanup,quant-eng,2026-03-14T00:00:00Z
+legacy/docs/RUNBOOK_SITE.md,archive,Legacy documentation retained for traceability,quant-eng,2026-03-06T00:00:00Z

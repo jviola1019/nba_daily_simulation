@@ -69,10 +69,14 @@ if (!exists("log_info", mode = "function")) {
 ## =============================================================================
 
 .normalize_name <- function(x) {
-  x <- tolower(trimws(x))
-  x <- gsub("[^a-z ]", "", x)   # strip non-alpha (handles Jr., III, accents)
+  x <- trimws(x)
+  ## ASCII transliteration: ć→c, č→c, ü→u, ñ→n, etc.
+  x <- iconv(x, from = "UTF-8", to = "ASCII//TRANSLIT", sub = "")
+  x[is.na(x)] <- ""
+  x <- tolower(x)
+  x <- gsub("[^a-z ]", "", x)   # strip non-alpha (handles Jr., III, periods)
   x <- gsub("\\s+", " ", x)     # collapse whitespace
-  x
+  trimws(x)
 }
 
 ## Canonical team-name normalizer: converts full names or abbreviations to
@@ -83,10 +87,10 @@ if (!exists("log_info", mode = "function")) {
   if (exists("nba_team_to_abbrev", mode = "function")) {
     vals <- vapply(vals, function(v) {
       if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
-      v_trim <- toupper(trimws(v))
-      if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
-      out_abbr <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
-      if (is.na(out_abbr) || !nzchar(trimws(out_abbr))) NA_character_ else toupper(trimws(out_abbr))
+      raw <- trimws(as.character(v))
+      out_abbr <- tryCatch(as.character(nba_team_to_abbrev(raw)), error = function(e) NA_character_)
+      if (length(out_abbr) == 0 || is.na(out_abbr) || !nzchar(trimws(out_abbr))) out_abbr <- raw
+      toupper(trimws(as.character(out_abbr)))
     }, character(1), USE.NAMES = FALSE)
   } else {
     vals <- toupper(trimws(vals))
@@ -213,6 +217,7 @@ nba_prop_csv_dir <- function() {
     tryFormats = c(
       "%Y-%m-%dT%H:%M:%OSZ",
       "%Y-%m-%dT%H:%M:%S%z",
+      "%Y-%m-%dT%H:%MZ",
       "%Y-%m-%d %H:%M:%OS",
       "%Y-%m-%d %H:%M:%S"
     )
@@ -1767,33 +1772,73 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
   if (is.null(schedule) || !is.data.frame(schedule) || nrow(schedule) == 0) return(props)
   if (!all(c("home_team", "away_team") %in% names(props))) return(props)
   if (!all(c("game_id", "home_team", "away_team") %in% names(schedule))) return(props)
+  props <- as_tibble(props)
+  if (!"event_id" %in% names(props)) props$event_id <- as.character(props$game_id %||% NA_character_)
+  if (!"game_id" %in% names(props)) props$game_id <- as.character(props$event_id %||% NA_character_)
+
+  .team_key <- function(home, away, directional = TRUE) {
+    h <- .norm_team_vector(home)
+    a <- .norm_team_vector(away)
+    if (isTRUE(directional)) {
+      return(ifelse(is.na(h) | is.na(a), NA_character_, paste0(h, "|", a)))
+    }
+    vapply(seq_along(h), function(i) {
+      hi <- h[[i]]
+      ai <- a[[i]]
+      if (is.na(hi) || is.na(ai)) return(NA_character_)
+      paste(sort(c(hi, ai)), collapse = "|")
+    }, character(1))
+  }
 
   sched_map <- schedule %>%
     transmute(
       .sched_gid = as.character(game_id),
       .sched_home = .norm_team_vector(home_team),
-      .sched_away = .norm_team_vector(away_team)
+      .sched_away = .norm_team_vector(away_team),
+      .sched_key_dir = .team_key(.sched_home, .sched_away, directional = TRUE),
+      .sched_key_any = .team_key(.sched_home, .sched_away, directional = FALSE)
     ) %>%
-    filter(!is.na(.sched_home), !is.na(.sched_away)) %>%
-    distinct(.sched_home, .sched_away, .keep_all = TRUE)
+    filter(!is.na(.sched_home), !is.na(.sched_away), !is.na(.sched_gid), nzchar(.sched_gid)) %>%
+    distinct(.sched_gid, .sched_key_dir, .sched_key_any, .keep_all = TRUE)
 
   if (nrow(sched_map) == 0) return(props)
 
-  props$.prop_home <- .norm_team_vector(props$home_team)
-  props$.prop_away <- .norm_team_vector(props$away_team)
+  sched_dir <- sched_map %>%
+    arrange(.sched_gid) %>%
+    distinct(.sched_key_dir, .keep_all = TRUE) %>%
+    dplyr::select(.sched_key_dir, .sched_gid)
+  sched_any <- sched_map %>%
+    arrange(.sched_gid) %>%
+    distinct(.sched_key_any, .keep_all = TRUE) %>%
+    dplyr::select(.sched_key_any, .sched_gid_any = .sched_gid)
 
   props <- props %>%
-    left_join(sched_map, by = c(".prop_home" = ".sched_home", ".prop_away" = ".sched_away")) %>%
     mutate(
-      event_id = ifelse(!is.na(.sched_gid), .sched_gid, event_id),
-      game_id  = ifelse(!is.na(.sched_gid), .sched_gid, game_id)
+      .prop_home = .norm_team_vector(home_team),
+      .prop_away = .norm_team_vector(away_team),
+      .prop_key_dir = .team_key(.prop_home, .prop_away, directional = TRUE),
+      .prop_key_any = .team_key(.prop_home, .prop_away, directional = FALSE)
     ) %>%
-    dplyr::select(-any_of(c(".prop_home", ".prop_away", ".sched_gid")))
+    left_join(sched_dir, by = c(".prop_key_dir" = ".sched_key_dir")) %>%
+    left_join(sched_any, by = c(".prop_key_any" = ".sched_key_any")) %>%
+    mutate(.matched_gid = dplyr::coalesce(.sched_gid, .sched_gid_any)) %>%
+    mutate(
+      event_id = ifelse(!is.na(.matched_gid), .matched_gid, event_id),
+      game_id  = ifelse(!is.na(.matched_gid), .matched_gid, game_id)
+    ) %>%
+    dplyr::select(-any_of(c(
+      ".prop_home", ".prop_away", ".prop_key_dir", ".prop_key_any",
+      ".sched_gid", ".sched_gid_any", ".matched_gid"
+    )))
 
-  n_aligned <- sum(!is.na(props$event_id))
-  if (n_aligned > 0) {
+  n_matched <- sum(!is.na(as.character(props$game_id)) & as.character(props$game_id) %in% as.character(sched_map$.sched_gid), na.rm = TRUE)
+  n_unmatched <- nrow(props) - n_matched
+  if (n_matched > 0) {
     attr(props, "event_ids_aligned") <- TRUE
-    log_info("Aligned %d/%d prop rows to schedule IDs by team-name matching", n_aligned, nrow(props))
+    log_info("Aligned %d/%d prop rows to schedule IDs by team-name matching", n_matched, nrow(props))
+  }
+  if (n_unmatched > 0) {
+    log_info("Prop alignment: %d/%d unmatched (likely from excluded/non-scheduled games)", n_unmatched, nrow(props))
   }
   props
 }
@@ -1845,6 +1890,13 @@ safe_load_lines <- function(date = Sys.Date(),
     if (!file.exists(path)) return(NULL)
     cached <- tryCatch(readRDS(path), error = function(e) NULL)
     if (is.null(cached)) return(NULL)
+    cached_meta <- list(
+      active_prop_source = as.character(attr(cached, "active_prop_source") %||% "cache"),
+      supplement_rows_added = suppressWarnings(as.integer(attr(cached, "supplement_rows_added") %||% 0L)),
+      supplement_sources = as.character(attr(cached, "supplement_sources") %||% character()),
+      supplement_rows_by_source = attr(cached, "supplement_rows_by_source")
+    )
+    if (is.null(cached_meta$supplement_rows_by_source)) cached_meta$supplement_rows_by_source <- integer(0)
     if (exists("normalize_player_props_schema", mode = "function")) {
       cached <- normalize_player_props_schema(cached)
       cached <- cached %>%
@@ -1887,11 +1939,16 @@ safe_load_lines <- function(date = Sys.Date(),
         log_debug("Cached prop IDs not aligned to schedule IDs; retaining cache rows for name-based matching")
       }
     }
-    .cohere_prop_line_metadata(
+    cached <- .cohere_prop_line_metadata(
       cached,
       fallback_timestamp_utc = .cache_file_mtime_utc(path),
       force_missing_stale = .prop_missing_timestamp_force_stale()
     )
+    attr(cached, "active_prop_source") <- as.character(cached_meta$active_prop_source %||% "cache")
+    attr(cached, "supplement_rows_added") <- suppressWarnings(as.integer(cached_meta$supplement_rows_added %||% 0L))
+    attr(cached, "supplement_sources") <- as.character(cached_meta$supplement_sources %||% character())
+    attr(cached, "supplement_rows_by_source") <- cached_meta$supplement_rows_by_source
+    cached
   }
 
   is_past_date <- !is.na(date) && date < as.Date(Sys.Date())
@@ -1960,6 +2017,14 @@ safe_load_lines <- function(date = Sys.Date(),
 
   if (!is.null(lines) && nrow(lines) > 0) {
     selected_source <- as.character(attr(lines, "active_prop_source") %||% "source_policy")
+    line_meta <- list(
+      active_prop_source = selected_source,
+      supplement_rows_added = suppressWarnings(as.integer(attr(lines, "supplement_rows_added") %||% 0L)),
+      supplement_sources = as.character(attr(lines, "supplement_sources") %||% character()),
+      supplement_rows_by_source = attr(lines, "supplement_rows_by_source")
+    )
+    if (is.null(line_meta$supplement_rows_by_source)) line_meta$supplement_rows_by_source <- integer(0)
+
     ## Filter by minimum probability
     lines <- lines %>%
       mutate(
@@ -1972,7 +2037,6 @@ safe_load_lines <- function(date = Sys.Date(),
       lines <- resolve_player_ids(lines, player_name_col = "player_name", team_col = "team", source_player_id_col = "player_id")
     }
     log_info("Loaded %d prop lines via source policy", nrow(lines))
-    tryCatch(saveRDS(lines, cache_file), error = function(e) NULL)
     if (!is.null(event_ids) && nrow(lines) > 0 && "event_id" %in% names(lines)) {
       ids <- as.character(event_ids)
       filtered <- lines %>% filter(event_id %in% ids | game_id %in% ids)
@@ -1996,6 +2060,11 @@ safe_load_lines <- function(date = Sys.Date(),
       fallback_timestamp_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
       force_missing_stale = .prop_missing_timestamp_force_stale()
     )
+    attr(lines, "active_prop_source") <- as.character(line_meta$active_prop_source %||% selected_source)
+    attr(lines, "supplement_rows_added") <- suppressWarnings(as.integer(line_meta$supplement_rows_added %||% 0L))
+    attr(lines, "supplement_sources") <- as.character(line_meta$supplement_sources %||% character())
+    attr(lines, "supplement_rows_by_source") <- line_meta$supplement_rows_by_source
+    tryCatch(saveRDS(lines, cache_file), error = function(e) NULL)
     .refresh_prop_csv_artifacts(lines, date = date, source_hint = selected_source)
     return(lines)
   }
@@ -2488,6 +2557,124 @@ print_data_coverage <- function(schedule, prop_lines, player_rates, date,
            n_games, n_players, n_props, data_source)
 }
 
+.build_prop_market_coverage_breakdown <- function(prop_lines,
+                                                  schedule,
+                                                  required_stats = if (exists("PUBLISH_REQUIRED_PLAYER_MARKETS")) tolower(as.character(PUBLISH_REQUIRED_PLAYER_MARKETS)) else c("points", "rebounds", "assists")) {
+  out <- list(
+    definition_denominator = "Non-live scheduled games in the active slate.",
+    definition_numerator = "Games with all required player markets present (points, rebounds, assists) in prop rows matched to schedule IDs.",
+    required_stats = unique(tolower(as.character(required_stats %||% c("points", "rebounds", "assists")))),
+    numerator_games_required = 0L,
+    denominator_games = 0L,
+    coverage_pct = NA_real_,
+    by_game = tibble(),
+    source_breakdown = tibble(),
+    book_breakdown = tibble(),
+    source_book_breakdown = tibble(),
+    backfilled_by_source = tibble(),
+    backfilled_rows_total = 0L,
+    primary_source = NA_character_
+  )
+
+  sch <- as_tibble(schedule %||% tibble())
+  props <- as_tibble(prop_lines %||% tibble())
+  if (nrow(sch) == 0) return(out)
+  if (!"game_id" %in% names(sch)) return(out)
+
+  if (!"is_live" %in% names(sch)) sch$is_live <- FALSE
+  status_col <- intersect(c("game_status", "status", "status_raw"), names(sch))
+  status_vec <- if (length(status_col) > 0) tolower(trimws(as.character(sch[[status_col[[1]]]] %||% NA_character_))) else rep(NA_character_, nrow(sch))
+  live_mask <- as.logical(sch$is_live %||% FALSE) | (status_vec %in% c("in_progress", "live"))
+  live_mask[is.na(live_mask)] <- FALSE
+  sch <- sch[!live_mask, , drop = FALSE]
+  if (nrow(sch) == 0) return(out)
+
+  gids <- unique(as.character(sch$game_id))
+  out$denominator_games <- as.integer(length(gids))
+  req <- out$required_stats
+  req <- req[!is.na(req) & nzchar(req)]
+  if (length(req) == 0) req <- c("points", "rebounds", "assists")
+  out$required_stats <- req
+
+  if (!"game_id" %in% names(props) && "event_id" %in% names(props)) props$game_id <- as.character(props$event_id)
+  if (!"event_id" %in% names(props) && "game_id" %in% names(props)) props$event_id <- as.character(props$game_id)
+  if (!"stat_type" %in% names(props) && "stat" %in% names(props)) props$stat_type <- props$stat
+
+  by_game <- bind_rows(lapply(gids, function(gid) {
+    pg <- props %>% filter(as.character(game_id) == gid | as.character(event_id) == gid)
+    stats_present <- unique(tolower(as.character(pg$stat_type %||% NA_character_)))
+    stats_present <- stats_present[!is.na(stats_present) & nzchar(stats_present)]
+    missing_stats <- setdiff(req, stats_present)
+    tibble(
+      game_id = gid,
+      prop_rows = nrow(pg),
+      has_required_stats = length(missing_stats) == 0,
+      missing_stats = if (length(missing_stats) == 0) "" else paste(missing_stats, collapse = ",")
+    )
+  }))
+  out$by_game <- by_game
+  out$numerator_games_required <- as.integer(sum(by_game$has_required_stats, na.rm = TRUE))
+  out$coverage_pct <- if (out$denominator_games > 0) out$numerator_games_required / out$denominator_games else NA_real_
+
+  if (nrow(props) > 0) {
+    src_tbl <- props %>%
+      mutate(source = tolower(trimws(as.character(source %||% "unknown")))) %>%
+      mutate(source = ifelse(is.na(source) | !nzchar(source), "unknown", source)) %>%
+      count(source, name = "rows", sort = TRUE)
+    total_src <- sum(src_tbl$rows, na.rm = TRUE)
+    if (total_src > 0) src_tbl <- src_tbl %>% mutate(share = rows / total_src)
+    out$source_breakdown <- src_tbl
+
+    bk_col <- if ("bookmaker" %in% names(props)) "bookmaker" else if ("sportsbook" %in% names(props)) "sportsbook" else NA_character_
+    if (!is.na(bk_col)) {
+      bk_tbl <- props %>%
+        mutate(bookmaker = tolower(trimws(as.character(.data[[bk_col]] %||% "unknown")))) %>%
+        mutate(bookmaker = ifelse(is.na(bookmaker) | !nzchar(bookmaker), "unknown", bookmaker)) %>%
+        count(bookmaker, name = "rows", sort = TRUE)
+      total_bk <- sum(bk_tbl$rows, na.rm = TRUE)
+      if (total_bk > 0) bk_tbl <- bk_tbl %>% mutate(share = rows / total_bk)
+      out$book_breakdown <- bk_tbl
+
+      out$source_book_breakdown <- props %>%
+        mutate(
+          source = tolower(trimws(as.character(source %||% "unknown"))),
+          source = ifelse(is.na(source) | !nzchar(source), "unknown", source),
+          bookmaker = tolower(trimws(as.character(.data[[bk_col]] %||% "unknown"))),
+          bookmaker = ifelse(is.na(bookmaker) | !nzchar(bookmaker), "unknown", bookmaker)
+        ) %>%
+        count(source, bookmaker, name = "rows", sort = TRUE)
+    }
+  }
+
+  supp_by_source <- attr(prop_lines, "supplement_rows_by_source")
+  supp_added <- suppressWarnings(as.integer(attr(prop_lines, "supplement_rows_added") %||% 0L))
+  out$primary_source <- as.character(attr(prop_lines, "active_prop_source") %||% NA_character_)
+
+  if (is.null(supp_by_source) || length(supp_by_source) == 0) {
+    supp_sources <- as.character(attr(prop_lines, "supplement_sources") %||% character())
+    if (length(supp_sources) > 0 && is.finite(supp_added) && supp_added > 0L) {
+      base_n <- as.integer(floor(supp_added / length(supp_sources)))
+      rem_n <- as.integer(supp_added %% length(supp_sources))
+      counts <- rep(base_n, length(supp_sources))
+      if (rem_n > 0) counts[seq_len(rem_n)] <- counts[seq_len(rem_n)] + 1L
+      names(counts) <- supp_sources
+      supp_by_source <- counts
+    }
+  }
+  if (!is.null(supp_by_source) && length(supp_by_source) > 0) {
+    sb <- tibble(
+      source = names(supp_by_source) %||% rep("supplement", length(supp_by_source)),
+      backfilled_rows = as.integer(supp_by_source)
+    ) %>%
+      filter(!is.na(backfilled_rows), backfilled_rows > 0) %>%
+      arrange(desc(backfilled_rows), source)
+    out$backfilled_by_source <- sb
+    out$backfilled_rows_total <- as.integer(sum(sb$backfilled_rows, na.rm = TRUE))
+  }
+
+  out
+}
+
 ## =============================================================================
 ## CORRELATION ESTIMATION
 ## =============================================================================
@@ -2578,7 +2765,7 @@ simulate_game_nb <- function(player_rates,
   ## All players in this game share a common pace draw. This induces
 
   ## positive correlation between teammates and opponents.
-  pace_sd <- 0.08
+  pace_sd <- 0.03
   pace_factor <- rnorm(n_sim, mean = 1.0, sd = pace_sd)
   pace_factor <- pmax(pace_factor, 0.7)  # Floor to avoid extreme draws
 
@@ -3466,10 +3653,10 @@ live_seconds_remaining <- function(period = NA_integer_,
     if (exists("nba_team_to_abbrev", mode = "function")) {
       vals <- vapply(vals, function(v) {
         if (is.na(v) || !nzchar(trimws(v))) return(NA_character_)
-        v_trim <- toupper(trimws(v))
-        if (grepl("^[A-Z]{2,4}$", v_trim)) return(v_trim)
-        out_abbr <- tryCatch(as.character(nba_team_to_abbrev(v)), error = function(e) NA_character_)
-        if (is.na(out_abbr) || !nzchar(trimws(out_abbr))) NA_character_ else toupper(trimws(out_abbr))
+        raw <- trimws(as.character(v))
+        out_abbr <- tryCatch(as.character(nba_team_to_abbrev(raw)), error = function(e) NA_character_)
+        if (length(out_abbr) == 0 || is.na(out_abbr) || !nzchar(trimws(out_abbr))) out_abbr <- raw
+        toupper(trimws(as.character(out_abbr)))
       }, character(1))
     } else {
       vals <- toupper(trimws(vals))
@@ -4044,6 +4231,22 @@ simulate_live_game_state <- function(player_rates,
         file.path("run_logs", "live_props")
       }
       if (!dir.exists(log_dir)) dir.create(log_dir, recursive = TRUE)
+
+      ## Bounded retention cleanup — remove log files older than retention window
+      retention_days <- if (exists("LIVE_PROP_LOG_RETENTION_DAYS")) {
+        LIVE_PROP_LOG_RETENTION_DAYS
+      } else {
+        30
+      }
+      cutoff_date <- Sys.Date() - retention_days
+      existing_logs <- list.files(log_dir, pattern = "\\.csv$", full.names = TRUE)
+      for (lf in existing_logs) {
+        file_date <- tryCatch(as.Date(file.info(lf)$mtime), error = function(e) Sys.Date())
+        if (!is.na(file_date) && file_date < cutoff_date) {
+          tryCatch(file.remove(lf), error = function(e) NULL)
+        }
+      }
+
       .log_date <- format(
         suppressWarnings(as.Date(gs$game_date %||% gs$date %||% NA_character_)) %||% Sys.Date(),
         "%Y-%m-%d"
@@ -4228,8 +4431,46 @@ apply_calibration <- function(df, method = CALIBRATION_METHOD) {
   paste(h, a, sep = "__")
 }
 
-load_official_game_status <- function(date = Sys.Date(), schedule = NULL) {
+## In-memory game status cache for live loop performance.
+.game_status_cache <- new.env(parent = emptyenv())
+.game_status_cache$data <- NULL
+.game_status_cache$timestamp <- NULL
+.game_status_cache$date <- NULL
+
+## In-memory per-game boxscore cache for live loop performance.
+.live_boxscore_cache <- new.env(parent = emptyenv())
+.live_boxscore_cache$entries <- list()
+
+load_official_game_status <- function(date = Sys.Date(), schedule = NULL, force_refresh = FALSE) {
   date <- as.Date(date)
+
+  ## Short-TTL in-memory cache: avoid 2-3 sequential score GETs every live cycle.
+  cache_ttl <- if (exists("GAME_STATUS_CACHE_TTL_SECONDS")) {
+    suppressWarnings(as.numeric(GAME_STATUS_CACHE_TTL_SECONDS))
+  } else {
+    30
+  }
+  if (!isTRUE(force_refresh) && !is.null(.game_status_cache$data) &&
+      !is.null(.game_status_cache$timestamp) &&
+      identical(as.character(.game_status_cache$date), as.character(date))) {
+    age_sec <- as.numeric(difftime(Sys.time(), .game_status_cache$timestamp, units = "secs"))
+    if (is.finite(age_sec) && age_sec < cache_ttl) {
+      cached <- .game_status_cache$data
+      if (!is.null(schedule) && nrow(schedule) > 0 && nrow(cached) > 0) {
+        sch <- schedule %>%
+          mutate(
+            game_id = as.character(game_id),
+            home_team = toupper(as.character(home_team)),
+            away_team = toupper(as.character(away_team)),
+            .team_key = .schedule_team_key(home_team, away_team)
+          )
+        cached <- cached %>%
+          filter(event_id %in% sch$game_id | .team_key %in% sch$.team_key)
+      }
+      return(cached)
+    }
+  }
+
   out <- tibble()
 
   ## Primary: Official NBA scoreboard endpoint
@@ -4301,6 +4542,13 @@ load_official_game_status <- function(date = Sys.Date(), schedule = NULL) {
     filter(!is.na(.team_key), nzchar(.team_key)) %>%
     arrange(.source_rank, desc(status_updated_utc)) %>%
     distinct(event_id, .team_key, status_source, .keep_all = TRUE)
+
+  ## Store in cache BEFORE schedule filtering so subsequent calls with
+
+  ## different schedules can reuse the full result set.
+  .game_status_cache$data <- out
+  .game_status_cache$timestamp <- Sys.time()
+  .game_status_cache$date <- date
 
   if (!is.null(schedule) && nrow(schedule) > 0) {
     # keep statuses relevant to schedule by event id or team key
@@ -4539,6 +4787,23 @@ safe_load_schedule <- function(date, force_refresh = FALSE) {
           commence_time_utc = pick_col(api_events, c("commence_time_utc", "commence_time"), NA_character_)
         )
       log_info("Schedule from Odds API (direct): %d games", nrow(sched))
+      return(sched)
+    }
+  }
+
+  ## 2b. ESPN scoreboard — most accurate for today's games (real-time status)
+  if (!is_historical_date && exists("espn_list_scores", mode = "function")) {
+    espn_scores <- tryCatch(espn_list_scores(date = date), error = function(e) NULL)
+    if (!is.null(espn_scores) && nrow(espn_scores) > 0) {
+      sched <- espn_scores %>%
+        transmute(
+          game_id   = as.character(event_id),
+          game_date = !!date,
+          home_team = abbrev_fn(coalesce(home_team_abbrev, home_team)),
+          away_team = abbrev_fn(coalesce(away_team_abbrev, away_team)),
+          commence_time_utc = as.character(commence_time_utc)
+        )
+      log_info("Schedule from ESPN scoreboard: %d games", nrow(sched))
       return(sched)
     }
   }
@@ -4881,7 +5146,12 @@ score_games_today <- function(date = Sys.Date(),
     invisible(NULL)
   }
 
+  ## Phase timing telemetry (Workstream A — additive, no logic changes)
+  .phase_t0 <- proc.time()
+  .phase_times <- list()
+
   ## 1) Load full schedule first, then attach official status.
+  .pt <- proc.time()
   schedule_date_used <- date
   schedule_all <- safe_load_schedule(schedule_date_used, force_refresh = force_refresh)
   if (nrow(schedule_all) == 0 && .should_use_prior_day_carryover(date)) {
@@ -4929,28 +5199,81 @@ score_games_today <- function(date = Sys.Date(),
   status_counts <- .status_counts_from_schedule(schedule_all)
   .log_status_counts(status_counts)
 
-  ## Exclude in-progress games from pregame runs (they belong to the live loop only).
-  if (!isTRUE(live_mode) && nrow(schedule) > 0) {
+  ## Pregame/live separation:
+  ## - Pregame excludes any started/in-progress game.
+  ## - Live-only run includes only started or explicitly live games, excluding finals.
+  ## - Only applies for current/future dates; historical replays skip this filter.
+  .is_current_date <- isTRUE(!is.na(date) && date >= Sys.Date())
+  if (!isTRUE(live_mode) && .is_current_date && nrow(schedule) > 0) {
+    .status_vals <- if ("game_status" %in% names(schedule)) tolower(as.character(schedule$game_status)) else rep("", nrow(schedule))
     .is_live_flag <- if ("is_live" %in% names(schedule)) {
       !is.na(schedule$is_live) & as.logical(schedule$is_live)
     } else if ("game_status" %in% names(schedule)) {
-      tolower(as.character(schedule$game_status)) %in% c("in_progress", "live")
+      .status_vals %in% c("in_progress", "live")
     } else {
       rep(FALSE, nrow(schedule))
     }
-    n_live_excluded <- sum(.is_live_flag, na.rm = TRUE)
-    if (n_live_excluded > 0) {
-      log_info("Excluding %d in-progress game(s) from pregame run (live-only).", n_live_excluded)
-      schedule <- schedule[!.is_live_flag, , drop = FALSE]
+    .is_final_flag <- if ("is_finished" %in% names(schedule)) {
+      !is.na(schedule$is_finished) & as.logical(schedule$is_finished)
+    } else {
+      rep(FALSE, nrow(schedule))
+    }
+    .is_final_flag <- .is_final_flag | .status_vals %in% c("final", "finished", "closed", "completed")
+    .commence_ts <- if ("commence_time_utc" %in% names(schedule)) {
+      .parse_utc_time_safe(schedule$commence_time_utc)
+    } else {
+      rep(as.POSIXct(NA), nrow(schedule))
+    }
+    .now_utc <- as.POSIXct(format(Sys.time(), "%Y-%m-%d %H:%M:%OS", tz = "UTC"), tz = "UTC")
+    .started_flag <- !.is_final_flag & !is.na(.commence_ts) & (.commence_ts <= .now_utc)
+    .exclude_started_or_live <- .is_live_flag | .started_flag
+    n_excluded <- sum(.exclude_started_or_live, na.rm = TRUE)
+    if (n_excluded > 0) {
+      log_info("Excluding %d started/live game(s) from pregame run (live-only scope).", n_excluded)
+      schedule <- schedule[!.exclude_started_or_live, , drop = FALSE]
+      if (nrow(schedule) == 0) {
+        reason <- sprintf(
+          "All %d game(s) on %s are live/in-progress. Pregame run has nothing to simulate.",
+          n_excluded, as.character(date)
+        )
+        log_info(reason)
+        return(.empty_score_result(
+          schedule = schedule,
+          schedule_all = schedule_all,
+          team_markets_raw = tibble(),
+          status_counts = status_counts,
+          requested_date = date,
+          schedule_date_used = schedule_date_used,
+          availability_reason = reason
+        ))
+      }
     }
   }
 
   if (isTRUE(live_mode) && isTRUE(only_live_games)) {
-    if ("is_live" %in% names(schedule)) {
-      schedule <- schedule %>% dplyr::filter(!is.na(is_live) & as.logical(is_live))
+    .status_vals <- if ("game_status" %in% names(schedule)) tolower(as.character(schedule$game_status)) else rep("", nrow(schedule))
+    .is_live_flag <- if ("is_live" %in% names(schedule)) {
+      !is.na(schedule$is_live) & as.logical(schedule$is_live)
     } else if ("game_status" %in% names(schedule)) {
-      schedule <- schedule %>% dplyr::filter(tolower(as.character(game_status)) %in% c("in_progress", "live"))
+      .status_vals %in% c("in_progress", "live")
+    } else {
+      rep(FALSE, nrow(schedule))
     }
+    .is_final_flag <- if ("is_finished" %in% names(schedule)) {
+      !is.na(schedule$is_finished) & as.logical(schedule$is_finished)
+    } else {
+      rep(FALSE, nrow(schedule))
+    }
+    .is_final_flag <- .is_final_flag | .status_vals %in% c("final", "finished", "closed", "completed")
+    .commence_ts <- if ("commence_time_utc" %in% names(schedule)) {
+      .parse_utc_time_safe(schedule$commence_time_utc)
+    } else {
+      rep(as.POSIXct(NA), nrow(schedule))
+    }
+    .now_utc <- as.POSIXct(format(Sys.time(), "%Y-%m-%d %H:%M:%OS", tz = "UTC"), tz = "UTC")
+    .started_flag <- !.is_final_flag & !is.na(.commence_ts) & (.commence_ts <= .now_utc)
+    .include_live <- !.is_final_flag & (.is_live_flag | .started_flag)
+    schedule <- schedule[.include_live, , drop = FALSE]
     if (nrow(schedule) == 0) {
       reason <- sprintf(
         "No in-progress games on requested=%s (schedule date=%s) for live-only scoring.",
@@ -5030,7 +5353,10 @@ score_games_today <- function(date = Sys.Date(),
     ))
   }
 
+  .phase_times$schedule_load <- as.numeric((proc.time() - .pt)[["elapsed"]])
+
   ## 2) Load props only for active events.
+  .pt <- proc.time()
   prop_lines <- preloaded_prop_lines %||% safe_load_lines(
     date = schedule_date_used,
     force_refresh = isTRUE(force_refresh),
@@ -5085,6 +5411,7 @@ score_games_today <- function(date = Sys.Date(),
   ## Props stay earlier because they participate in playable-slate selection and market-anchored fallbacks.
   team_markets <- tibble()
   team_market_health <- list()
+  team_markets_loaded_utc <- as.POSIXct(NA, tz = "UTC")
 
   ## 3-6a) Heavy historical context (logs/injuries/rates/correlation/opp adjustments)
   season <- nba_season_from_date(schedule_date_used)
@@ -5143,6 +5470,9 @@ score_games_today <- function(date = Sys.Date(),
     ))
   }
 
+  .phase_times$props_load <- as.numeric((proc.time() - .pt)[["elapsed"]])
+
+  .pt <- proc.time()
   if (!is.null(cached_ctx)) {
     logs <- cached_ctx$logs %||% tibble()
     injuries <- cached_ctx$injuries %||% tibble(player_id = character(), injury_status = character(), availability = numeric())
@@ -5323,6 +5653,27 @@ score_games_today <- function(date = Sys.Date(),
   }
 
   print_data_coverage(schedule, prop_lines, player_rates, schedule_date_used, data_source)
+  prop_market_coverage <- .build_prop_market_coverage_breakdown(prop_lines, schedule)
+  if (!is.null(prop_market_coverage) && is.list(prop_market_coverage)) {
+    log_info(
+      "Prop market coverage breakdown (required stats): %d/%d games = %.1f%%",
+      as.integer(prop_market_coverage$numerator_games_required %||% 0L),
+      as.integer(prop_market_coverage$denominator_games %||% 0L),
+      suppressWarnings(as.numeric(prop_market_coverage$coverage_pct %||% NA_real_)) * 100
+    )
+    if (is.data.frame(prop_market_coverage$backfilled_by_source) &&
+        nrow(prop_market_coverage$backfilled_by_source) > 0) {
+      bf_msg <- paste(
+        sprintf(
+          "%s=%d",
+          as.character(prop_market_coverage$backfilled_by_source$source),
+          as.integer(prop_market_coverage$backfilled_by_source$backfilled_rows)
+        ),
+        collapse = "; "
+      )
+      log_info("Prop supplement backfill rows by source: %s", bf_msg)
+    }
+  }
 
   ## 7a) Refresh prop lines for in-progress games as late as possible (live panel latency reduction)
   if (isTRUE(live_ingame_enabled) && isTRUE(has_live_games_now)) {
@@ -5355,7 +5706,10 @@ score_games_today <- function(date = Sys.Date(),
     live_ingame_meta$late_prop_refresh_message <- "No in-progress games for late refresh."
   }
 
+  .phase_times$heavy_context <- as.numeric((proc.time() - .pt)[["elapsed"]])
+
   ## 7b) Load team markets as late as possible before simulation to minimize feed-age at render.
+  .pt <- proc.time()
   team_markets <- if (exists("load_team_markets_multi_source", mode = "function")) {
     tryCatch(
       load_team_markets_multi_source(
@@ -5387,6 +5741,7 @@ score_games_today <- function(date = Sys.Date(),
     tibble()
   }
   if (is.null(team_markets)) team_markets <- tibble()
+  team_markets_loaded_utc <- Sys.time()
   team_market_health <- attr(team_markets, "team_market_health")
   if ((is.null(team_market_health) || length(team_market_health) == 0) &&
       exists("get_team_markets_health", mode = "function")) {
@@ -5394,15 +5749,23 @@ score_games_today <- function(date = Sys.Date(),
   }
   if (is.null(team_market_health)) team_market_health <- list()
 
+  .phase_times$team_markets <- as.numeric((proc.time() - .pt)[["elapsed"]])
+
   ## 7c) Build rolling resolved-data side-bias profile for props.
-  ## Uses only real resolved walk-forward rows; no synthetic backfills.
-  prop_side_bias_profile <- tryCatch(
-    .build_prop_side_bias_profile(as_of_date = schedule_date_used),
-    error = function(e) {
-      log_warn("Prop side-bias profile build failed: %s", conditionMessage(e))
-      list(enabled = FALSE, reason = conditionMessage(e), file = NA_character_, rows_used = 0L, bucket = tibble(), stat = tibble())
-    }
-  )
+  .pt <- proc.time()
+  ## Reuse cached profile when heavy context cache was hit (profile is date-stamped, doesn't change intra-day).
+  prop_side_bias_profile <- if (!is.null(cached_ctx) && !is.null(cached_ctx$prop_side_bias_profile)) {
+    cached_ctx$prop_side_bias_profile
+  } else {
+    ## Uses only real resolved walk-forward rows; no synthetic backfills.
+    tryCatch(
+      .build_prop_side_bias_profile(as_of_date = schedule_date_used),
+      error = function(e) {
+        log_warn("Prop side-bias profile build failed: %s", conditionMessage(e))
+        list(enabled = FALSE, reason = conditionMessage(e), file = NA_character_, rows_used = 0L, bucket = tibble(), stat = tibble())
+      }
+    )
+  }
   if (isTRUE(prop_side_bias_profile$enabled)) {
     log_info(
       "Prop side-bias profile loaded: rows=%d train=%d holdout=%d file=%s reference=%s lookback_days=%d allowed_stats=%s",
@@ -5421,7 +5784,20 @@ score_games_today <- function(date = Sys.Date(),
     )
   }
 
+  ## Store side-bias in runtime context cache for reuse on next cycle.
+  if (isTRUE(live_mode) && is.environment(runtime_context_cache) &&
+      exists(cache_key, envir = runtime_context_cache, inherits = FALSE)) {
+    ctx_obj <- get(cache_key, envir = runtime_context_cache, inherits = FALSE)
+    if (is.list(ctx_obj) && is.null(ctx_obj$prop_side_bias_profile)) {
+      ctx_obj$prop_side_bias_profile <- prop_side_bias_profile
+      assign(cache_key, ctx_obj, envir = runtime_context_cache)
+    }
+  }
+
+  .phase_times$prop_side_bias <- as.numeric((proc.time() - .pt)[["elapsed"]])
+
   ## 8) Simulate each game
+  .pt <- proc.time()
   results <- list()
   for (g in seq_len(nrow(schedule))) {
     gid  <- schedule$game_id[g]
@@ -5527,6 +5903,16 @@ score_games_today <- function(date = Sys.Date(),
           fallback_props <- prop_lines %>%
             mutate(.norm_name = .normalize_name(player_name)) %>%
             filter(.norm_name %in% game_players_norm$.norm_name)
+          ## Game-scope guard: restrict to current game's teams to prevent
+          ## cross-game prop bleed when multiple games share a player name.
+          if (nrow(fallback_props) > 0 && "team" %in% names(fallback_props) &&
+              length(c(home, away)) == 2) {
+            game_teams_norm <- .norm_team_vector(c(home, away))
+            team_scope <- fallback_props %>%
+              filter(is.na(team) | !nzchar(trimws(team)) |
+                     toupper(trimws(team)) %in% game_teams_norm)
+            if (nrow(team_scope) > 0) fallback_props <- team_scope
+          }
           if (nrow(fallback_props) > 0) {
             log_warn("Prop IDs did not match schedule game %s; using name-based fallback", gid)
             game_props <- fallback_props
@@ -5603,6 +5989,9 @@ score_games_today <- function(date = Sys.Date(),
       home_team = home,
       away_team = away
     )
+    ## Preserve post-allocator game_players for repricing path (avoids double-counting
+    ## minute normalization when score_team_markets is re-invoked with stale player_rates).
+    game_result$game_players_post_alloc <- game_players
 
     if (isTRUE(live_ingame_enabled) && "is_live" %in% names(schedule) && isTRUE(schedule$is_live[g])) {
       live_ingame_meta$live_games_simulated <- as.integer(live_ingame_meta$live_games_simulated %||% 0L) + 1L
@@ -5618,58 +6007,90 @@ score_games_today <- function(date = Sys.Date(),
       )
 
       live_player_state <- tibble()
-      live_boxscore_id_candidates <- unique(as.character(c(
-        schedule$official_game_id_nba[g] %||% NA_character_,
-        schedule$official_game_id[g] %||% NA_character_,
-        gid
-      )))
-      live_boxscore_id_candidates <- live_boxscore_id_candidates[
-        !is.na(live_boxscore_id_candidates) & nzchar(live_boxscore_id_candidates)
-      ]
-      live_boxscore_id_candidates <- live_boxscore_id_candidates[
-        grepl("^\\d{10}$", live_boxscore_id_candidates, perl = TRUE)
-      ]
 
-      if (exists("nba_fetch_live_player_boxscore", mode = "function") && length(live_boxscore_id_candidates) > 0L) {
-        for (candidate_id in live_boxscore_id_candidates) {
-          live_player_state <- tryCatch(
-            nba_fetch_live_player_boxscore(candidate_id),
-            error = function(e) {
-              log_warn("Live boxscore fetch failed for %s: %s", candidate_id, conditionMessage(e))
-              tibble()
-            }
-          )
-          if (nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
-            if (!identical(as.character(candidate_id), as.character(gid))) {
-              log_info("Live boxscore ID remap: schedule game_id=%s -> official_game_id=%s", as.character(gid), as.character(candidate_id))
-            }
-            break
-          }
+      ## Check in-memory boxscore cache before network fetch.
+      .boxscore_cache_ttl <- if (exists("LIVE_BOXSCORE_CACHE_TTL_SECONDS")) {
+        suppressWarnings(as.numeric(LIVE_BOXSCORE_CACHE_TTL_SECONDS))
+      } else {
+        45
+      }
+      .boxscore_cache_hit <- FALSE
+      if (exists(".live_boxscore_cache", mode = "environment") &&
+          is.list(.live_boxscore_cache$entries) &&
+          !is.null(.live_boxscore_cache$entries[[gid]])) {
+        .bc_entry <- .live_boxscore_cache$entries[[gid]]
+        .bc_age <- as.numeric(difftime(Sys.time(), .bc_entry$timestamp, units = "secs"))
+        if (is.finite(.bc_age) && .bc_age < .boxscore_cache_ttl) {
+          live_player_state <- .bc_entry$data
+          .boxscore_cache_hit <- TRUE
         }
       }
 
-      if ((is.null(live_player_state) || nrow(as_tibble(live_player_state %||% tibble())) == 0L) &&
-          exists("espn_fetch_live_player_boxscore", mode = "function")) {
-        espn_candidates <- unique(as.character(c(
-          schedule$official_game_id_espn[g] %||% NA_character_,
+      if (!.boxscore_cache_hit) {
+        live_boxscore_id_candidates <- unique(as.character(c(
+          schedule$official_game_id_nba[g] %||% NA_character_,
           schedule$official_game_id[g] %||% NA_character_,
           gid
         )))
-        espn_candidates <- espn_candidates[!is.na(espn_candidates) & nzchar(espn_candidates)]
-        for (espn_id in espn_candidates) {
-          live_player_state <- tryCatch(
-            espn_fetch_live_player_boxscore(espn_id),
-            error = function(e) tibble()
-          )
-          if (nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
-            log_info("Live boxscore fallback: ESPN summary event=%s", as.character(espn_id))
-            break
+        live_boxscore_id_candidates <- live_boxscore_id_candidates[
+          !is.na(live_boxscore_id_candidates) & nzchar(live_boxscore_id_candidates)
+        ]
+        live_boxscore_id_candidates <- live_boxscore_id_candidates[
+          grepl("^\\d{10}$", live_boxscore_id_candidates, perl = TRUE)
+        ]
+
+        if (exists("nba_fetch_live_player_boxscore", mode = "function") && length(live_boxscore_id_candidates) > 0L) {
+          for (candidate_id in live_boxscore_id_candidates) {
+            live_player_state <- tryCatch(
+              nba_fetch_live_player_boxscore(candidate_id),
+              error = function(e) {
+                log_warn("Live boxscore fetch failed for %s: %s", candidate_id, conditionMessage(e))
+                tibble()
+              }
+            )
+            if (nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
+              if (!identical(as.character(candidate_id), as.character(gid))) {
+                log_info("Live boxscore ID remap: schedule game_id=%s -> official_game_id=%s", as.character(gid), as.character(candidate_id))
+              }
+              break
+            }
           }
         }
+
+        if ((is.null(live_player_state) || nrow(as_tibble(live_player_state %||% tibble())) == 0L) &&
+            exists("espn_fetch_live_player_boxscore", mode = "function")) {
+          espn_candidates <- unique(as.character(c(
+            schedule$official_game_id_espn[g] %||% NA_character_,
+            schedule$official_game_id[g] %||% NA_character_,
+            gid
+          )))
+          espn_candidates <- espn_candidates[!is.na(espn_candidates) & nzchar(espn_candidates)]
+          for (espn_id in espn_candidates) {
+            live_player_state <- tryCatch(
+              espn_fetch_live_player_boxscore(espn_id),
+              error = function(e) tibble()
+            )
+            if (nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
+              log_info("Live boxscore fallback: ESPN summary event=%s", as.character(espn_id))
+              break
+            }
+          }
+        }
+
+        ## Store in boxscore cache.
+        if (exists(".live_boxscore_cache", mode = "environment") &&
+            nrow(as_tibble(live_player_state %||% tibble())) > 0L) {
+          .live_boxscore_cache$entries[[gid]] <- list(
+            data = live_player_state,
+            timestamp = Sys.time()
+          )
+        }
       }
+
       live_boxscore_rows <- as.integer(nrow(as_tibble(live_player_state %||% tibble())))
       if (live_boxscore_rows > 0L) {
-        log_info("Live boxscore rows for %s: %d", gid, live_boxscore_rows)
+        log_info("Live boxscore rows for %s: %d%s", gid, live_boxscore_rows,
+                 if (.boxscore_cache_hit) " (cached)" else "")
       }
 
       live_result <- tryCatch(
@@ -5740,11 +6161,26 @@ score_games_today <- function(date = Sys.Date(),
   }))
   live_ingame_meta$live_rows <- as.integer(nrow(live_market_table))
 
+  .phase_times$simulation_loop <- as.numeric((proc.time() - .pt)[["elapsed"]])
+  .phase_times$total <- as.numeric((proc.time() - .phase_t0)[["elapsed"]])
+  log_info(
+    "Phase timings (sec): schedule=%.2f props=%.2f heavy_ctx=%.2f team_mkts=%.2f side_bias=%.2f sim=%.2f total=%.2f",
+    .phase_times$schedule_load %||% 0, .phase_times$props_load %||% 0,
+    .phase_times$heavy_context %||% 0, .phase_times$team_markets %||% 0,
+    .phase_times$prop_side_bias %||% 0, .phase_times$simulation_loop %||% 0,
+    .phase_times$total %||% 0
+  )
+
   list(
     results = results,
     schedule = schedule,
     schedule_all = schedule_all,
+    active_event_ids = active_event_ids,
+    player_logs = logs,
     player_rates = player_rates,
+    prop_lines = prop_lines,
+    prop_lines_loaded_utc = format(prop_lines_loaded_utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+    team_markets_loaded_utc = format(team_markets_loaded_utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
     team_market_table = team_market_table,
     live_market_table = live_market_table,
     live_ingame_meta = live_ingame_meta,
@@ -5752,10 +6188,12 @@ score_games_today <- function(date = Sys.Date(),
     team_market_health = team_market_health,
     prop_excluded_rows = if (exists("get_odds_api_prop_exclusions", mode = "function")) get_odds_api_prop_exclusions() else tibble(),
     prop_freshness = if (exists("get_odds_api_prop_freshness", mode = "function")) get_odds_api_prop_freshness() else list(),
+    prop_market_coverage = prop_market_coverage,
     status_counts = status_counts,
     requested_date = date,
     schedule_date_used = schedule_date_used,
     availability_reason = NA_character_,
+    phase_times_sec = .phase_times,
     runtime_context_cache = runtime_context_meta,
     prop_side_bias_profile_meta = list(
       enabled = isTRUE(prop_side_bias_profile$enabled),

@@ -17,6 +17,9 @@ if (!exists("apply_gating_calibration_vector", mode = "function") && file.exists
 if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.path("R", "backtest_integrity.R"))) {
   source(file.path("R", "backtest_integrity.R"))
 }
+if (!exists("compute_market_compatibility", mode = "function") && file.exists(file.path("R", "market_compatibility.R"))) {
+  source(file.path("R", "market_compatibility.R"))
+}
 
 .pp_norm_book <- function(x) {
   out <- tolower(trimws(as.character(x %||% NA_character_)))
@@ -296,11 +299,49 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     )
     required_complete <- length(missing) == 0 && isTRUE(has_primary_book)
 
+    ## Partial stat coverage: compute fractional weight if enabled
+    allow_partial <- isTRUE(tryCatch(
+      if (exists("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE")) PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE else FALSE,
+      error = function(e) FALSE
+    ))
+    n_required <- length(has_player) + length(has_team)
+    n_found <- sum(c(has_player, has_team))
+    stat_coverage_frac <- if (n_required > 0) n_found / n_required else 1.0
+
+    ## If partial coverage is enabled, use fractional weight instead of binary
+    effective_complete <- if (isTRUE(allow_partial) && !isTRUE(required_complete) && isTRUE(has_primary_book)) {
+      stat_coverage_frac
+    } else {
+      as.numeric(isTRUE(required_complete))
+    }
+
+    ## Benchmark book alternatives: check fallback books if primary not found
+    ## Only allow alternatives when Odds API returned >= 3 distinct books for this game
+    effective_benchmark <- isTRUE(has_benchmark)
+    if (!effective_benchmark && exists("PUBLISH_BENCHMARK_BOOK_ALTERNATIVES")) {
+      alt_books <- tolower(as.character(PUBLISH_BENCHMARK_BOOK_ALTERNATIVES))
+      all_books <- unique(c(pp_books[!is.na(pp_books)], tm_books[!is.na(tm_books)]))
+      n_distinct_books <- length(all_books)
+      if (length(alt_books) > 0 && n_distinct_books >= 3L) {
+        effective_benchmark <- any(all_books %in% alt_books, na.rm = TRUE)
+      }
+    }
+
+    ## Determine coverage confidence: "full" when all stat types present, "partial" otherwise
+    cov_confidence <- if (isTRUE(allow_partial) && stat_coverage_frac > 0 && stat_coverage_frac < 1.0) {
+      "partial"
+    } else {
+      "full"
+    }
+
     tibble(
       game_id = gid,
-      required_complete = isTRUE(required_complete),
+      required_complete = if (isTRUE(allow_partial)) effective_complete >= 1.0 else isTRUE(required_complete),
+      required_complete_weight = effective_complete,
+      stat_coverage_frac = stat_coverage_frac,
+      coverage_confidence = cov_confidence,
       has_primary_book = isTRUE(has_primary_book),
-      has_benchmark_book = isTRUE(has_benchmark),
+      has_benchmark_book = isTRUE(effective_benchmark),
       has_any_odds = isTRUE(has_any_odds),
       missing_market_count = as.integer(length(missing)),
       missing_markets = if (length(missing) == 0) "" else paste(missing, collapse = ",")
@@ -686,10 +727,17 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
   )
 }
 
-.pp_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv")) {
+.pp_retraining_health <- function(log_file = if (exists("AUTO_RETRAIN_LOG_FILE")) as.character(AUTO_RETRAIN_LOG_FILE) else file.path("run_logs", "retraining_log.csv"),
+                                  reference_date = Sys.Date()) {
   if (exists("get_retraining_health", mode = "function")) {
     out <- tryCatch(get_retraining_health(log_file = log_file), error = function(e) NULL)
-    if (!is.null(out) && is.list(out)) return(out)
+    if (!is.null(out) && is.list(out)) {
+      if (!is.na(out$last_success_date %||% as.Date(NA))) {
+        ref_date <- as.Date(reference_date)
+        out$days_since_last_success <- as.integer(ref_date - as.Date(out$last_success_date))
+      }
+      return(out)
+    }
   }
   out <- list(
     has_log = FALSE,
@@ -789,7 +837,7 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
     last_ok <- suppressWarnings(max(ts[success], na.rm = TRUE))
     if (is.finite(as.numeric(last_ok))) {
       out$last_success_date <- as.Date(last_ok, tz = "UTC")
-      out$days_since_last_success <- as.integer(as.Date(Sys.time(), tz = "UTC") - out$last_success_date)
+      out$days_since_last_success <- as.integer(as.Date(reference_date) - out$last_success_date)
     }
   }
   out
@@ -799,7 +847,9 @@ evaluate_publish_policy <- function(results,
                                     run_date = Sys.Date(),
                                     schedule_date_used = run_date,
                                     user_supplied_date = FALSE,
-                                    backtest_meta = NULL) {
+                                    backtest_meta = NULL,
+                                    policy_scope = c("pregame", "live")) {
+  policy_scope <- match.arg(policy_scope)
   run_date <- as.Date(run_date)
   schedule_date_used <- as.Date(schedule_date_used)
   schedule <- results$schedule %||% tibble()
@@ -813,6 +863,7 @@ evaluate_publish_policy <- function(results,
   execution_gates <- character(0)
   advisory <- character(0)
   dq_rows <- list()
+  team_domain_disabled_msg <- character(0)
 
   add_dq <- function(sev, category, msg) {
     dq_rows[[length(dq_rows) + 1L]] <<- tibble(
@@ -840,6 +891,7 @@ evaluate_publish_policy <- function(results,
       "Team markets domain degraded to research-only (%s).",
       as.character(team_health$reason %||% team_health$status %||% "provider_unavailable")
     )
+    team_domain_disabled_msg <- msg
     advisory <- c(advisory, msg)
     add_dq("warning", "team_markets", msg)
   }
@@ -955,8 +1007,26 @@ evaluate_publish_policy <- function(results,
     required_team = effective_required_team
   )
   disabled_markets <- .pp_disabled_markets(coverage_tbl)
-  coverage_pct <- if (nrow(coverage_tbl) > 0) mean(coverage_tbl$required_complete, na.rm = TRUE) else NA_real_
+  ## Use fractional weight when partial coverage is enabled
+  coverage_pct <- if (nrow(coverage_tbl) > 0) {
+    if ("required_complete_weight" %in% names(coverage_tbl) &&
+        isTRUE(tryCatch(if (exists("PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE")) PUBLISH_ALLOW_PARTIAL_STAT_COVERAGE else FALSE, error = function(e) FALSE))) {
+      mean(coverage_tbl$required_complete_weight, na.rm = TRUE)
+    } else {
+      mean(coverage_tbl$required_complete, na.rm = TRUE)
+    }
+  } else NA_real_
   benchmark_pct <- if (nrow(coverage_tbl) > 0) mean(coverage_tbl$has_benchmark_book, na.rm = TRUE) else NA_real_
+
+  ## Tag partial-coverage games on coverage_tbl so downstream consumers (staking)
+
+  ## can exclude them. coverage_confidence is "partial" for games with incomplete
+  ## stat types when partial coverage mode is enabled, "full" otherwise.
+  partial_game_ids <- if (nrow(coverage_tbl) > 0 && "coverage_confidence" %in% names(coverage_tbl)) {
+    as.character(coverage_tbl$game_id[coverage_tbl$coverage_confidence == "partial"])
+  } else {
+    character(0)
+  }
 
   min_cov <- if (exists("PUBLISH_REQUIRED_GAME_COVERAGE_PCT")) as.numeric(PUBLISH_REQUIRED_GAME_COVERAGE_PCT) else 0.95
   ## Adaptive coverage for small slates: allow at most 1 incomplete game
@@ -1013,7 +1083,87 @@ evaluate_publish_policy <- function(results,
     }
   }
 
-  retrain_health <- .pp_retraining_health()
+  compatibility <- list(
+    game_metrics = tibble(),
+    side_mix_metrics = tibble(),
+    baseline_stats = tibble(),
+    compatibility_rows = tibble(),
+    compatibility_summary = list(enabled = FALSE, scope = policy_scope, message = "not_run")
+  )
+  if (exists("compute_market_compatibility", mode = "function")) {
+    compat_bt <- NULL
+    bt_file <- as.character(backtest_meta$file %||% NA_character_)
+    if ((is.na(bt_file) || !nzchar(bt_file) || !file.exists(bt_file)) &&
+        exists("SEASON_BACKTEST_RESULTS_DIR", inherits = TRUE)) {
+      bt_dir <- as.character(SEASON_BACKTEST_RESULTS_DIR %||% "")
+      files <- if (nzchar(bt_dir) && dir.exists(bt_dir)) {
+        list.files(bt_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
+      } else {
+        character()
+      }
+      if (length(files) > 0) {
+        info <- file.info(files)
+        mt <- suppressWarnings(as.numeric(info[["mtime"]]))
+        idx <- which.max(mt)
+        if (length(idx) == 1 && is.finite(mt[[idx]])) bt_file <- as.character(files[[idx]])
+      }
+    }
+    if (!is.na(bt_file) && nzchar(bt_file) && file.exists(bt_file)) {
+      compat_bt <- tryCatch(utils::read.csv(bt_file, stringsAsFactors = FALSE), error = function(e) NULL)
+    }
+    compatibility <- tryCatch(
+      compute_market_compatibility(
+        results = results,
+        scope = policy_scope,
+        as_of_date = schedule_date_used %||% run_date,
+        backtest_df = compat_bt
+      ),
+      error = function(e) {
+        list(
+          game_metrics = tibble(),
+          side_mix_metrics = tibble(),
+          baseline_stats = tibble(),
+          compatibility_rows = tibble(
+            scope = as.character(policy_scope),
+            game_id = NA_character_,
+            check = "compatibility_engine",
+            severity = "warning",
+            status = "advisory",
+            message = as.character(conditionMessage(e))
+          ),
+          compatibility_summary = list(
+            enabled = TRUE,
+            scope = policy_scope,
+            hard_fail_count = 0L,
+            advisory_warning_count = 1L,
+            advisory_severe_count = 0L,
+            message = sprintf("Compatibility diagnostics unavailable: %s", conditionMessage(e))
+          )
+        )
+      }
+    )
+    compat_rows <- as_tibble(compatibility$compatibility_rows %||% tibble())
+    if (nrow(compat_rows) > 0) {
+      hard_rows <- compat_rows %>%
+        mutate(severity = tolower(as.character(severity)), status = tolower(as.character(status))) %>%
+        filter(severity == "critical", status == "fail")
+      warn_rows <- compat_rows %>%
+        mutate(severity = tolower(as.character(severity)), status = tolower(as.character(status))) %>%
+        filter(status == "advisory", severity %in% c("warning", "severe"))
+      if (nrow(hard_rows) > 0) {
+        hard_msgs <- unique(as.character(hard_rows$message %||% "Compatibility hard-fail"))
+        structural <- c(structural, hard_msgs)
+        for (msg in hard_msgs) add_dq("critical", "compatibility", msg)
+      }
+      if (nrow(warn_rows) > 0) {
+        warn_msgs <- unique(as.character(warn_rows$message %||% "Compatibility drift warning"))
+        advisory <- c(advisory, warn_msgs)
+        for (msg in warn_msgs) add_dq("warning", "compatibility", msg)
+      }
+    }
+  }
+
+  retrain_health <- .pp_retraining_health(reference_date = schedule_date_used %||% run_date)
   skip_warn_after <- if (exists("AUTO_RETRAIN_SKIP_WARN_AFTER")) suppressWarnings(as.integer(AUTO_RETRAIN_SKIP_WARN_AFTER)) else 1L
   skip_severe_after <- if (exists("AUTO_RETRAIN_SKIP_SEVERE_AFTER")) suppressWarnings(as.integer(AUTO_RETRAIN_SKIP_SEVERE_AFTER)) else 3L
   skip_hard_after <- if (exists("AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER")) suppressWarnings(as.integer(AUTO_RETRAIN_SKIP_HARD_FAIL_AFTER)) else 7L
@@ -1190,16 +1340,51 @@ evaluate_publish_policy <- function(results,
     )
   )
 
-  state <- "A"
-  if (length(unique(structural)) > 0) {
-    state <- "C"
-  } else if (length(unique(execution_gates)) > 0) {
-    state <- "B"
+  structural_u <- unique(as.character(structural %||% character()))
+  execution_gates_u <- unique(as.character(execution_gates %||% character()))
+
+  player_domain_gate_reasons <- execution_gates_u
+  team_domain_gate_reasons <- execution_gates_u
+  if (nrow(player_props) == 0) {
+    player_domain_gate_reasons <- c(player_domain_gate_reasons, "No player prop rows available.")
+  }
+  if (nrow(team_markets) == 0) {
+    team_domain_gate_reasons <- c(team_domain_gate_reasons, "No team market rows available.")
+  }
+  if (isTRUE(team_domain_disabled) && length(team_domain_disabled_msg) > 0) {
+    team_domain_gate_reasons <- c(team_domain_gate_reasons, team_domain_disabled_msg)
   }
 
-  execution_enabled <- identical(state, "A")
-  staking_enabled <- identical(state, "A")
-  recommendations_enabled <- identical(state, "A")
+  live_decouple <- identical(policy_scope, "live") &&
+    isTRUE(get0("LIVE_POLICY_DECOUPLE_DOMAINS", ifnotfound = TRUE))
+  state <- "A"
+  execution_enabled_player_props <- FALSE
+  execution_enabled_team_markets <- FALSE
+  if (length(structural_u) > 0) {
+    state <- "C"
+    execution_enabled_player_props <- FALSE
+    execution_enabled_team_markets <- FALSE
+  } else if (isTRUE(live_decouple)) {
+    execution_enabled_player_props <- length(player_domain_gate_reasons) == 0
+    execution_enabled_team_markets <- length(team_domain_gate_reasons) == 0
+    state <- if (isTRUE(execution_enabled_player_props) || isTRUE(execution_enabled_team_markets)) "A" else "B"
+  } else {
+    state <- if (length(execution_gates_u) > 0) "B" else "A"
+    execution_enabled_player_props <- identical(state, "A")
+    execution_enabled_team_markets <- identical(state, "A") && !isTRUE(team_domain_disabled)
+  }
+
+  execution_enabled <- isTRUE(execution_enabled_player_props) || isTRUE(execution_enabled_team_markets)
+  staking_enabled <- execution_enabled
+  recommendations_enabled <- execution_enabled
+
+  player_domain_state <- if (length(structural_u) > 0) "C" else if (isTRUE(execution_enabled_player_props)) "A" else "B"
+  team_domain_state <- if (length(structural_u) > 0) "C" else if (isTRUE(execution_enabled_team_markets)) "A" else "B"
+  domain_states <- list(
+    player_props = as.character(player_domain_state),
+    team_markets = as.character(team_domain_state),
+    overall = as.character(state)
+  )
 
   if (state == "A" && nrow(disabled_markets) > 0) {
     advisory <- c(advisory, "Some missing markets were removed from recommendations.")
@@ -1209,8 +1394,8 @@ evaluate_publish_policy <- function(results,
     add_dq("warning", "execution", "Model Integrity Warning: staking layer disabled.")
   }
 
-  if (length(unique(structural)) > 0) {
-    for (msg in unique(structural)) add_dq("critical", "hard_fail", msg)
+  if (length(structural_u) > 0) {
+    for (msg in structural_u) add_dq("critical", "hard_fail", msg)
   }
 
   list(
@@ -1218,12 +1403,28 @@ evaluate_publish_policy <- function(results,
     execution_enabled = execution_enabled,
     staking_enabled = staking_enabled,
     recommendations_enabled = recommendations_enabled,
-    structural_reasons = unique(structural),
-    execution_gate_reasons = unique(execution_gates),
-    advisory = unique(advisory),
+    execution_enabled_player_props = isTRUE(execution_enabled_player_props),
+    execution_enabled_team_markets = isTRUE(execution_enabled_team_markets),
+    domain_states = domain_states,
+    domain_execution_gate_reasons_player_props = unique(player_domain_gate_reasons),
+    domain_execution_gate_reasons_team_markets = unique(team_domain_gate_reasons),
+    structural_reasons = structural_u,
+    structural_failures = structural_u,
+    execution_gate_reasons = if (isTRUE(live_decouple) && length(structural_u) == 0) {
+      unique(c(
+        if (!isTRUE(execution_enabled_player_props)) paste0("[player_props] ", unique(player_domain_gate_reasons)) else character(),
+        if (!isTRUE(execution_enabled_team_markets)) paste0("[team_markets] ", unique(team_domain_gate_reasons)) else character()
+      ))
+    } else {
+      execution_gates_u
+    },
+    advisory = unique(c(as.character(advisory %||% character()), as.character((compatibility$compatibility_summary %||% list())$message %||% character()))),
+    advisory_reasons = unique(c(as.character(advisory %||% character()), as.character((compatibility$compatibility_summary %||% list())$message %||% character()))),
     coverage_pct = coverage_pct,
     benchmark_pct = benchmark_pct,
+    coverage_tbl = coverage_tbl,
     coverage_by_game = coverage_tbl,
+    partial_game_ids = partial_game_ids,
     disabled_markets = disabled_markets,
     validation_ok = validation_ok,
     validation_checks = validation_checks,
@@ -1232,6 +1433,13 @@ evaluate_publish_policy <- function(results,
     dq_rows = bind_rows(dq_rows),
     retraining_pending_due_span = isTRUE(pending_due_span),
     team_market_domain_disabled = isTRUE(team_domain_disabled),
-    team_market_health = team_health
+    team_market_health = team_health,
+    compatibility_rows = as_tibble(compatibility$compatibility_rows %||% tibble()),
+    compatibility_summary = compatibility$compatibility_summary %||% list(),
+    compatibility_report = list(
+      game_metrics = as_tibble(compatibility$game_metrics %||% tibble()),
+      side_mix_metrics = as_tibble(compatibility$side_mix_metrics %||% tibble()),
+      baseline_stats = as_tibble(compatibility$baseline_stats %||% tibble())
+    )
   )
 }

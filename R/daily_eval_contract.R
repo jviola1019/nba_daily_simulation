@@ -114,6 +114,7 @@ daily_stats_update <- function(run_date,
                                eval_start_date = as.Date("2026-02-19"),
                                backtest_file = NULL,
                                backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+                               preloaded_backtest_df = NULL,
                                refresh_backtest = TRUE,
                                cv = "walk_forward",
                                seed = 42L,
@@ -166,6 +167,18 @@ daily_stats_update <- function(run_date,
     if (!exists("run_eval", mode = "function")) stop("daily_stats_update: run_eval() unavailable")
     run_eval_fn <- get("run_eval", mode = "function")
   }
+  shared_backtest <- if (!is.null(preloaded_backtest_df) && is.data.frame(preloaded_backtest_df)) {
+    tibble::as_tibble(preloaded_backtest_df)
+  } else if (exists("load_backtest", mode = "function")) {
+    tryCatch(
+      tibble::as_tibble(load_backtest(as.character(backtest_dir), eval_start_date, eval_end_date)),
+      error = function(e) tibble::tibble()
+    )
+  } else {
+    tibble::tibble()
+  }
+  fn_formals <- tryCatch(names(formals(run_eval_fn)), error = function(e) character())
+  supports_backtest_df <- "backtest_df" %in% fn_formals || "..." %in% fn_formals
 
   domains <- c("player_props", "team_markets", "overall")
   domain_results <- vector("list", length(domains))
@@ -179,7 +192,7 @@ daily_stats_update <- function(run_date,
         domain, as.character(eval_start_date), as.character(eval_end_date), out_dir
       ))
     }
-    res <- run_eval_fn(
+    eval_args <- list(
       start_date = eval_start_date,
       end_date = eval_end_date,
       domain = domain,
@@ -192,6 +205,10 @@ daily_stats_update <- function(run_date,
       perm_n = as.integer(perm_n),
       boot_n = as.integer(boot_n)
     )
+    if (isTRUE(supports_backtest_df) && nrow(shared_backtest) > 0) {
+      eval_args$backtest_df <- shared_backtest
+    }
+    res <- do.call(run_eval_fn, eval_args)
     ctx <- .daily_eval_read_context(file.path(out_dir, "eval_context_latest.txt"))
     domain_results[[domain]] <- list(
       domain = domain,

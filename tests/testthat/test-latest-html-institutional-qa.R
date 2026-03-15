@@ -430,6 +430,21 @@ test_that("Freshness summary matches row-level flags and missing timestamps impl
   check_domain("Team markets", "team-markets-table", required = is.finite(team_rows_meta) && team_rows_meta > 0L)
 })
 
+test_that("Data Quality exposes line timing and runtime telemetry", {
+  .skip_if_latest_html_older_than_sources(source_paths = c("NBAmarket.R", "run_day.R", "R/pregame_line_timing.R"))
+  fx <- .read_latest_html_fixture()
+  doc <- fx$doc
+  mm <- .metadata_map(doc)
+
+  expect_true("Line timing mode" %in% names(mm))
+  expect_true("Line repricer rows (updated/attempted)" %in% names(mm))
+  expect_true("Lines fetched UTC" %in% names(mm))
+  expect_true("Lines refetched UTC" %in% names(mm))
+
+  expect_true(grepl("Line Movement Summary", fx$html, fixed = TRUE))
+  expect_true(grepl("Runtime Stage Timings", fx$html, fixed = TRUE))
+})
+
 test_that("Run metadata has a single Run timestamp row and no duplicate metric labels", {
   .skip_if_latest_html_older_than_sources()
   fx <- .read_latest_html_fixture()
@@ -575,7 +590,9 @@ test_that("Publish state and execution indicator match pipeline publish_policy o
   expect_match(as.character(md[["Publish state"]]), paste0("^State\\s+", expected_state, "\\b"))
   expect_equal(as.character(md[["Execution enabled"]]), expected_exec_txt)
 
-  expect_equal(.find_kpi_value(fx$doc, "Publish"), expected_state)
+  publish_kpi <- .find_kpi_value(fx$doc, "Publish")
+  publish_kpi_norm <- gsub("^State\\s+", "", as.character(publish_kpi), ignore.case = TRUE)
+  expect_equal(publish_kpi_norm, expected_state)
   expect_equal(.find_kpi_value(fx$doc, "Execution"), expected_exec_kpi)
 
   if (isTRUE(expected_exec)) {
@@ -624,4 +641,36 @@ test_that("Tab navigation has no duplicate panels", {
     expect_false(inherits(section, "xml_missing"),
                  info = sprintf("Tab data-panel='%s' has no matching <section id='%s'>", pid, pid))
   }
+})
+
+## =============================================================================
+## UX Modernization CSS checks (Workstream C)
+## =============================================================================
+
+test_that("Publish state badge has colored CSS class in rendered HTML", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  expect_true(
+    grepl("state-badge", fx$html, fixed = TRUE),
+    info = "Expected 'state-badge' CSS class in latest HTML"
+  )
+  has_state <- grepl("state-A", fx$html, fixed = TRUE) ||
+    grepl("state-B", fx$html, fixed = TRUE) ||
+    grepl("state-C", fx$html, fixed = TRUE)
+  expect_true(has_state,
+    info = "Expected at least one of state-A/B/C class in latest HTML")
+})
+
+test_that("Tables have zebra-striping CSS rule", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  expect_true(grepl("nth-child", fx$html, fixed = TRUE),
+    info = "Expected zebra-striping nth-child CSS in latest HTML")
+})
+
+test_that("CSS includes ev-pos highlight rule", {
+  .skip_if_latest_html_older_than_sources()
+  fx <- .read_latest_html_fixture()
+  expect_true(grepl("ev-pos", fx$html, fixed = TRUE),
+    info = "Expected ev-pos CSS class in latest HTML for positive EV row highlights")
 })

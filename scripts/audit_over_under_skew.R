@@ -166,6 +166,75 @@ suppressWarnings(suppressPackageStartupMessages({
   invisible(path)
 }
 
+.bootstrap_side_mean_diff <- function(df_side,
+                                      stat_value,
+                                      n_boot = 5000L,
+                                      seed = 42L) {
+  sub <- as_tibble(df_side %||% tibble()) %>%
+    filter(
+      as.character(stat) == as.character(stat_value),
+      is.finite(ev),
+      is.finite(line_age_min),
+      ev > 0,
+      side %in% c("over", "under")
+    )
+  over_vals <- suppressWarnings(as.numeric(sub$ev[sub$side == "over"]))
+  under_vals <- suppressWarnings(as.numeric(sub$ev[sub$side == "under"]))
+  over_vals <- over_vals[is.finite(over_vals)]
+  under_vals <- under_vals[is.finite(under_vals)]
+  n_over <- length(over_vals)
+  n_under <- length(under_vals)
+  if (n_over < 10L || n_under < 10L) {
+    return(tibble(
+      stat = as.character(stat_value),
+      n_over = as.integer(n_over),
+      n_under = as.integer(n_under),
+      mean_over = ifelse(n_over > 0, mean(over_vals), NA_real_),
+      mean_under = ifelse(n_under > 0, mean(under_vals), NA_real_),
+      diff_under_minus_over = NA_real_,
+      ci_lo = NA_real_,
+      ci_hi = NA_real_,
+      p_two_sided = NA_real_,
+      n_boot = as.integer(n_boot)
+    ))
+  }
+  set.seed(as.integer(seed))
+  diffs <- numeric(n_boot)
+  for (i in seq_len(n_boot)) {
+    o <- sample(over_vals, size = n_over, replace = TRUE)
+    u <- sample(under_vals, size = n_under, replace = TRUE)
+    diffs[[i]] <- mean(u) - mean(o)
+  }
+  ci <- suppressWarnings(as.numeric(stats::quantile(diffs, probs = c(0.025, 0.975), na.rm = TRUE)))
+  p_val <- 2 * min(mean(diffs <= 0, na.rm = TRUE), mean(diffs >= 0, na.rm = TRUE))
+  tibble(
+    stat = as.character(stat_value),
+    n_over = as.integer(n_over),
+    n_under = as.integer(n_under),
+    mean_over = mean(over_vals),
+    mean_under = mean(under_vals),
+    diff_under_minus_over = mean(diffs, na.rm = TRUE),
+    ci_lo = ci[[1]],
+    ci_hi = ci[[2]],
+    p_two_sided = as.numeric(p_val),
+    n_boot = as.integer(n_boot)
+  )
+}
+
+.blocked_time_folds <- function(date_vec, k = 5L) {
+  d <- suppressWarnings(as.Date(date_vec))
+  ok <- !is.na(d)
+  if (!any(ok)) return(rep(NA_integer_, length(date_vec)))
+  u <- sort(unique(d[ok]))
+  if (length(u) < 2L) return(rep(1L, length(date_vec)))
+  k <- max(2L, min(as.integer(k), length(u)))
+  fold_id <- rep(seq_len(k), length.out = length(u))
+  map <- setNames(fold_id, as.character(u))
+  out <- rep(NA_integer_, length(d))
+  out[ok] <- as.integer(map[as.character(d[ok])])
+  out
+}
+
 ## -----------------------------------------------------------------------------
 ## Load and normalize
 ## -----------------------------------------------------------------------------
@@ -188,6 +257,7 @@ if (length(miss) > 0L) {
 props <- df %>%
   filter(as.character(projection_domain) == "player_props") %>%
   mutate(
+    line = if ("line" %in% names(.)) suppressWarnings(as.numeric(line)) else NA_real_,
     projected_minutes = if ("projected_minutes" %in% names(.)) suppressWarnings(as.numeric(projected_minutes)) else NA_real_,
     context_minutes_recent_mean = if ("context_minutes_recent_mean" %in% names(.)) suppressWarnings(as.numeric(context_minutes_recent_mean)) else NA_real_
   ) %>%
@@ -245,6 +315,7 @@ long <- bind_rows(
   props %>%
     transmute(
       game_date = as.character(game_date),
+      line = suppressWarnings(as.numeric(line)),
       stat, source, bookmaker, is_stale, line_age_min, line_age_bucket,
       minutes_value, minutes_bucket,
       side = "over",
@@ -258,6 +329,7 @@ long <- bind_rows(
   props %>%
     transmute(
       game_date = as.character(game_date),
+      line = suppressWarnings(as.numeric(line)),
       stat, source, bookmaker, is_stale, line_age_min, line_age_bucket,
       minutes_value, minutes_bucket,
       side = "under",
@@ -453,6 +525,174 @@ tests_rows <- lapply(unique(long$stat), function(st) {
 tests_df <- bind_rows(tests_rows) %>% arrange(stat)
 
 ## -----------------------------------------------------------------------------
+## 6) Bootstrap CI for mean +EV edge difference (under minus over)
+## -----------------------------------------------------------------------------
+stats_vec <- sort(unique(as.character(long$stat)))
+edge_bootstrap_df <- bind_rows(lapply(seq_along(stats_vec), function(i) {
+  .bootstrap_side_mean_diff(long, stat_value = stats_vec[[i]], n_boot = 5000L, seed = 42L + i)
+})) %>% arrange(stat)
+
+## -----------------------------------------------------------------------------
+## 7) Time-blocked fold stability for +EV under-share skew
+## -----------------------------------------------------------------------------
+pos_long <- long %>%
+  filter(is.finite(ev), ev > 0, side %in% c("over", "under")) %>%
+  mutate(fold = .blocked_time_folds(game_date, k = 5L)) %>%
+  filter(!is.na(fold))
+
+kfold_side <- pos_long %>%
+  group_by(stat, fold) %>%
+  summarise(
+    n_pos = n(),
+    n_under = sum(side == "under", na.rm = TRUE),
+    n_over = sum(side == "over", na.rm = TRUE),
+    under_share = ifelse(n_pos > 0, n_under / n_pos, NA_real_),
+    under_over_ratio = ifelse(n_over > 0, n_under / n_over, NA_real_),
+    p_binom_under_gt_0_5 = ifelse(
+      n_pos > 0,
+      suppressWarnings(as.numeric(stats::binom.test(n_under, n_pos, p = 0.5)$p.value)),
+      NA_real_
+    ),
+    .groups = "drop"
+  ) %>%
+  arrange(stat, fold)
+
+kfold_summary <- kfold_side %>%
+  group_by(stat) %>%
+  summarise(
+    folds = n(),
+    mean_under_share = mean(under_share, na.rm = TRUE),
+    sd_under_share = sd(under_share, na.rm = TRUE),
+    min_under_share = min(under_share, na.rm = TRUE),
+    max_under_share = max(under_share, na.rm = TRUE),
+    all_folds_under_gt_0_5 = all(under_share > 0.5, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(stat)
+
+## -----------------------------------------------------------------------------
+## 8) Logistic regression: edge>0 ~ side + stat + source + book + feed_age + line_bucket
+## -----------------------------------------------------------------------------
+reg_df <- long %>%
+  filter(is.finite(ev), side %in% c("over", "under")) %>%
+  mutate(
+    edge_pos = as.integer(ev > 0),
+    side = tolower(trimws(as.character(side))),
+    stat = tolower(trimws(as.character(stat))),
+    source = tolower(trimws(as.character(source %||% "unknown"))),
+    source = ifelse(is.na(source) | !nzchar(source), "unknown", source),
+    book = tolower(trimws(as.character(bookmaker %||% "unknown"))),
+    book = ifelse(is.na(book) | !nzchar(book), "unknown", book),
+    feed_age_bucket = dplyr::case_when(
+      !is.finite(line_age_min) ~ "missing",
+      line_age_min <= 5 ~ "<=5m",
+      line_age_min <= 30 ~ "5-30m",
+      line_age_min <= 120 ~ "30-120m",
+      TRUE ~ ">120m"
+    )
+  ) %>%
+  group_by(stat) %>%
+  mutate(
+    line_bucket = ifelse(
+      is.finite(line),
+      paste0("q", dplyr::ntile(line, 4L)),
+      "missing"
+    )
+  ) %>%
+  ungroup()
+
+if (nrow(reg_df) > 0) {
+  top_src <- reg_df %>% count(source, sort = TRUE) %>% slice_head(n = 6) %>% pull(source)
+  top_book <- reg_df %>% count(book, sort = TRUE) %>% slice_head(n = 8) %>% pull(book)
+  reg_df <- reg_df %>%
+    mutate(
+      source = ifelse(source %in% top_src, source, "other"),
+      book = ifelse(book %in% top_book, book, "other")
+    )
+}
+
+logit_terms <- tibble(
+  term = character(),
+  estimate = numeric(),
+  std_error = numeric(),
+  z_value = numeric(),
+  p_value = numeric(),
+  odds_ratio = numeric(),
+  ci_lo = numeric(),
+  ci_hi = numeric()
+)
+logit_effect_tests <- tibble(
+  effect = character(),
+  df = numeric(),
+  deviance = numeric(),
+  aic = numeric(),
+  p_value = numeric()
+)
+logit_meta <- tibble(
+  n = as.integer(nrow(reg_df)),
+  edge_pos_rate = ifelse(nrow(reg_df) > 0, mean(reg_df$edge_pos, na.rm = TRUE), NA_real_),
+  converged = FALSE,
+  null_deviance = NA_real_,
+  residual_deviance = NA_real_,
+  aic = NA_real_
+)
+
+if (nrow(reg_df) >= 500L && length(unique(reg_df$edge_pos)) == 2L) {
+  fit <- tryCatch(
+    stats::glm(
+      edge_pos ~ side + stat + source + book + feed_age_bucket + line_bucket,
+      data = reg_df,
+      family = stats::binomial(link = "logit")
+    ),
+    error = function(e) NULL
+  )
+  if (!is.null(fit)) {
+    sm <- summary(fit)
+    cf <- sm$coefficients
+    if (is.matrix(cf) && nrow(cf) > 0) {
+      logit_terms <- as_tibble(cf, rownames = "term") %>%
+        rename(
+          estimate = Estimate,
+          std_error = `Std. Error`,
+          z_value = `z value`,
+          p_value = `Pr(>|z|)`
+        ) %>%
+        mutate(
+          odds_ratio = exp(estimate),
+          ci_lo = exp(estimate - 1.96 * std_error),
+          ci_hi = exp(estimate + 1.96 * std_error)
+        ) %>%
+        arrange(p_value)
+    }
+    drop_tbl <- tryCatch(stats::drop1(fit, test = "Chisq"), error = function(e) NULL)
+    if (is.matrix(drop_tbl) || is.data.frame(drop_tbl)) {
+      dt <- as.data.frame(drop_tbl, stringsAsFactors = FALSE)
+      dt$effect <- rownames(dt)
+      rownames(dt) <- NULL
+      if (all(c("effect", "Df", "Deviance", "AIC", "Pr(>Chi)") %in% names(dt))) {
+        logit_effect_tests <- dt %>%
+          transmute(
+            effect = as.character(effect),
+            df = suppressWarnings(as.numeric(Df)),
+            deviance = suppressWarnings(as.numeric(Deviance)),
+            aic = suppressWarnings(as.numeric(AIC)),
+            p_value = suppressWarnings(as.numeric(`Pr(>Chi)`))
+          ) %>%
+          filter(effect != "<none>")
+      }
+    }
+    logit_meta <- tibble(
+      n = as.integer(nrow(reg_df)),
+      edge_pos_rate = mean(reg_df$edge_pos, na.rm = TRUE),
+      converged = isTRUE(fit$converged),
+      null_deviance = suppressWarnings(as.numeric(fit$null.deviance %||% NA_real_)),
+      residual_deviance = suppressWarnings(as.numeric(fit$deviance %||% NA_real_)),
+      aic = suppressWarnings(as.numeric(stats::AIC(fit)))
+    )
+  }
+}
+
+## -----------------------------------------------------------------------------
 ## Write CSV outputs
 ## -----------------------------------------------------------------------------
 dir.create("output", recursive = TRUE, showWarnings = FALSE)
@@ -463,6 +703,12 @@ dir.create("output", recursive = TRUE, showWarnings = FALSE)
 .write_atomic_csv(line_age_summary, file.path("output", "audit_ou_line_age_latest.csv"))
 .write_atomic_csv(minutes_bucket_summary, file.path("output", "audit_ou_minutes_bucket_latest.csv"))
 .write_atomic_csv(tests_df, file.path("output", "audit_ou_tests_latest.csv"))
+.write_atomic_csv(edge_bootstrap_df, file.path("output", "audit_ou_edge_bootstrap_latest.csv"))
+.write_atomic_csv(kfold_side, file.path("output", "audit_ou_skew_kfold_latest.csv"))
+.write_atomic_csv(kfold_summary, file.path("output", "audit_ou_skew_kfold_summary_latest.csv"))
+.write_atomic_csv(logit_terms, file.path("output", "audit_ou_logit_terms_latest.csv"))
+.write_atomic_csv(logit_effect_tests, file.path("output", "audit_ou_logit_effects_latest.csv"))
+.write_atomic_csv(logit_meta, file.path("output", "audit_ou_logit_meta_latest.csv"))
 
 ## -----------------------------------------------------------------------------
 ## Write audit markdown
@@ -523,7 +769,10 @@ out <- c(
   "3. Compute side-skew metrics (+EV over vs under, realized ROI, model-vs-market scoring by side).",
   "4. Attribute skew versus freshness/source using `is_stale`, line age to tip-off, source and bookmaker slices.",
   "5. Run strict significance checks (binomial under-share and Fisher exact stale/fresh contrasts).",
-  "6. If no pipeline defect is proven, report blocker-grade diagnosis without threshold/model gate relaxation.",
+  "6. Estimate bootstrap CI for mean +EV edge difference (under - over) by stat.",
+  "7. Check time-blocked fold stability for +EV under-share skew.",
+  "8. Fit logistic model: edge>0 ~ side + stat + source + book + feed_age_bucket + line_bucket.",
+  "9. If no pipeline defect is proven, report blocker-grade diagnosis without threshold/model gate relaxation.",
   "",
   "## Scope",
   sprintf("- Source file: `%s`", input_file),
@@ -608,6 +857,48 @@ for (i in seq_len(nrow(tests_df))) {
   ))
 }
 
+out <- c(out, "", "## Bootstrap Edge Difference (+EV only)", "Source: `output/audit_ou_edge_bootstrap_latest.csv`", "")
+for (i in seq_len(nrow(edge_bootstrap_df))) {
+  r <- edge_bootstrap_df[i, ]
+  out <- c(out, sprintf(
+    "- `%s`: mean_under=%s mean_over=%s diff(under-over)=%s 95%% CI [%s, %s] p=%s (n_under=%d n_over=%d)",
+    as.character(r$stat),
+    .fmt(r$mean_under, 5), .fmt(r$mean_over, 5), .fmt(r$diff_under_minus_over, 5),
+    .fmt(r$ci_lo, 5), .fmt(r$ci_hi, 5), .fmt(r$p_two_sided, 6),
+    as.integer(r$n_under), as.integer(r$n_over)
+  ))
+}
+
+out <- c(out, "", "## Time-Blocked K-Fold Skew Stability", "Sources:", "- `output/audit_ou_skew_kfold_latest.csv`", "- `output/audit_ou_skew_kfold_summary_latest.csv`", "")
+for (i in seq_len(nrow(kfold_summary))) {
+  r <- kfold_summary[i, ]
+  out <- c(out, sprintf(
+    "- `%s`: folds=%d mean_under_share=%s sd=%s min=%s max=%s all_folds_under_gt_0.5=%s",
+    as.character(r$stat), as.integer(r$folds),
+    .fmt_pct(r$mean_under_share, 2), .fmt(r$sd_under_share, 4),
+    .fmt_pct(r$min_under_share, 2), .fmt_pct(r$max_under_share, 2),
+    ifelse(isTRUE(r$all_folds_under_gt_0_5), "yes", "no")
+  ))
+}
+
+out <- c(out, "", "## Logistic Regression (edge>0)", "Sources:", "- `output/audit_ou_logit_meta_latest.csv`", "- `output/audit_ou_logit_effects_latest.csv`", "- `output/audit_ou_logit_terms_latest.csv`", "")
+if (nrow(logit_meta) > 0) {
+  r <- logit_meta[1, ]
+  out <- c(out, sprintf(
+    "- model_n=%d edge_pos_rate=%s converged=%s null_dev=%s resid_dev=%s AIC=%s",
+    as.integer(r$n), .fmt_pct(r$edge_pos_rate, 2), ifelse(isTRUE(r$converged), "yes", "no"),
+    .fmt(r$null_deviance, 3), .fmt(r$residual_deviance, 3), .fmt(r$aic, 3)
+  ))
+}
+if (nrow(logit_effect_tests) > 0) {
+  eff_top <- logit_effect_tests %>% filter(effect != "<none>") %>% arrange(p_value) %>% head(8)
+  out <- c(out, "- Effect tests (Chi-square drop1):")
+  for (i in seq_len(nrow(eff_top))) {
+    r <- eff_top[i, ]
+    out <- c(out, sprintf("  - `%s`: p=%s dev=%s df=%s", as.character(r$effect), .fmt(r$p_value, 6), .fmt(r$deviance, 3), .fmt(r$df, 0)))
+  }
+}
+
 out <- c(
   out,
   "",
@@ -638,4 +929,10 @@ message("Wrote: ", file.path("output", "audit_ou_freshness_source_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_line_age_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_minutes_bucket_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_tests_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_edge_bootstrap_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_skew_kfold_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_skew_kfold_summary_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_logit_terms_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_logit_effects_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_logit_meta_latest.csv"))
 message("Wrote: ", doc_path)

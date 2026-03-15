@@ -20,6 +20,9 @@ suppressPackageStartupMessages({
 if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path("R", "backtest_integrity.R"))) {
   source(file.path("R", "backtest_integrity.R"))
 }
+if (!exists("resolve_published_probability_contract", mode = "function") && file.exists(file.path("R", "probability_contract.R"))) {
+  source(file.path("R", "probability_contract.R"))
+}
 
 .stats_empty_tbl <- function(cols = c("metric", "value")) {
   out <- as_tibble(setNames(replicate(length(cols), logical(0), simplify = FALSE), cols))
@@ -40,6 +43,11 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
 }
 
 .stats_pick_prob_col <- function(df) {
+  if ("published_prob_over" %in% names(df)) return("published_prob_over")
+  if (exists("apply_published_probability_contract", mode = "function") && is.data.frame(df) && nrow(df) > 0) {
+    work <- tryCatch(apply_published_probability_contract(df), error = function(e) df)
+    if ("published_prob_over" %in% names(work)) return("published_prob_over")
+  }
   for (nm in c("blended_prob_over", "prob_over_cal", "prob_over", "pred")) {
     if (nm %in% names(df)) return(nm)
   }
@@ -67,6 +75,61 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
   NA_character_
 }
 
+.stats_num_col <- function(df, nm) {
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(numeric())
+  if (!(nm %in% names(df))) return(rep(NA_real_, nrow(df)))
+  suppressWarnings(as.numeric(df[[nm]]))
+}
+
+.stats_projection_domain_vec <- function(df) {
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(character())
+  if ("projection_domain" %in% names(df)) {
+    dom <- tolower(trimws(as.character(df$projection_domain)))
+  } else {
+    dom <- rep(NA_character_, nrow(df))
+  }
+  dom[is.na(dom) | !nzchar(dom)] <- ifelse(
+    ("market_type" %in% names(df)) & !("player_id" %in% names(df)),
+    "team_markets",
+    "player_props"
+  )
+  dom
+}
+
+.stats_eval_prob_vec <- function(df) {
+  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0) return(numeric())
+  if (exists("resolve_published_probability_contract", mode = "function")) {
+    resolved <- tryCatch(
+      resolve_published_probability_contract(
+        df = df,
+        domain = .stats_projection_domain_vec(df),
+        context = "statistics_report.eval_prob"
+      ),
+      error = function(e) NULL
+    )
+    if (!is.null(resolved) && is.numeric(resolved$prob) && length(resolved$prob) == nrow(df)) {
+      return(suppressWarnings(as.numeric(resolved$prob)))
+    }
+  }
+  dom <- .stats_projection_domain_vec(df)
+  is_team <- grepl("^team", dom)
+  p_player <- dplyr::coalesce(
+    .stats_num_col(df, "prob_over_recal"),
+    .stats_num_col(df, "blended_prob_over"),
+    .stats_num_col(df, "prob_over_cal"),
+    .stats_num_col(df, "prob_over"),
+    .stats_num_col(df, "pred")
+  )
+  p_team <- dplyr::coalesce(
+    .stats_num_col(df, "blended_prob_over"),
+    .stats_num_col(df, "prob_over_cal"),
+    .stats_num_col(df, "prob_over"),
+    .stats_num_col(df, "prob_over_recal"),
+    .stats_num_col(df, "pred")
+  )
+  suppressWarnings(as.numeric(ifelse(is_team, p_team, p_player)))
+}
+
 .stats_read_latest_backtest <- function(backtest_dir) {
   if (is.null(backtest_dir) || !nzchar(as.character(backtest_dir))) return(NULL)
   if (!dir.exists(backtest_dir)) return(NULL)
@@ -81,7 +144,28 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
   df
 }
 
-.stats_resolve_actuals <- function(bt_df) {
+.stats_load_logs_window <- function(start_date, end_date, preloaded_logs = NULL) {
+  start_date <- suppressWarnings(as.Date(start_date))
+  end_date <- suppressWarnings(as.Date(end_date))
+  if (!is.null(preloaded_logs) && is.data.frame(preloaded_logs) && nrow(preloaded_logs) > 0) {
+    logs <- as_tibble(preloaded_logs)
+    if ("game_date" %in% names(logs)) {
+      gd <- suppressWarnings(as.Date(logs$game_date))
+      keep <- !is.na(gd)
+      if (!is.na(start_date)) keep <- keep & gd >= start_date
+      if (!is.na(end_date)) keep <- keep & gd <= end_date
+      logs <- logs[keep, , drop = FALSE]
+    }
+    return(logs)
+  }
+  if (!exists("safe_load_player_logs", mode = "function")) return(tibble())
+  tryCatch(
+    safe_load_player_logs(start_date = start_date, end_date = end_date, force_refresh = FALSE),
+    error = function(e) tibble()
+  )
+}
+
+.stats_resolve_actuals <- function(bt_df, preloaded_logs = NULL) {
   if (is.null(bt_df) || nrow(bt_df) == 0) return(bt_df)
   if ("actual_over" %in% names(bt_df) && any(!is.na(bt_df$actual_over))) return(bt_df)
   req <- c("game_id", "player_id")
@@ -117,10 +201,7 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
 
   start_date <- min(bt$.date, na.rm = TRUE)
   end_date <- max(bt$.date, na.rm = TRUE)
-  logs <- tryCatch(
-    safe_load_player_logs(start_date = start_date, end_date = end_date, force_refresh = FALSE),
-    error = function(e) tibble()
-  )
+  logs <- .stats_load_logs_window(start_date = start_date, end_date = end_date, preloaded_logs = preloaded_logs)
   if (is.null(logs) || nrow(logs) == 0) return(bt_df)
 
   actual_long <- logs %>%
@@ -223,14 +304,13 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
     ))
   }
 
-  prob_col <- .stats_pick_prob_col(bt_df)
   stat_col <- .stats_pick_stat_col(bt_df)
   date_col <- .stats_pick_date_col(bt_df)
-  if (is.na(prob_col) || !"actual_over" %in% names(bt_df)) {
+  if (!"actual_over" %in% names(bt_df)) {
     return(list(
       summary = tibble(
         metric = c("Backtest rows", "Resolved outcomes", "Status"),
-        value = c(as.character(nrow(bt_df)), "0", "Missing probability/actual columns")
+        value = c(as.character(nrow(bt_df)), "0", "Missing actual_over column")
       ),
       by_stat = tibble(),
       kfold = tibble()
@@ -239,18 +319,25 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
 
   work <- bt_df %>%
     mutate(
-      .pred = suppressWarnings(as.numeric(.data[[prob_col]])),
       .actual = suppressWarnings(as.numeric(actual_over)),
+      .actual_push = if ("actual_push" %in% names(.)) suppressWarnings(as.integer(actual_push)) else NA_integer_,
       .date = if (!is.na(date_col)) as.Date(.data[[date_col]]) else as.Date(NA),
-      .stat = if (!is.na(stat_col)) tolower(as.character(.data[[stat_col]])) else "unknown"
+      .stat = if (!is.na(stat_col)) tolower(as.character(.data[[stat_col]])) else "unknown",
+      .projection_domain = .stats_projection_domain_vec(.)
     ) %>%
-    filter(!is.na(.pred), !is.na(.actual))
+    filter(!is.na(.actual), .actual %in% c(0, 1))
+  if ("actual_push" %in% names(work)) {
+    work <- work %>% filter(is.na(.actual_push) | .actual_push != 1L)
+  }
+  work <- work %>%
+    mutate(.pred = .stats_eval_prob_vec(.)) %>%
+    filter(!is.na(.pred), is.finite(.pred))
 
   if (nrow(work) == 0) {
     return(list(
       summary = tibble(
         metric = c("Backtest rows", "Resolved outcomes", "Status"),
-        value = c(as.character(nrow(bt_df)), "0", "No resolved outcomes")
+        value = c(as.character(nrow(bt_df)), "0", "No resolved non-push outcomes")
       ),
       by_stat = tibble(),
       kfold = tibble()
@@ -344,8 +431,8 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
   list(summary = summary_tbl, by_stat = by_stat_tbl, kfold = kfold_tbl)
 }
 
-.stats_anova_metrics <- function(run_date = Sys.Date()) {
-  if (!exists("safe_load_player_logs", mode = "function")) return(tibble())
+.stats_anova_metrics <- function(run_date = Sys.Date(), preloaded_logs = NULL) {
+  if (is.null(preloaded_logs) && !exists("safe_load_player_logs", mode = "function")) return(tibble())
 
   lookback_days <- if (exists("STATS_LOOKBACK_DAYS")) suppressWarnings(as.integer(STATS_LOOKBACK_DAYS)) else 180L
   if (is.na(lookback_days) || lookback_days < 30L) lookback_days <- 180L
@@ -353,10 +440,7 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
   start_date <- max(.stats_season_start(run_date), end_date - lookback_days)
   if (is.na(start_date) || is.na(end_date) || start_date > end_date) return(tibble())
 
-  logs <- tryCatch(
-    safe_load_player_logs(start_date = start_date, end_date = end_date, force_refresh = FALSE),
-    error = function(e) tibble()
-  )
+  logs <- .stats_load_logs_window(start_date = start_date, end_date = end_date, preloaded_logs = preloaded_logs)
   if (is.null(logs) || nrow(logs) < 200) return(tibble())
 
   logs <- logs %>%
@@ -453,13 +537,21 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
   )
 }
 
-.stats_ttest_metrics <- function(run_date = Sys.Date(), bt_df = NULL) {
+.stats_ttest_metrics <- function(run_date = Sys.Date(), bt_df = NULL, preloaded_logs = NULL) {
   out <- list()
 
   if (!is.null(bt_df) && nrow(bt_df) > 0 && "actual_over" %in% names(bt_df)) {
-    prob_col <- .stats_pick_prob_col(bt_df)
+    bt_eval <- if (exists("apply_published_probability_contract", mode = "function")) {
+      tryCatch(
+        apply_published_probability_contract(bt_df, domain = .stats_projection_domain_vec(bt_df), context = "statistics_report.ttest"),
+        error = function(e) bt_df
+      )
+    } else {
+      bt_df
+    }
+    prob_col <- .stats_pick_prob_col(bt_eval)
     if (!is.na(prob_col)) {
-      bt_work <- bt_df %>%
+      bt_work <- bt_eval %>%
         mutate(
           .pred = suppressWarnings(as.numeric(.data[[prob_col]])),
           .actual = suppressWarnings(as.numeric(actual_over))
@@ -479,17 +571,14 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
     }
   }
 
-  if (exists("safe_load_player_logs", mode = "function")) {
+  if (!is.null(preloaded_logs) || exists("safe_load_player_logs", mode = "function")) {
     lookback_days <- if (exists("STATS_LOOKBACK_DAYS")) suppressWarnings(as.integer(STATS_LOOKBACK_DAYS)) else 180L
     if (is.na(lookback_days) || lookback_days < 30L) lookback_days <- 180L
     end_date <- min(as.Date(run_date) - 1, as.Date(Sys.Date()) - 1)
     start_date <- max(.stats_season_start(run_date), end_date - lookback_days)
 
     if (!is.na(start_date) && !is.na(end_date) && start_date <= end_date) {
-      logs <- tryCatch(
-        safe_load_player_logs(start_date = start_date, end_date = end_date, force_refresh = FALSE),
-        error = function(e) tibble()
-      )
+      logs <- .stats_load_logs_window(start_date = start_date, end_date = end_date, preloaded_logs = preloaded_logs)
       if (!is.null(logs) && nrow(logs) >= 100) {
         logs <- logs %>%
           mutate(
@@ -530,13 +619,18 @@ if (!exists("resolve_prop_outcome", mode = "function") && file.exists(file.path(
 
 build_statistics_panel_data <- function(results,
                                         run_date = Sys.Date(),
-                                        backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results")) {
+                                        backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results"),
+                                        preloaded_logs = NULL) {
   bt <- .stats_read_latest_backtest(backtest_dir)
   bt_file <- attr(bt, "backtest_file") %||% NA_character_
-  if (!is.null(bt)) bt <- .stats_resolve_actuals(bt)
+  logs_for_stats <- preloaded_logs
+  if (is.null(logs_for_stats) && is.list(results) && is.data.frame(results$player_logs %||% NULL)) {
+    logs_for_stats <- as_tibble(results$player_logs %||% tibble())
+  }
+  if (!is.null(bt)) bt <- .stats_resolve_actuals(bt, preloaded_logs = logs_for_stats)
   bt_metrics <- .stats_backtest_metrics(bt)
-  anova_tbl <- .stats_anova_metrics(run_date)
-  ttest_tbl <- .stats_ttest_metrics(run_date = run_date, bt_df = bt)
+  anova_tbl <- .stats_anova_metrics(run_date, preloaded_logs = logs_for_stats)
+  ttest_tbl <- .stats_ttest_metrics(run_date = run_date, bt_df = bt, preloaded_logs = logs_for_stats)
   run_meta <- results$meta %||% list()
   stats_generated_at <- as.character(run_meta$run_timestamp_utc %||% NA_character_)
   if (is.na(stats_generated_at) || !nzchar(stats_generated_at)) {
