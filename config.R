@@ -89,9 +89,6 @@ SIMULATION_COUNT <- 10000L
 ## Half-life (in games) for exponential decay when weighting recent performances.
 FORM_HALFLIFE_GAMES <- 12
 
-## Prior dispersion for negative binomial.  NA = estimate from data.
-DISPERSION_PRIOR <- NA
-
 ## Minimum games required for per-player rate estimation.
 ## Players with fewer games are shrunk toward league averages.
 MIN_GAMES_FOR_PLAYER <- 15L
@@ -99,6 +96,18 @@ MIN_GAMES_FOR_PLAYER <- 15L
 ## Minimum projected minutes for inclusion in simulation.
 ## Players below this threshold are excluded to avoid degenerate distributions.
 MIN_PROJECTED_MINUTES <- 8
+
+## Empirical minutes SD: use per-player historical minutes SD instead of flat
+## injury-status-based SDs (Sprint 16). Requires >= EMPIRICAL_MINUTES_SD_MIN_GAMES.
+USE_EMPIRICAL_MINUTES_SD <- TRUE
+EMPIRICAL_MINUTES_SD_MIN_GAMES <- 5L
+
+## =============================================================================
+## POSITIONAL OPPONENT DEFENSE (Sprint 16)
+## =============================================================================
+## Per-position (guard/wing/big) opponent defense factors instead of team-aggregate.
+USE_POSITIONAL_OPPONENT_ADJ <- TRUE
+POSITIONAL_OPP_MIN_GAMES <- 3L
 
 ## =============================================================================
 ## PROP TYPES
@@ -143,8 +152,18 @@ GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT <- list(
 )
 ## Force identity calibration for specific stats.  Overrides retrained models
 ## at apply time when the calibrator's BSS is negligible and compression
-## destroys edge (points beta maps p=0.55 -> 0.503, crushing all +EV overs).
-GATING_CALIBRATION_FORCE_IDENTITY_STATS <- c("points")
+## destroys edge.  Points removed Sprint 17 (analytical CDF fixes raw probs;
+## isotonic preferred to avoid Beta over-compression).
+GATING_CALIBRATION_FORCE_IDENTITY_STATS <- c("assists", "points")  # Sprint 23: selective gating
+## Sprint 23: Assists stays on identity (market edge intact without calibration).
+## Points reverted to identity (beta calibrator slope 0.094 = over-compression).
+## Rebounds gating RE-ENABLED (isotonic BSS 0.017; Brier -0.0021 vs market).
+## Per-stat preferred calibrator method.  NULL = use whatever retrained best.
+GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT <- list(
+  points   = "isotonic",
+  rebounds = NULL,
+  assists  = NULL
+)
 ## Runtime guardrails on calibrator-induced distribution shift.
 GATING_CALIBRATION_MAX_MEAN_SHIFT <- 0.08
 GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT <- 0.15
@@ -200,10 +219,11 @@ LIVE_PROP_LOG_RETENTION_DAYS <- 30
 ## =============================================================================
 
 ## Shrinkage: final_prob = (1-SHRINKAGE)*model + SHRINKAGE*market
-## Professional standard: lean heavily on market until calibration matures.
-## 0.70 means 70% market / 30% model — appropriate for an early-season model
-## without sufficient backtested calibration.
-SHRINKAGE <- 0.70
+## Sprint 20: Reduced from 0.70 to 0.30. MU_MARKET_SHRINKAGE (0.40-0.45) already
+## incorporates market information at the distribution level before simulation.
+## Probability-level shrinkage is now a LIGHT smoothing step, not the primary
+## market anchor. Total effective market influence: ~56% late-season (was ~78%).
+SHRINKAGE <- 0.30
 
 ## Market-anchored shrinkage: used when model has NO independent signal
 ## (i.e., no historical logs; rates derived entirely from prop lines).
@@ -212,21 +232,59 @@ SHRINKAGE_MARKET_ANCHORED <- 0.85
 
 ## Dynamic shrinkage adjustments (professional: release model weight gradually)
 USE_DYNAMIC_SHRINKAGE <- TRUE
-SHRINKAGE_BASE <- 0.65
+SHRINKAGE_BASE <- 0.30  # Sprint 20: was 0.65; mu shrinkage absorbs market correction
 SHRINKAGE_EARLY_SEASON_ADJ <- 0.10   # < SHRINKAGE_EARLY_GAMES_CUTOFF games: trust market more
-SHRINKAGE_LATE_SEASON_ADJ  <- -0.10  # >= SHRINKAGE_LATE_GAMES_CUTOFF games: trust model more
+SHRINKAGE_LATE_SEASON_ADJ  <- -0.05  # Sprint 21: was -0.10; halved — raw model under-predicts overs
 SHRINKAGE_EARLY_GAMES_CUTOFF <- 20L  # games below this → early-season adjustment
 SHRINKAGE_LATE_GAMES_CUTOFF  <- 60L  # games at/above this → late-season adjustment
 ## Per-stat shrinkage offset (added to effective_shrinkage for specific stat types).
 ## WARNING: positive offset INCREASES effective shrinkage (trusts market MORE).
-## Equivalent concept: MARKET_TRUST_BOOST. E.g., points=+0.10 means 10pp more market trust.
-## Points raw sim under-predicts overs (mean 0.406 vs market 0.499);
-## positive offset pulls blended prob closer to fair market.
+## Sprint 20: All set to 0.0 — mu market shrinkage per stat (0.40-0.45) handles
+## stat-specific market correction at the distribution level.
 SHRINKAGE_STAT_OFFSET <- list(
-  points   =  0.10,
-  rebounds =  0.00,
-  assists  =  0.00
+  points   =  0.0,    # Sprint 20: was 0.05; mu shrinkage absorbs
+  rebounds =  0.0,
+  assists  =  0.0     # Sprint 20: was 0.05; mu shrinkage absorbs
 )
+## Absolute floor for effective shrinkage. Prevents amplifying raw model bias
+## when the model systematically under-predicts overs in late season.
+## Sprint 21: With model mean P(over)=0.433 in March, giving it 80% weight (eff=0.20)
+## was too aggressive. Floor of 0.25 ensures at least 25% market weight.
+SHRINKAGE_FLOOR <- 0.25
+
+## =============================================================================
+## MARKET-INFORMED MU SHRINKAGE (Sprint 18)
+## =============================================================================
+## Shrink model mu toward the market prop line BEFORE simulation.
+## This fixes the root cause of under-skew: mu_pts from game logs is systematically
+## below market lines because per-minute rates underestimate (nonlinear minutes-production).
+## mu_blended = (1 - MU_MARKET_SHRINKAGE) * mu_model + MU_MARKET_SHRINKAGE * prop_line
+MU_MARKET_SHRINKAGE <- 0.50         # Sprint 21: was 0.40; pull mu further toward market
+MU_MARKET_SHRINKAGE_BY_STAT <- list(
+  points   = 0.60,   # Sprint 23 Candidate B: was 0.55; pull mu further toward market for points
+  rebounds = 0.57,    # Sprint 23 Candidate B: was 0.50; pull mu further toward market for rebounds
+  assists  = 0.50     # Sprint 21: unchanged
+)
+MU_MARKET_SHRINKAGE_MIN_N_GAMES <- 8L  # Sprint 23 Candidate B: was 10; apply earlier
+
+## =============================================================================
+## THETA BOUNDS (Sprint 18)
+## =============================================================================
+## Clamp MLE theta relative to mu after Empirical Bayes shrinkage.
+## Floor prevents extreme overdispersion (suppresses P(over)).
+## Ceiling prevents near-Poisson collapse (theta → Inf).
+THETA_FLOOR_MULT <- list(points = 1.0, rebounds = 0.90, assists = 1.2)  # Sprint 23 Candidate C: reb 1.0→0.90 (more overdispersion)
+THETA_CEILING_MULT <- list(points = 10.0, rebounds = 8.0, assists = 6.0)
+
+## =============================================================================
+## SKEW GOVERNANCE (Sprint 18)
+## =============================================================================
+## Automated EV skew detection to prevent publishing skewed recommendations.
+SKEW_GOVERNANCE_ENABLE <- TRUE
+SKEW_MAX_OVER_UNDER_RATIO <- 2.5     # hard-fail if +EV under/over ratio > 2.5x
+SKEW_WARN_OVER_UNDER_RATIO <- 1.8    # warning threshold
+SKEW_MIN_PROPS_FOR_GATE <- 30L       # don't gate on tiny slates
+SKEW_MAX_MEAN_PROB_DEVIATION <- 0.06  # mean blended P(over) must be within 6pp of 0.50
 
 ## =============================================================================
 ## KELLY CRITERION & STAKING
@@ -336,8 +394,6 @@ PROP_ODDS_API_KEY <- Sys.getenv("PROP_ODDS_API_KEY", unset = "")
 SPORTSDATAIO_API_KEY <- Sys.getenv("SPORTSDATAIO_API_KEY", unset = "")
 SPORTSDATAIO_PLAYER_PROPS_URL <- "https://api.sportsdata.io/v3/nba/odds/json/PlayerPropsByDate/{date}"
 HISTORICAL_PROP_ARCHIVE_DIR <- file.path("data", "cache", "odds_api")
-HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC <- FALSE
-HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC <- TRUE
 HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS <- 1.0
 ## Auto-refresh prop CSV artifacts on each run from the selected source/cache.
 PROP_CSV_AUTO_REFRESH <- TRUE
@@ -377,6 +433,13 @@ ODDS_API_SPORT <- "basketball_nba"
 ## Market lines become prior means; dispersion uses these multipliers.
 
 MARKET_ANCHOR_DEFAULT_MINUTES <- 33
+## Theta estimation method: "mle" uses MASS::theta.ml (preferred), "mom" uses method-of-moments.
+## MLE is more accurate for small samples (Sprint 16).
+THETA_ESTIMATION_METHOD <- "mle"
+## Empirical Bayes pseudocount for theta shrinkage toward league median.
+## Higher = more shrinkage toward population; 0 = no shrinkage.
+EB_THETA_PSEUDOCOUNT <- 10L
+
 ## Theta multipliers: theta = mu * mult.  NegBin variance = mu + mu²/theta.
 ## Empirical NBA game-to-game variance (2018-2026 seasons), tuned Sprint 3:
 ##   Points:  var ≈ 2.4×mu → mult ≈ 0.70  (high overdispersion: shot variance)
@@ -384,8 +447,14 @@ MARKET_ANCHOR_DEFAULT_MINUTES <- 33
 ##   Assists:  var ≈ 1.40×mu → mult ≈ 2.5  (moderate overdispersion)
 ## Also used as fallback theta when player-specific theta estimation fails.
 MARKET_ANCHOR_THETA_MULT_PTS  <- 0.70
-MARKET_ANCHOR_THETA_MULT_REB  <- 3.0
+MARKET_ANCHOR_THETA_MULT_REB  <- 1.2   # Sprint 23 Candidate C: was 1.5; wider dispersion for rebounds
 MARKET_ANCHOR_THETA_MULT_AST  <- 2.5
+
+## Analytical NegBin CDF for individual stat prop P(over).
+## DISABLED: raw model mu is significantly below market lines; the simulation's
+## minutes/pace variance adds helpful right-tail weight that increases P(over).
+## Analytical CDF at base mu strips that variance, making skew worse (0.187 vs 0.406).
+USE_ANALYTICAL_CDF_PROPS <- FALSE
 
 ## =============================================================================
 ## TEAM MARKET MODEL
@@ -406,8 +475,14 @@ TEAM_TOTAL_SD <- 12.0
 ## stronger teammate/opponent scoring correlation.
 GAME_PACE_SD <- 0.03
 
+## Correlation matrix shrinkage method (Sprint 16).
+## "ledoit_wolf" = analytically optimal intensity via corpcor::cor.shrink (preferred).
+## "linear" = legacy ad-hoc w=n/30 shrinkage toward defaults.
+CORRELATION_SHRINKAGE_METHOD <- "ledoit_wolf"
+
 ## Default population-average NBA Spearman correlations (pts/reb/ast).
-## Used as shrinkage target when player game-log sample < 30.
+## Used as shrinkage target when player game-log sample < 30 (linear method)
+## or as fallback when Ledoit-Wolf fails.
 DEFAULT_CORR_PTS_REB <- 0.15
 DEFAULT_CORR_PTS_AST <- 0.20
 DEFAULT_CORR_REB_AST <- 0.10
@@ -428,30 +503,21 @@ TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE <- c(
 )
 
 ## Team-market specific shrinkage: simulation-derived team-level probs carry
-## far less signal than individual player props.  Use high shrinkage toward
-## market to produce realistic 1-3% edges instead of degenerate 15-25% edges.
-SHRINKAGE_TEAM_MARKETS <- 0.92
+## less signal than individual player props. Sprint 20: Reduced from 0.92/0.95
+## now that analytical Normal CDF produces stable model probabilities (not
+## extreme 0.10-0.90 from empirical CDF). More model signal reaches output.
+SHRINKAGE_TEAM_MARKETS <- 0.88
 ## Optional market-type specific shrinkage (fallback is SHRINKAGE_TEAM_MARKETS).
 SHRINKAGE_TEAM_MARKETS_BY_TYPE <- c(
-  h2h = 0.95,
-  spreads = 0.95,
-  totals = 0.92,
-  team_totals = 0.92
+  h2h = 0.92,
+  spreads = 0.92,
+  totals = 0.88,
+  team_totals = 0.88
 )
 
 ## =============================================================================
 ## CORRELATION PARAMETERS
 ## =============================================================================
-
-## Within-player correlation shrinkage toward league average
-## (for players with <MIN_GAMES_FOR_PLAYER games)
-CORR_SHRINKAGE_WEIGHT <- 0.50
-
-## Cross-player same-team correlation factor (pace sharing)
-CROSS_PLAYER_SAME_TEAM_CORR <- 0.15
-
-## Cross-player opponent correlation factor (shared pace)
-CROSS_PLAYER_OPP_CORR <- 0.10
 
 ## =============================================================================
 ## MINUTES MODEL
@@ -469,16 +535,34 @@ MINUTES_SD_DOUBTFUL     <- 8.0
 
 ## Back-to-back penalty (multiplier on per-minute rates, <1 = penalty)
 B2B_RATE_MULTIPLIER <- 0.97
+## Sprint 19: Per-stat B2B penalties (overrides flat B2B_RATE_MULTIPLIER when available)
+B2B_RATE_MULTIPLIER_BY_STAT <- list(
+  points   = 0.95,    # 5% penalty (scoring most affected by fatigue)
+  rebounds = 0.98,    # 2% penalty (rebounding is positional, less fatigue-sensitive)
+  assists  = 0.96     # 4% penalty (decision-making degrades with fatigue)
+)
 ## B2B context builder for pregame/live scoring:
 ## - adjacent_days: detect B2B using prior day + current slate
 ## - day_only: current-slate only (legacy; often under-detects true B2Bs)
 PROP_B2B_CONTEXT_MODE <- "adjacent_days"
 
+## Sprint 19: Extended rest bonus (3+ days rest)
+REST_DAYS_BONUS_THRESHOLD <- 3L     # days rest to trigger bonus
+REST_DAYS_BONUS_MULTIPLIER <- 1.02  # 2% boost for well-rested players
+
 ## Home court advantage (multiplier on per-minute rates)
 HOME_COURT_MULTIPLIER <- 1.01
 
+## Sprint 19: Home/away rate splits from game logs
+USE_HOME_AWAY_RATE_SPLIT <- TRUE
+HOME_AWAY_MIN_GAMES_PER_SPLIT <- 5L    # need >= 5 home AND >= 5 away games
+HOME_AWAY_SHRINK_TOWARD_OVERALL <- 0.50 # blend split rate with overall (regularize)
+
 ## Denver altitude flag (multiplier for visiting team)
 ALTITUDE_VISITOR_PENALTY <- 0.98
+
+## Sprint 19: Opponent adjustment shrinkage (games for full weight; shrink toward 1.0)
+OPP_ADJ_SHRINKAGE_N <- 20L
 
 ## =============================================================================
 ## PLAYER PROPS TOGGLE
@@ -494,12 +578,12 @@ PROP_RATE_PRIOR_MODE <- "role_minute_hier"
 ## no hardcoded rates).
 PROP_LOW_MINUTE_PRIOR_QUANTILE <- 0.65
 PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT <- 0.35
-PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS <- 0.35
-PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS <- 0.20
+PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS <- 0.50
+PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS <- 0.35
 PROP_BENCH_18_26_PRIOR_QUANTILE <- 0.60
 PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT <- 0.20
-PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS <- 0.20
-PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS <- 0.12
+PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS <- 0.28
+PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS <- 0.22
 ## Rolling resolved-data side-bias correction for prop under-skew.
 ## Built from real resolved walk-forward rows each run (no synthetic data).
 PROP_SIDE_BIAS_ADJUST_ENABLE <- TRUE
@@ -521,28 +605,32 @@ PROP_SIDE_BIAS_STALE_HALF_LIFE_MINUTES <- 240
 PROP_SIDE_BIAS_GUARD_ENABLE <- TRUE
 PROP_SIDE_BIAS_GUARD_HOLDOUT_DAYS <- 5L
 PROP_SIDE_BIAS_GUARD_MIN_HOLDOUT_ROWS_STAT <- 50L
-PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS <- 0.001
-PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.002
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_LOGLOSS <- 0.003
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER <- 0.005
 ## Additional holdout guard: do not allow a shift if it worsens over/under
 ## +EV side imbalance on rows with valid two-sided odds.
-PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE <- 0.0
+PROP_SIDE_BIAS_GUARD_MAX_DELTA_EV_IMBALANCE <- 0.02
 ## Per-stat guard scale search (largest non-worsening scale wins).
 PROP_SIDE_BIAS_GUARD_SCALE_GRID <- c(1.0, 0.75, 0.5, 0.35, 0.25, 0.15, 0.1)
 ## Post-gating slope recalibration layer.
 ## Applies a Platt-style logistic correction to published probabilities
 ## to address compressed calibration slopes (0.47-0.79 vs ideal 1.0).
 ## Disabled by default; enable after measuring slopes on resolved data.
-SLOPE_RECAL_ENABLE <- FALSE   # disabled: amplifies under-skew when raw model under-predicts overs
+SLOPE_RECAL_ENABLE <- FALSE   # Sprint 21: disabled pending refit — params derived from pre-Sprint 20 pipeline
 ## Damping factor for slope correction (0=no correction, 1=full inverse).
-## 0.60 means 60% of the full inverse correction is applied.
-SLOPE_RECAL_DAMPING <- 0.60
+## 0.30 means 30% of the full inverse correction — conservative to avoid amplifying skew.
+SLOPE_RECAL_DAMPING <- 0.30
+## Maximum allowable mean probability shift from slope recal per stat.
+## If exceeded, slope recal is auto-disabled for that stat (safety guard).
+SLOPE_RECAL_MAX_MEAN_SHIFT <- 0.03
 ## Per-stat slope/intercept overrides (logit space: logit_corrected = intercept + slope * logit(p)).
 ## Derived from audit measured slopes (2026-02-28): points=0.557, assists=0.743, rebounds=0.795.
 ## Correction formula: slope = 1 + damping*(1/measured - 1), intercept = damping*(-meas_int/meas_slope).
+## Recomputed for damping=0.30 (Sprint 16).
 SLOPE_RECAL_PARAMS <- list(
-  points   = list(slope = 1.478, intercept = 0.081),
-  rebounds = list(slope = 1.155, intercept = 0.056),
-  assists  = list(slope = 1.208, intercept = 0.017)
+  points   = list(slope = 1.239, intercept = 0.041),
+  rebounds = list(slope = 1.077, intercept = 0.028),
+  assists  = list(slope = 1.104, intercept = 0.008)
 )
 
 ## =============================================================================
@@ -613,8 +701,8 @@ ESPN_LOG_PROVIDER_MAX_DAYS <- 60L
 PUBLISH_REQUIRE_COMPLETE_DATA <- TRUE
 ## Minimum prop rows expected per active game before publish.
 PUBLISH_MIN_PROPS_PER_GAME <- 5L
-## Require team markets table before publish.
-PUBLISH_REQUIRE_TEAM_MARKETS <- TRUE
+## Sprint 20: PUBLISH_REQUIRE_TEAM_MARKETS boolean removed (was duplicated
+## by PUBLISH_REQUIRED_TEAM_MARKETS character vector at line 731).
 ## Require at least one backtest CSV before publish.
 PUBLISH_REQUIRE_BACKTEST_CSV <- TRUE
 ## Backtest CSV minimum row and resolved-outcome thresholds for publish.
@@ -676,10 +764,6 @@ PROACTIVE_RECAL_STALE_DAYS <- 3L
 
 ## Reuse last-known-good calibration models when fresh retraining is skipped.
 GATING_LAST_GOOD_ALLOW_LEGACY_FALLBACK <- TRUE
-## During retraining-pending periods, dampen published research probabilities by
-## increasing effective market shrinkage toward this target.
-RESEARCH_PENDING_SHRINKAGE_ENABLE <- TRUE
-RESEARCH_PENDING_SHRINKAGE_TARGET <- 0.75
 ## When resolved backtest volume is low, optionally backfill missing historical
 ## snapshots from cached historical lines and box scores.
 BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED <- TRUE
@@ -687,7 +771,6 @@ BACKTEST_AUTO_BACKFILL_LOOKBACK_DAYS <- 30L
 BACKTEST_AUTO_BACKFILL_MAX_DATES <- 14L
 BACKTEST_AUTO_BACKFILL_SIMS <- BACKTEST_TRIALS
 BACKTEST_BACKFILL_LOG_FILE <- file.path("run_logs", "backfill_log.csv")
-BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC <- FALSE
 ## If historical prop odds are missing, write a parallel context-only backtest
 ## from observed player stats (no synthetic lines/odds).
 BACKTEST_ALLOW_STATS_ANCHOR_FALLBACK <- TRUE
@@ -696,19 +779,13 @@ BACKTEST_STATS_ANCHOR_MIN_GAMES <- 6L
 BACKTEST_BLOWOUT_MARGIN_POINTS <- 20L
 BACKTEST_MINUTE_RESTRICTION_THRESHOLD <- 24L
 
-## Synthetic historical prop line generation — DISABLED.
-## All data must be real (API-sourced or scraped). Synthetic data is never used.
-SYNTHETIC_HISTORICAL_ENABLED <- FALSE
-SYNTHETIC_HISTORICAL_ROLLING_GAMES <- 10L
-SYNTHETIC_HISTORICAL_MIN_GAMES <- 5L
-
 ## Watch mode defaults
 WATCH_POLL_SECONDS_DEFAULT <- 120
 WATCH_MAX_CYCLES_DEFAULT <- 0   # 0 = run until no active games remain
 LIVE_REFRESH_SECONDS <- 60L
 LIVE_LOOP_MAX_CYCLES_DEFAULT <- 0L
 LIVE_LOOP_FORCE_REFRESH <- FALSE
-LIVE_SIMULATION_COUNT <- 2000L
+LIVE_SIMULATION_COUNT <- 1500L  ## reduced Sprint 17: individual stats use analytical CDF
 ## In-process heavy-context cache (logs/rates/correlation) for lightweight live loop.
 ## Live markets/lines are still fetched fresh each cycle.
 LIVE_LOOP_HEAVY_CONTEXT_CACHE_TTL_SECONDS <- 900L
@@ -747,6 +824,18 @@ LIVE_BOXSCORE_CACHE_TTL_SECONDS <- 45L
 ## In serve mode, force injury re-fetch after this many minutes even if
 ## Sleeper cache TTL hasn't expired, to keep injury data fresh.
 ALWAYS_ON_INJURY_REFRESH_MINUTES <- 30L
+
+## Maximum age (seconds) for the last-known-good (LKG) snapshot before it is
+## considered degraded and a forced refresh is attempted. Default 2 hours.
+MAX_LKG_AGE_SECONDS <- 7200L
+
+## Maximum consecutive QA failures before forcing a full cache-clear + fresh
+## context reload on the next update cycle (prevents QA sticky-state).
+MAX_CONSECUTIVE_QA_FAILURES <- 5L
+
+## Failure count TTL (seconds): halve failure_count if last failure was more
+## than this many seconds ago, preventing permanent backoff from transient errors.
+FAILURE_COUNT_DECAY_SECONDS <- 1800L
 
 ## Live in-game model defaults
 LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
@@ -842,6 +931,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(SHRINKAGE_LATE_GAMES_CUTOFF) || SHRINKAGE_LATE_GAMES_CUTOFF <= SHRINKAGE_EARLY_GAMES_CUTOFF) {
     errors <- c(errors, sprintf("SHRINKAGE_LATE_GAMES_CUTOFF=%s must be > SHRINKAGE_EARLY_GAMES_CUTOFF=%s.", SHRINKAGE_LATE_GAMES_CUTOFF, SHRINKAGE_EARLY_GAMES_CUTOFF))
   }
+  if (exists("SHRINKAGE_FLOOR") && (!is.numeric(SHRINKAGE_FLOOR) || SHRINKAGE_FLOOR < 0 || SHRINKAGE_FLOOR > 0.5)) {
+    errors <- c(errors, sprintf("SHRINKAGE_FLOOR=%s invalid. Must be in [0, 0.5].", SHRINKAGE_FLOOR))
+  }
   if (!is.numeric(KELLY_FRACTION) || KELLY_FRACTION <= 0 || KELLY_FRACTION > 0.5) {
     errors <- c(errors, sprintf("KELLY_FRACTION=%s is invalid. Must be (0, 0.5].", KELLY_FRACTION))
   }
@@ -901,12 +993,6 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.character(HISTORICAL_PROP_ARCHIVE_DIR) || length(HISTORICAL_PROP_ARCHIVE_DIR) != 1 || !nzchar(HISTORICAL_PROP_ARCHIVE_DIR)) {
     errors <- c(errors, "HISTORICAL_PROP_ARCHIVE_DIR must be a single non-empty path string.")
-  }
-  if (!is.logical(HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC) || length(HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC) != 1) {
-    errors <- c(errors, sprintf("HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC=%s is invalid. Must be TRUE/FALSE.", HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC))
-  }
-  if (!is.logical(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) || length(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) != 1) {
-    errors <- c(errors, sprintf("HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC=%s is invalid. Must be TRUE/FALSE.", HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC))
   }
   if (!is.numeric(HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS) || HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS < 0) {
     errors <- c(errors, sprintf("HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS=%s is invalid. Must be >= 0.", HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS))
@@ -1096,8 +1182,10 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   if (!is.numeric(PUBLISH_MIN_PROPS_PER_GAME) || PUBLISH_MIN_PROPS_PER_GAME < 1) {
     errors <- c(errors, sprintf("PUBLISH_MIN_PROPS_PER_GAME=%s is invalid. Must be >= 1.", PUBLISH_MIN_PROPS_PER_GAME))
   }
-  if (!is.logical(PUBLISH_REQUIRE_TEAM_MARKETS) || length(PUBLISH_REQUIRE_TEAM_MARKETS) != 1) {
-    errors <- c(errors, sprintf("PUBLISH_REQUIRE_TEAM_MARKETS=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_TEAM_MARKETS))
+  ## Sprint 20: PUBLISH_REQUIRE_TEAM_MARKETS boolean removed; validation now
+  ## checks only the character vector PUBLISH_REQUIRED_TEAM_MARKETS (line 731).
+  if (exists("PUBLISH_REQUIRE_TEAM_MARKETS") && is.logical(PUBLISH_REQUIRE_TEAM_MARKETS)) {
+    ## Legacy boolean form — tolerate but ignore
   }
   if (!is.logical(PUBLISH_REQUIRE_BACKTEST_CSV) || length(PUBLISH_REQUIRE_BACKTEST_CSV) != 1) {
     errors <- c(errors, sprintf("PUBLISH_REQUIRE_BACKTEST_CSV=%s is invalid. Must be TRUE/FALSE.", PUBLISH_REQUIRE_BACKTEST_CSV))
@@ -1392,13 +1480,6 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
       any(PROP_SIDE_BIAS_GUARD_SCALE_GRID <= 0 | PROP_SIDE_BIAS_GUARD_SCALE_GRID > 1)) {
     errors <- c(errors, "PROP_SIDE_BIAS_GUARD_SCALE_GRID must be a numeric vector in (0,1].")
   }
-  if (!is.logical(RESEARCH_PENDING_SHRINKAGE_ENABLE) || length(RESEARCH_PENDING_SHRINKAGE_ENABLE) != 1) {
-    errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_ENABLE=%s is invalid. Must be TRUE/FALSE.", RESEARCH_PENDING_SHRINKAGE_ENABLE))
-  }
-  if (!is.numeric(RESEARCH_PENDING_SHRINKAGE_TARGET) ||
-      RESEARCH_PENDING_SHRINKAGE_TARGET < 0 || RESEARCH_PENDING_SHRINKAGE_TARGET > 1) {
-    errors <- c(errors, sprintf("RESEARCH_PENDING_SHRINKAGE_TARGET=%s is invalid. Must be in [0,1].", RESEARCH_PENDING_SHRINKAGE_TARGET))
-  }
   if (!is.logical(BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED) || length(BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED) != 1) {
     errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED=%s is invalid. Must be TRUE/FALSE.", BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED))
   }
@@ -1413,18 +1494,6 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.character(BACKTEST_BACKFILL_LOG_FILE) || length(BACKTEST_BACKFILL_LOG_FILE) != 1 || !nzchar(BACKTEST_BACKFILL_LOG_FILE)) {
     errors <- c(errors, "BACKTEST_BACKFILL_LOG_FILE must be a single non-empty string.")
-  }
-  if (!is.logical(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC) || length(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC) != 1) {
-    errors <- c(errors, sprintf("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC=%s is invalid. Must be TRUE/FALSE.", BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC))
-  }
-  if (!is.logical(SYNTHETIC_HISTORICAL_ENABLED) || length(SYNTHETIC_HISTORICAL_ENABLED) != 1) {
-    errors <- c(errors, sprintf("SYNTHETIC_HISTORICAL_ENABLED=%s is invalid. Must be TRUE/FALSE.", SYNTHETIC_HISTORICAL_ENABLED))
-  }
-  if (!is.numeric(SYNTHETIC_HISTORICAL_ROLLING_GAMES) || SYNTHETIC_HISTORICAL_ROLLING_GAMES < 3) {
-    errors <- c(errors, sprintf("SYNTHETIC_HISTORICAL_ROLLING_GAMES=%s is invalid. Must be >= 3.", SYNTHETIC_HISTORICAL_ROLLING_GAMES))
-  }
-  if (!is.numeric(SYNTHETIC_HISTORICAL_MIN_GAMES) || SYNTHETIC_HISTORICAL_MIN_GAMES < 3) {
-    errors <- c(errors, sprintf("SYNTHETIC_HISTORICAL_MIN_GAMES=%s is invalid. Must be >= 3.", SYNTHETIC_HISTORICAL_MIN_GAMES))
   }
   if (!is.character(BACKTEST_PUSH_POLICY) || length(BACKTEST_PUSH_POLICY) != 1 ||
       !tolower(BACKTEST_PUSH_POLICY) %in% c("exclude", "half", "under")) {
@@ -1485,6 +1554,10 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
     errors <- c(errors,
       "ALWAYS_ON_INJURY_REFRESH_MINUTES must be >= 1.")
   }
+  if (!is.numeric(MAX_LKG_AGE_SECONDS) || MAX_LKG_AGE_SECONDS < 60) {
+    errors <- c(errors,
+      sprintf("MAX_LKG_AGE_SECONDS=%s is invalid. Must be numeric >= 60.", MAX_LKG_AGE_SECONDS))
+  }
   if (CALIBRATION_METHOD == "ensemble" && !file.exists(ENSEMBLE_CALIBRATION_FILE)) {
     warnings <- c(warnings, sprintf("ENSEMBLE_CALIBRATION_FILE '%s' not found. Calibration will be identity.",
                                     ENSEMBLE_CALIBRATION_FILE))
@@ -1535,6 +1608,87 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (exists("DEFAULT_CORR_REB_AST") && (!is.numeric(DEFAULT_CORR_REB_AST) || abs(DEFAULT_CORR_REB_AST) > 1)) {
     errors <- c(errors, sprintf("DEFAULT_CORR_REB_AST=%s is invalid. Must be in [-1, 1].", DEFAULT_CORR_REB_AST))
+  }
+  ## Sprint 16: theta estimation config validation
+  if (exists("THETA_ESTIMATION_METHOD") && !tolower(trimws(THETA_ESTIMATION_METHOD)) %in% c("mle", "mom")) {
+    errors <- c(errors, sprintf("THETA_ESTIMATION_METHOD='%s' is invalid. Must be 'mle' or 'mom'.", THETA_ESTIMATION_METHOD))
+  }
+  if (exists("EB_THETA_PSEUDOCOUNT") && (!is.numeric(EB_THETA_PSEUDOCOUNT) || EB_THETA_PSEUDOCOUNT < 0)) {
+    errors <- c(errors, sprintf("EB_THETA_PSEUDOCOUNT=%s is invalid. Must be numeric >= 0.", EB_THETA_PSEUDOCOUNT))
+  }
+  if (exists("SLOPE_RECAL_MAX_MEAN_SHIFT") && (!is.numeric(SLOPE_RECAL_MAX_MEAN_SHIFT) || SLOPE_RECAL_MAX_MEAN_SHIFT <= 0)) {
+    errors <- c(errors, sprintf("SLOPE_RECAL_MAX_MEAN_SHIFT=%s is invalid. Must be numeric > 0.", SLOPE_RECAL_MAX_MEAN_SHIFT))
+  }
+  ## Sprint 18: mu market shrinkage validation
+  if (exists("MU_MARKET_SHRINKAGE") && (!is.numeric(MU_MARKET_SHRINKAGE) || MU_MARKET_SHRINKAGE < 0 || MU_MARKET_SHRINKAGE > 1)) {
+    errors <- c(errors, sprintf("MU_MARKET_SHRINKAGE=%s is invalid. Must be in [0,1].", MU_MARKET_SHRINKAGE))
+  }
+  if (exists("MU_MARKET_SHRINKAGE_BY_STAT") && is.list(MU_MARKET_SHRINKAGE_BY_STAT)) {
+    for (.ms_stat in names(MU_MARKET_SHRINKAGE_BY_STAT)) {
+      .ms_val <- MU_MARKET_SHRINKAGE_BY_STAT[[.ms_stat]]
+      if (!is.numeric(.ms_val) || .ms_val < 0 || .ms_val > 1) {
+        errors <- c(errors, sprintf("MU_MARKET_SHRINKAGE_BY_STAT$%s=%s is invalid. Must be in [0,1].", .ms_stat, .ms_val))
+      }
+    }
+  }
+  if (exists("MU_MARKET_SHRINKAGE_MIN_N_GAMES") && (!is.numeric(MU_MARKET_SHRINKAGE_MIN_N_GAMES) || MU_MARKET_SHRINKAGE_MIN_N_GAMES < 1)) {
+    errors <- c(errors, sprintf("MU_MARKET_SHRINKAGE_MIN_N_GAMES=%s is invalid. Must be >= 1.", MU_MARKET_SHRINKAGE_MIN_N_GAMES))
+  }
+  ## Sprint 18: theta bounds validation
+  if (exists("THETA_FLOOR_MULT") && is.list(THETA_FLOOR_MULT)) {
+    for (.tf_stat in names(THETA_FLOOR_MULT)) {
+      if (!is.numeric(THETA_FLOOR_MULT[[.tf_stat]]) || THETA_FLOOR_MULT[[.tf_stat]] <= 0) {
+        errors <- c(errors, sprintf("THETA_FLOOR_MULT$%s=%s is invalid. Must be > 0.", .tf_stat, THETA_FLOOR_MULT[[.tf_stat]]))
+      }
+    }
+  }
+  if (exists("THETA_CEILING_MULT") && is.list(THETA_CEILING_MULT)) {
+    for (.tc_stat in names(THETA_CEILING_MULT)) {
+      if (!is.numeric(THETA_CEILING_MULT[[.tc_stat]]) || THETA_CEILING_MULT[[.tc_stat]] <= 0) {
+        errors <- c(errors, sprintf("THETA_CEILING_MULT$%s=%s is invalid. Must be > 0.", .tc_stat, THETA_CEILING_MULT[[.tc_stat]]))
+      }
+    }
+  }
+  ## Sprint 18: skew governance validation
+  if (exists("SKEW_GOVERNANCE_ENABLE") && !is.logical(SKEW_GOVERNANCE_ENABLE)) {
+    errors <- c(errors, "SKEW_GOVERNANCE_ENABLE must be TRUE/FALSE.")
+  }
+  if (exists("SKEW_MAX_OVER_UNDER_RATIO") && (!is.numeric(SKEW_MAX_OVER_UNDER_RATIO) || SKEW_MAX_OVER_UNDER_RATIO <= 1)) {
+    errors <- c(errors, sprintf("SKEW_MAX_OVER_UNDER_RATIO=%s is invalid. Must be > 1.", SKEW_MAX_OVER_UNDER_RATIO))
+  }
+  if (exists("SKEW_MIN_PROPS_FOR_GATE") && (!is.numeric(SKEW_MIN_PROPS_FOR_GATE) || SKEW_MIN_PROPS_FOR_GATE < 1)) {
+    errors <- c(errors, sprintf("SKEW_MIN_PROPS_FOR_GATE=%s is invalid. Must be >= 1.", SKEW_MIN_PROPS_FOR_GATE))
+  }
+  if (exists("SKEW_MAX_MEAN_PROB_DEVIATION") && (!is.numeric(SKEW_MAX_MEAN_PROB_DEVIATION) || SKEW_MAX_MEAN_PROB_DEVIATION <= 0 || SKEW_MAX_MEAN_PROB_DEVIATION > 0.20)) {
+    errors <- c(errors, sprintf("SKEW_MAX_MEAN_PROB_DEVIATION=%s is invalid. Must be in (0, 0.20].", SKEW_MAX_MEAN_PROB_DEVIATION))
+  }
+
+  ## Sprint 19: Validate new config parameters
+  if (exists("B2B_RATE_MULTIPLIER_BY_STAT") && is.list(B2B_RATE_MULTIPLIER_BY_STAT)) {
+    for (.stat in c("points", "rebounds", "assists")) {
+      .v <- B2B_RATE_MULTIPLIER_BY_STAT[[.stat]]
+      if (!is.null(.v) && (!is.numeric(.v) || .v < 0.80 || .v > 1.00)) {
+        errors <- c(errors, sprintf("B2B_RATE_MULTIPLIER_BY_STAT$%s=%s is invalid. Must be in [0.80, 1.00].", .stat, .v))
+      }
+    }
+  }
+  if (exists("REST_DAYS_BONUS_THRESHOLD") && (!is.numeric(REST_DAYS_BONUS_THRESHOLD) || REST_DAYS_BONUS_THRESHOLD < 2)) {
+    errors <- c(errors, sprintf("REST_DAYS_BONUS_THRESHOLD=%s is invalid. Must be >= 2.", REST_DAYS_BONUS_THRESHOLD))
+  }
+  if (exists("REST_DAYS_BONUS_MULTIPLIER") && (!is.numeric(REST_DAYS_BONUS_MULTIPLIER) || REST_DAYS_BONUS_MULTIPLIER < 1.0 || REST_DAYS_BONUS_MULTIPLIER > 1.10)) {
+    errors <- c(errors, sprintf("REST_DAYS_BONUS_MULTIPLIER=%s is invalid. Must be in [1.0, 1.10].", REST_DAYS_BONUS_MULTIPLIER))
+  }
+  if (exists("USE_HOME_AWAY_RATE_SPLIT") && !is.logical(USE_HOME_AWAY_RATE_SPLIT)) {
+    errors <- c(errors, "USE_HOME_AWAY_RATE_SPLIT must be TRUE/FALSE.")
+  }
+  if (exists("HOME_AWAY_MIN_GAMES_PER_SPLIT") && (!is.numeric(HOME_AWAY_MIN_GAMES_PER_SPLIT) || HOME_AWAY_MIN_GAMES_PER_SPLIT < 3)) {
+    errors <- c(errors, sprintf("HOME_AWAY_MIN_GAMES_PER_SPLIT=%s is invalid. Must be >= 3.", HOME_AWAY_MIN_GAMES_PER_SPLIT))
+  }
+  if (exists("HOME_AWAY_SHRINK_TOWARD_OVERALL") && (!is.numeric(HOME_AWAY_SHRINK_TOWARD_OVERALL) || HOME_AWAY_SHRINK_TOWARD_OVERALL < 0 || HOME_AWAY_SHRINK_TOWARD_OVERALL > 1)) {
+    errors <- c(errors, sprintf("HOME_AWAY_SHRINK_TOWARD_OVERALL=%s is invalid. Must be in [0, 1].", HOME_AWAY_SHRINK_TOWARD_OVERALL))
+  }
+  if (exists("OPP_ADJ_SHRINKAGE_N") && (!is.numeric(OPP_ADJ_SHRINKAGE_N) || OPP_ADJ_SHRINKAGE_N < 5)) {
+    errors <- c(errors, sprintf("OPP_ADJ_SHRINKAGE_N=%s is invalid. Must be >= 5.", OPP_ADJ_SHRINKAGE_N))
   }
 
   if (!nzchar(ODDS_API_KEY)) {

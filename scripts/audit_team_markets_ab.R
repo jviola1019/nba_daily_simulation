@@ -9,11 +9,8 @@ suppressWarnings(suppressPackageStartupMessages({
 
 source("config.R")
 
-clamp_prob <- function(p, eps = 1e-6) {
-  p <- suppressWarnings(as.numeric(p))
-  p[!is.finite(p)] <- NA_real_
-  pmin(pmax(p, eps), 1 - eps)
-}
+## Sprint 21: source shared metric functions instead of inline defs
+source(file.path("R", "eval_utils.R"))
 
 shrink_toward_market <- function(model_prob, market_prob, shrinkage) {
   model_prob <- clamp_prob(model_prob)
@@ -22,49 +19,6 @@ shrink_toward_market <- function(model_prob, market_prob, shrinkage) {
   s[!is.finite(s)] <- 0.92
   s <- pmin(pmax(s, 0), 1)
   clamp_prob((1 - s) * model_prob + s * market_prob)
-}
-
-odds_to_prob <- function(odds) {
-  o <- suppressWarnings(as.numeric(odds))
-  out <- rep(NA_real_, length(o))
-  neg <- !is.na(o) & o < 0
-  pos <- !is.na(o) & o > 0
-  out[neg] <- abs(o[neg]) / (abs(o[neg]) + 100)
-  out[pos] <- 100 / (o[pos] + 100)
-  out
-}
-
-brier <- function(p, y) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
-  if (!any(ok)) return(NA_real_)
-  mean((p[ok] - y[ok])^2)
-}
-
-logloss <- function(p, y) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
-  if (!any(ok)) return(NA_real_)
-  p <- p[ok]
-  y <- y[ok]
-  -mean(y * log(p) + (1 - y) * log(1 - p))
-}
-
-ece <- function(p, y, n_bins = 10L) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
-  p <- p[ok]
-  y <- y[ok]
-  if (length(p) == 0L) return(NA_real_)
-  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1L), include.lowest = TRUE, labels = FALSE)
-  sum(vapply(seq_len(n_bins), function(b) {
-    idx <- which(bins == b)
-    if (length(idx) == 0L) return(0)
-    (length(idx) / length(p)) * abs(mean(p[idx]) - mean(y[idx]))
-  }, numeric(1)))
 }
 
 bootstrap_diff <- function(p_a, p_b, y, metric = c("brier", "logloss"), n_boot = 1000L, seed = 42L) {

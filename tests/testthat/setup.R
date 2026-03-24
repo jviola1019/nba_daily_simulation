@@ -199,4 +199,8 @@ tryCatch(source(file.path(project_root, "R", "data_backfill.R")), error = functi
   message("Could not source data_backfill.R: ", conditionMessage(e))
 })
 
-## NOTE: provider_synthetic_history.R removed (synthetic data purged Sprint 6; dead code)
+## Source shared evaluation utilities (Sprint 20 consolidation)
+tryCatch(source(file.path(project_root, "R", "eval_utils.R")), error = function(e) {
+  message("Could not source eval_utils.R: ", conditionMessage(e))
+})
+

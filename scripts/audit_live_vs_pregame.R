@@ -22,6 +22,8 @@ suppressPackageStartupMessages({
   library(readr)
 })
 
+source(file.path("R", "eval_utils.R"))
+
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
 cat("=== Live vs Pregame Prop Comparison ===\n\n")
@@ -154,15 +156,13 @@ if (nrow(joined) == 0) {
 ## ---------------------------------------------------------------------------
 ## 4. Scoring comparison
 ## ---------------------------------------------------------------------------
-clamp <- function(x, lo = 1e-6, hi = 1 - 1e-6) pmin(pmax(x, lo), hi)
-
 scored <- joined %>%
   filter(!is.na(live_prob_over), !is.na(pregame_prob_over), !is.na(.actual_over)) %>%
   mutate(
-    live_brier    = (clamp(live_prob_over) - .actual_over)^2,
-    pregame_brier = (clamp(pregame_prob_over) - .actual_over)^2,
-    live_ll       = -(.actual_over * log(clamp(live_prob_over)) + (1 - .actual_over) * log(1 - clamp(live_prob_over))),
-    pregame_ll    = -(.actual_over * log(clamp(pregame_prob_over)) + (1 - .actual_over) * log(1 - clamp(pregame_prob_over))),
+    live_brier    = (clamp_prob(live_prob_over) - .actual_over)^2,
+    pregame_brier = (clamp_prob(pregame_prob_over) - .actual_over)^2,
+    live_ll       = -(.actual_over * log(clamp_prob(live_prob_over)) + (1 - .actual_over) * log(1 - clamp_prob(live_prob_over))),
+    pregame_ll    = -(.actual_over * log(clamp_prob(pregame_prob_over)) + (1 - .actual_over) * log(1 - clamp_prob(pregame_prob_over))),
     delta_prob    = live_prob_over - pregame_prob_over,
     live_side     = ifelse(live_ev_over > live_ev_under, "over", "under"),
     pregame_side  = ifelse(pregame_ev_over > pregame_ev_under, "over", "under"),

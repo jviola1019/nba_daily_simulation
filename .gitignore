@@ -4,6 +4,8 @@
 # R artifacts
 .Rhistory
 .RData
+*.Rdata
+*.rda
 .Rproj.user
 
 # Output (generated)
@@ -19,6 +21,11 @@ data/props/prop_lines_*.csv
 
 # Backtest results (large)
 backtest/results/*.csv
+backtest/candidate*/
+backtest/phase*/
+
+# Calibration archive (retired models)
+calibration/archive/
 
 # Live prop snapshot logs (local audit only — never commit)
 run_logs/live_props/
@@ -31,6 +38,10 @@ output/_*_tuned*/
 output/_*_off*/
 output/_*_on*/
 output/_*_chk/
+
+# Test debug artifacts (auto-generated)
+tests/testthat/_problems/
+tests/testthat/testthat-problems.rds
 
 # OS files
 Thumbs.db

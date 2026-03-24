@@ -2162,16 +2162,74 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
       rate_pts    = weighted.mean(points / minutes, decay_weight, na.rm = TRUE),
       rate_reb    = weighted.mean(rebounds / minutes, decay_weight, na.rm = TRUE),
       rate_ast    = weighted.mean(assists / minutes, decay_weight, na.rm = TRUE),
-      ## Raw variance for dispersion estimation (method of moments)
+      ## Raw variance for dispersion estimation (method of moments fallback)
       var_pts     = if (n() > 2) weighted_var(points, decay_weight) else NA_real_,
       var_reb     = if (n() > 2) weighted_var(rebounds, decay_weight) else NA_real_,
       var_ast     = if (n() > 2) weighted_var(assists, decay_weight) else NA_real_,
       mean_pts    = weighted.mean(points, decay_weight, na.rm = TRUE),
       mean_reb    = weighted.mean(rebounds, decay_weight, na.rm = TRUE),
       mean_ast    = weighted.mean(assists, decay_weight, na.rm = TRUE),
+      ## MLE theta estimation (Sprint 16): uses raw game counts + MASS::theta.ml
+      ## suppressWarnings: theta.ml warns (not errors) on iteration limit convergence
+      .theta_mle_pts = {
+        y <- points; mu <- weighted.mean(y, decay_weight, na.rm = TRUE)
+        if (n() >= 5 && is.finite(mu) && mu > 0) {
+          suppressWarnings(tryCatch(as.numeric(MASS::theta.ml(y, mu, limit = 50)), error = function(e) NA_real_))
+        } else NA_real_
+      },
+      .theta_mle_reb = {
+        y <- rebounds; mu <- weighted.mean(y, decay_weight, na.rm = TRUE)
+        if (n() >= 5 && is.finite(mu) && mu > 0) {
+          suppressWarnings(tryCatch(as.numeric(MASS::theta.ml(y, mu, limit = 50)), error = function(e) NA_real_))
+        } else NA_real_
+      },
+      .theta_mle_ast = {
+        y <- assists; mu <- weighted.mean(y, decay_weight, na.rm = TRUE)
+        if (n() >= 5 && is.finite(mu) && mu > 0) {
+          suppressWarnings(tryCatch(as.numeric(MASS::theta.ml(y, mu, limit = 50)), error = function(e) NA_real_))
+        } else NA_real_
+      },
+      ## Empirical minutes SD for Phase 3
+      sd_min      = if (n() > 4) sd(minutes) else NA_real_,
       is_starter  = mean(starter, na.rm = TRUE) > 0.5,
       .groups = "drop"
     )
+
+  ## Sprint 19: Compute home/away rate splits for venue-specific adjustments
+  if (isTRUE(get0("USE_HOME_AWAY_RATE_SPLIT")) && "is_home" %in% names(logs)) {
+    ha_rates <- logs %>%
+      filter(minutes > 0, !is.na(is_home)) %>%
+      group_by(player_id) %>%
+      arrange(desc(game_date), .by_group = TRUE) %>%
+      mutate(
+        .ha_game_num = row_number(),
+        .ha_decay = exp(-lambda * (.ha_game_num - 1))
+      ) %>%
+      group_by(player_id, is_home) %>%
+      summarise(
+        n_split = n(),
+        rate_pts_split = weighted.mean(points / minutes, .ha_decay, na.rm = TRUE),
+        rate_reb_split = weighted.mean(rebounds / minutes, .ha_decay, na.rm = TRUE),
+        rate_ast_split = weighted.mean(assists / minutes, .ha_decay, na.rm = TRUE),
+        .groups = "drop"
+      )
+
+    rates <- rates %>%
+      left_join(
+        ha_rates %>% filter(is_home == TRUE) %>%
+          transmute(player_id, n_home = n_split,
+                    rate_pts_home = rate_pts_split, rate_reb_home = rate_reb_split,
+                    rate_ast_home = rate_ast_split),
+        by = "player_id"
+      ) %>%
+      left_join(
+        ha_rates %>% filter(is_home == FALSE) %>%
+          transmute(player_id, n_away = n_split,
+                    rate_pts_away = rate_pts_split, rate_reb_away = rate_reb_split,
+                    rate_ast_away = rate_ast_split),
+        by = "player_id"
+      )
+  }
 
   rate_prior_mode <- as.character(
     rate_prior_mode %||%
@@ -2336,21 +2394,62 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
     "bucket_pts_q_low", "bucket_reb_q_low", "bucket_pts_q_mid", "bucket_reb_q_mid"
   )))
 
-  ## Estimate dispersion (theta) via method of moments: theta = mu^2 / (var - mu)
-  ## If var <= mu (no overdispersion), use Poisson (theta = NA)
-  estimate_theta <- function(mu, var) {
+  ## Estimate dispersion (theta) — MLE preferred (Sprint 16), MoM fallback.
+  ## MLE via MASS::theta.ml computed in summarise above (.theta_mle_* columns).
+  ## Empirical Bayes shrinkage pulls per-player theta toward stat-specific league median.
+  estimate_theta_mom <- function(mu, var) {
     if (is.na(mu) || is.na(var) || var <= mu || mu <= 0) return(NA_real_)
     mu^2 / (var - mu)
   }
 
+  .use_mle <- identical(
+    tolower(trimws(
+      if (exists("THETA_ESTIMATION_METHOD")) as.character(THETA_ESTIMATION_METHOD) else "mle"
+    )), "mle")
+  .eb_pseudocount <- suppressWarnings(as.numeric(
+    if (exists("EB_THETA_PSEUDOCOUNT")) EB_THETA_PSEUDOCOUNT else 10
+  ))
+  if (!is.finite(.eb_pseudocount) || .eb_pseudocount < 0) .eb_pseudocount <- 10
+
   rates <- rates %>%
     rowwise() %>%
     mutate(
-      theta_pts = estimate_theta(mean_pts, var_pts),
-      theta_reb = estimate_theta(mean_reb, var_reb),
-      theta_ast = estimate_theta(mean_ast, var_ast)
+      ## MoM fallback
+      .theta_mom_pts = estimate_theta_mom(mean_pts, var_pts),
+      .theta_mom_reb = estimate_theta_mom(mean_reb, var_reb),
+      .theta_mom_ast = estimate_theta_mom(mean_ast, var_ast),
+      ## Select MLE if available and valid, else MoM
+      theta_pts = if (.use_mle && is.finite(.theta_mle_pts) && .theta_mle_pts > 0) .theta_mle_pts else .theta_mom_pts,
+      theta_reb = if (.use_mle && is.finite(.theta_mle_reb) && .theta_mle_reb > 0) .theta_mle_reb else .theta_mom_reb,
+      theta_ast = if (.use_mle && is.finite(.theta_mle_ast) && .theta_mle_ast > 0) .theta_mle_ast else .theta_mom_ast
     ) %>%
     ungroup()
+
+  ## Empirical Bayes shrinkage toward stat-specific league median theta
+  if (.eb_pseudocount > 0) {
+    .theta_league_median_pts <- median(rates$theta_pts, na.rm = TRUE)
+    .theta_league_median_reb <- median(rates$theta_reb, na.rm = TRUE)
+    .theta_league_median_ast <- median(rates$theta_ast, na.rm = TRUE)
+    rates <- rates %>%
+      mutate(
+        .eb_w = n_games / (n_games + .eb_pseudocount),
+        theta_pts = ifelse(is.finite(theta_pts) & is.finite(.theta_league_median_pts),
+                           .eb_w * theta_pts + (1 - .eb_w) * .theta_league_median_pts,
+                           theta_pts),
+        theta_reb = ifelse(is.finite(theta_reb) & is.finite(.theta_league_median_reb),
+                           .eb_w * theta_reb + (1 - .eb_w) * .theta_league_median_reb,
+                           theta_reb),
+        theta_ast = ifelse(is.finite(theta_ast) & is.finite(.theta_league_median_ast),
+                           .eb_w * theta_ast + (1 - .eb_w) * .theta_league_median_ast,
+                           theta_ast)
+      ) %>%
+      dplyr::select(-dplyr::any_of(c(".eb_w", ".theta_mom_pts", ".theta_mom_reb", ".theta_mom_ast",
+                                      ".theta_mle_pts", ".theta_mle_reb", ".theta_mle_ast")))
+  } else {
+    rates <- rates %>%
+      dplyr::select(-dplyr::any_of(c(".theta_mom_pts", ".theta_mom_reb", ".theta_mom_ast",
+                                      ".theta_mle_pts", ".theta_mle_reb", ".theta_mle_ast")))
+  }
 
   ## Project minutes (base = recent average)
   rates$projected_minutes <- rates$avg_min
@@ -2385,6 +2484,37 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
       mu_ast = pmax(mu_ast, 0)
     )
 
+  ## Sprint 18: Clamp theta relative to mu (floor prevents extreme overdispersion,
+  ## ceiling prevents near-Poisson collapse).
+  if (exists("THETA_FLOOR_MULT") && is.list(THETA_FLOOR_MULT)) {
+    .tf_pts <- as.numeric(THETA_FLOOR_MULT$points %||% 0)
+    .tf_reb <- as.numeric(THETA_FLOOR_MULT$rebounds %||% 0)
+    .tf_ast <- as.numeric(THETA_FLOOR_MULT$assists %||% 0)
+    rates <- rates %>%
+      mutate(
+        theta_pts = ifelse(is.finite(theta_pts) & is.finite(mu_pts) & mu_pts > 0,
+                           pmax(theta_pts, mu_pts * .tf_pts), theta_pts),
+        theta_reb = ifelse(is.finite(theta_reb) & is.finite(mu_reb) & mu_reb > 0,
+                           pmax(theta_reb, mu_reb * .tf_reb), theta_reb),
+        theta_ast = ifelse(is.finite(theta_ast) & is.finite(mu_ast) & mu_ast > 0,
+                           pmax(theta_ast, mu_ast * .tf_ast), theta_ast)
+      )
+  }
+  if (exists("THETA_CEILING_MULT") && is.list(THETA_CEILING_MULT)) {
+    .tc_pts <- as.numeric(THETA_CEILING_MULT$points %||% Inf)
+    .tc_reb <- as.numeric(THETA_CEILING_MULT$rebounds %||% Inf)
+    .tc_ast <- as.numeric(THETA_CEILING_MULT$assists %||% Inf)
+    rates <- rates %>%
+      mutate(
+        theta_pts = ifelse(is.finite(theta_pts) & is.finite(mu_pts) & mu_pts > 0,
+                           pmin(theta_pts, mu_pts * .tc_pts), theta_pts),
+        theta_reb = ifelse(is.finite(theta_reb) & is.finite(mu_reb) & mu_reb > 0,
+                           pmin(theta_reb, mu_reb * .tc_reb), theta_reb),
+        theta_ast = ifelse(is.finite(theta_ast) & is.finite(mu_ast) & mu_ast > 0,
+                           pmin(theta_ast, mu_ast * .tc_ast), theta_ast)
+      )
+  }
+
   ## Filter to players meeting minimum minutes threshold
   rates <- rates %>% filter(projected_minutes >= MIN_PROJECTED_MINUTES)
 
@@ -2398,7 +2528,11 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
     ) %>%
     dplyr::select(player_id, player_name, team, n_games, projected_minutes,
            mu_pts, mu_reb, mu_ast, theta_pts, theta_reb, theta_ast,
-           is_starter, injury_status, availability)
+           is_starter, injury_status, availability,
+           ## Sprint 19: Home/away splits + overall rates for venue adjustments
+           any_of(c("rate_pts", "rate_reb", "rate_ast",
+                     "rate_pts_home", "rate_reb_home", "rate_ast_home", "n_home",
+                     "rate_pts_away", "rate_reb_away", "rate_ast_away", "n_away")))
 
   log_info("Estimated rates for %d players", nrow(result))
   result
@@ -2489,7 +2623,10 @@ build_market_anchored_rates <- function(prop_lines) {
     ) %>%
     dplyr::select(player_id, player_name, team, n_games, projected_minutes,
                   mu_pts, mu_reb, mu_ast, theta_pts, theta_reb, theta_ast,
-                  is_starter, injury_status, availability)
+                  is_starter, injury_status, availability,
+                  any_of(c("rate_pts", "rate_reb", "rate_ast",
+                            "rate_pts_home", "rate_reb_home", "rate_ast_home", "n_home",
+                            "rate_pts_away", "rate_reb_away", "rate_ast_away", "n_away")))
 
   if (exists("resolve_player_ids", mode = "function")) {
     result <- resolve_player_ids(result, player_name_col = "player_name", team_col = "team", source_player_id_col = "player_id")
@@ -2699,39 +2836,62 @@ estimate_correlation_matrix <- function(logs, player_id = NULL) {
                   dimnames = list(c("pts", "reb", "ast"), c("pts", "reb", "ast"))))
   }
 
-  ## Compute Spearman correlation
+  ## Compute correlation matrix with optimal shrinkage
   stat_matrix <- player_logs %>%
     dplyr::select(points, rebounds, assists) %>%
     as.matrix()
-  raw_corr <- cor(stat_matrix, method = "spearman", use = "pairwise.complete.obs")
 
-  ## Ensure positive-definiteness
-  if (!is.null(raw_corr) && all(is.finite(raw_corr))) {
-    if (requireNamespace("Matrix", quietly = TRUE)) {
-      pd <- Matrix::nearPD(raw_corr, corr = TRUE)
-      corr_matrix <- as.matrix(pd$mat)
-    } else {
-      corr_matrix <- raw_corr
-    }
+  .corr_method <- tolower(trimws(
+    if (exists("CORRELATION_SHRINKAGE_METHOD")) as.character(CORRELATION_SHRINKAGE_METHOD) else "ledoit_wolf"
+  ))
+
+  if (.corr_method == "ledoit_wolf" && requireNamespace("corpcor", quietly = TRUE)) {
+    ## Ledoit-Wolf optimal shrinkage (Sprint 16): analytically optimal intensity,
+    ## automatic positive-definiteness, no ad-hoc w=n/30 needed.
+    corr_matrix <- tryCatch({
+      shrunk <- corpcor::cor.shrink(stat_matrix, verbose = FALSE)
+      ## cor.shrink returns class "shrinkage" — strip it to plain numeric matrix
+      ## so downstream mvtnorm::rmvnorm/isSymmetric don't fail on unknown class.
+      m <- unclass(shrunk)
+      matrix(as.numeric(m), nrow = nrow(m), ncol = ncol(m))
+    }, error = function(e) {
+      ## Fallback to Spearman + nearPD
+      raw_corr <- cor(stat_matrix, method = "spearman", use = "pairwise.complete.obs")
+      if (!is.null(raw_corr) && all(is.finite(raw_corr)) && requireNamespace("Matrix", quietly = TRUE)) {
+        as.matrix(Matrix::nearPD(raw_corr, corr = TRUE)$mat)
+      } else {
+        diag(3)
+      }
+    })
   } else {
-    corr_matrix <- diag(3)
+    ## Legacy linear shrinkage path
+    raw_corr <- cor(stat_matrix, method = "spearman", use = "pairwise.complete.obs")
+    if (!is.null(raw_corr) && all(is.finite(raw_corr))) {
+      if (requireNamespace("Matrix", quietly = TRUE)) {
+        pd <- Matrix::nearPD(raw_corr, corr = TRUE)
+        corr_matrix <- as.matrix(pd$mat)
+      } else {
+        corr_matrix <- raw_corr
+      }
+    } else {
+      corr_matrix <- diag(3)
+    }
+
+    ## Legacy: shrink toward default for small samples (n < 30)
+    if (nrow(player_logs) < 30) {
+      .cr_pr <- if (exists("DEFAULT_CORR_PTS_REB")) DEFAULT_CORR_PTS_REB else 0.15
+      .cr_pa <- if (exists("DEFAULT_CORR_PTS_AST")) DEFAULT_CORR_PTS_AST else 0.20
+      .cr_ra <- if (exists("DEFAULT_CORR_REB_AST")) DEFAULT_CORR_REB_AST else 0.10
+      default_corr <- matrix(c(1.0,    .cr_pr, .cr_pa,
+                               .cr_pr, 1.0,    .cr_ra,
+                               .cr_pa, .cr_ra, 1.0), nrow = 3, ncol = 3)
+      w <- nrow(player_logs) / 30
+      corr_matrix <- w * corr_matrix + (1 - w) * default_corr
+      diag(corr_matrix) <- 1.0
+    }
   }
 
   dimnames(corr_matrix) <- list(c("pts", "reb", "ast"), c("pts", "reb", "ast"))
-
-  ## Shrink toward default for small samples
-  if (nrow(player_logs) < 30) {
-    .cr_pr <- if (exists("DEFAULT_CORR_PTS_REB")) DEFAULT_CORR_PTS_REB else 0.15
-    .cr_pa <- if (exists("DEFAULT_CORR_PTS_AST")) DEFAULT_CORR_PTS_AST else 0.20
-    .cr_ra <- if (exists("DEFAULT_CORR_REB_AST")) DEFAULT_CORR_REB_AST else 0.10
-    default_corr <- matrix(c(1.0,    .cr_pr, .cr_pa,
-                             .cr_pr, 1.0,    .cr_ra,
-                             .cr_pa, .cr_ra, 1.0), nrow = 3, ncol = 3)
-    w <- nrow(player_logs) / 30
-    corr_matrix <- w * corr_matrix + (1 - w) * default_corr
-    diag(corr_matrix) <- 1.0
-  }
-
   corr_matrix
 }
 
@@ -2782,6 +2942,49 @@ simulate_game_nb <- function(player_rates,
   pace_factor <- rnorm(n_sim, mean = 1.0, sd = pace_sd)
   pace_factor <- pmax(pace_factor, 0.7)  # Floor to avoid extreme draws
 
+  ## --- Market-informed mu shrinkage (Sprint 18) ---
+  ## Shrink model mu toward prop line for players with lines and sufficient history.
+  ## This fixes the root cause: per-minute rates systematically underestimate expected stats.
+  if (!is.null(prop_lines) && nrow(prop_lines) > 0 &&
+      exists("MU_MARKET_SHRINKAGE") && is.numeric(MU_MARKET_SHRINKAGE) && MU_MARKET_SHRINKAGE > 0) {
+    .mu_shrink_by_stat <- if (exists("MU_MARKET_SHRINKAGE_BY_STAT") && is.list(MU_MARKET_SHRINKAGE_BY_STAT)) {
+      MU_MARKET_SHRINKAGE_BY_STAT
+    } else {
+      list()
+    }
+    .mu_min_n <- as.integer(get0("MU_MARKET_SHRINKAGE_MIN_N_GAMES") %||% 10L)
+    .mu_lines <- prop_lines %>%
+      mutate(player_id = as.character(player_id), stat = tolower(stat)) %>%
+      filter(stat %in% c("points", "rebounds", "assists")) %>%
+      group_by(player_id, stat) %>%
+      summarise(market_line = median(line, na.rm = TRUE), .groups = "drop")
+    .mu_n_adjusted <- 0L
+    for (.mi in seq_len(nrow(player_rates))) {
+      .pid <- player_rates$player_id[.mi]
+      .ng_raw <- if ("n_games" %in% names(player_rates)) player_rates$n_games[.mi] else NA_integer_
+      .ng <- if (is.null(.ng_raw) || length(.ng_raw) == 0 || !is.finite(suppressWarnings(as.numeric(.ng_raw)))) NA_integer_ else suppressWarnings(as.integer(.ng_raw))
+      if (is.na(.ng) || .ng < .mu_min_n) next
+      for (.stat_info in list(
+        list(stat = "points", mu_col = "mu_pts"),
+        list(stat = "rebounds", mu_col = "mu_reb"),
+        list(stat = "assists", mu_col = "mu_ast")
+      )) {
+        .ml_row <- .mu_lines %>% filter(player_id == .pid, stat == .stat_info$stat)
+        if (nrow(.ml_row) == 0 || is.na(.ml_row$market_line[1]) || .ml_row$market_line[1] <= 0) next
+        .mu_shrink_val <- as.numeric(.mu_shrink_by_stat[[.stat_info$stat]] %||% MU_MARKET_SHRINKAGE)
+        .mu_model <- player_rates[[.stat_info$mu_col]][.mi]
+        if (!is.finite(.mu_model) || .mu_model <= 0) next
+        .mu_blended <- (1 - .mu_shrink_val) * .mu_model + .mu_shrink_val * .ml_row$market_line[1]
+        player_rates[[.stat_info$mu_col]][.mi] <- .mu_blended
+        .mu_n_adjusted <- .mu_n_adjusted + 1L
+      }
+    }
+    if (.mu_n_adjusted > 0) {
+      log_info("Mu market shrinkage: adjusted %d player-stat mu values (shrink=%.2f, min_n=%d)",
+               .mu_n_adjusted, MU_MARKET_SHRINKAGE, .mu_min_n)
+    }
+  }
+
   ## --- B5: Minutes uncertainty ---
   use_min_uncertainty <- exists("simulate_minutes", mode = "function")
 
@@ -2798,8 +3001,16 @@ simulate_game_nb <- function(player_rates,
     } else "Active"
 
     if (use_min_uncertainty && proj_min > 0) {
-      ## Simulate minutes with injury-dependent uncertainty
-      sim_min <- simulate_minutes(proj_min, inj_status, n_sim)
+      ## Simulate minutes: use empirical SD when available (Sprint 16)
+      .emp_sd <- if (isTRUE(exists("USE_EMPIRICAL_MINUTES_SD") && USE_EMPIRICAL_MINUTES_SD) &&
+                     "sd_min" %in% names(player_rates) &&
+                     is.finite(player_rates$sd_min[i]) &&
+                     player_rates$sd_min[i] > 0) {
+        player_rates$sd_min[i]
+      } else {
+        NA_real_
+      }
+      sim_min <- simulate_minutes(proj_min, inj_status, n_sim, empirical_sd = .emp_sd)
       ## Apply pace factor to minutes
       sim_min <- sim_min * pace_factor
       sim_min <- pmax(pmin(sim_min, 48), 0)
@@ -2824,8 +3035,10 @@ simulate_game_nb <- function(player_rates,
         sim_mat[, j] <- rep(0L, n_sim)
       } else if (is.na(theta[j]) || !is.finite(theta[j]) || theta[j] <= 0) {
         ## Fallback: use config theta multiplier to preserve overdispersion
+        ## Use scalar base_mu[j] (not vector mu_j) for theta estimation —
+        ## qnbinom accepts vector mu with scalar size.
         .theta_mults <- c(MARKET_ANCHOR_THETA_MULT_PTS, MARKET_ANCHOR_THETA_MULT_REB, MARKET_ANCHOR_THETA_MULT_AST)
-        .fb_theta <- mu_j * .theta_mults[min(j, length(.theta_mults))]
+        .fb_theta <- base_mu[j] * .theta_mults[min(j, length(.theta_mults))]
         if (is.finite(.fb_theta) && .fb_theta > 0) {
           sim_mat[, j] <- qnbinom(u[, j], mu = mu_j, size = .fb_theta)
         } else {
@@ -2870,9 +3083,79 @@ simulate_game_nb <- function(player_rates,
         stat      = tolower(stat)
       )
 
+    if (!is.null(player_rates) &&
+        is.data.frame(player_rates) &&
+        nrow(player_rates) > 0 &&
+        "player_id" %in% names(player_rates)) {
+      .rate_cols <- c("player_id")
+      .rename_map <- c()
+      if ("projected_minutes" %in% names(player_rates)) {
+        .rate_cols <- c(.rate_cols, "projected_minutes")
+        .rename_map <- c(.rename_map, projected_minutes_rate = "projected_minutes")
+      }
+      if ("n_games" %in% names(player_rates)) {
+        .rate_cols <- c(.rate_cols, "n_games")
+        .rename_map <- c(.rename_map, n_games_rate = "n_games")
+      }
+      .rate_lookup <- player_rates %>%
+        mutate(player_id = as.character(player_id)) %>%
+        dplyr::select(dplyr::any_of(.rate_cols)) %>%
+        {if (length(.rename_map) > 0) dplyr::rename(., !!!.rename_map) else .} %>%
+        dplyr::distinct(player_id, .keep_all = TRUE)
+      if (!"projected_minutes_rate" %in% names(.rate_lookup)) .rate_lookup$projected_minutes_rate <- NA_real_
+      if (!"n_games_rate" %in% names(.rate_lookup)) .rate_lookup$n_games_rate <- NA_integer_
+      .rate_idx <- match(prop_probs$player_id, .rate_lookup$player_id)
+      .proj_existing <- if ("projected_minutes" %in% names(prop_probs)) {
+        suppressWarnings(as.numeric(prop_probs$projected_minutes))
+      } else {
+        rep(NA_real_, nrow(prop_probs))
+      }
+      .n_games_existing <- if ("n_games" %in% names(prop_probs)) {
+        suppressWarnings(as.numeric(prop_probs$n_games))
+      } else {
+        rep(NA_real_, nrow(prop_probs))
+      }
+      prop_probs$projected_minutes <- dplyr::coalesce(
+        .proj_existing,
+        suppressWarnings(as.numeric(.rate_lookup$projected_minutes_rate[.rate_idx]))
+      )
+      prop_probs$n_games <- dplyr::coalesce(
+        .n_games_existing,
+        suppressWarnings(as.numeric(.rate_lookup$n_games_rate[.rate_idx]))
+      )
+    }
+
     ## Compute P(over) for each prop
     prop_probs$prob_over <- NA_real_
-    for (r in seq_len(nrow(prop_probs))) {
+
+    ## Phase 1: Analytical NegBin CDF for individual stats (Sprint 17).
+    ## Eliminates minutes-uncertainty-induced variance inflation and simulation
+    ## noise.  Markets set lines against expected totals, so the CDF at base
+    ## mu/theta is the appropriate comparison point.
+    .use_analytical <- isTRUE(exists("USE_ANALYTICAL_CDF_PROPS") && USE_ANALYTICAL_CDF_PROPS)
+    if (.use_analytical) {
+      indiv_mask <- prop_probs$stat %in% c("points", "rebounds", "assists") &
+                    prop_probs$player_id %in% names(sim_list)
+      if (any(indiv_mask)) {
+        idx <- which(indiv_mask)
+        lookup <- prop_probs[idx, ] %>%
+          left_join(player_rates %>% dplyr::select(player_id, mu_pts, mu_reb, mu_ast,
+                                                    theta_pts, theta_reb, theta_ast),
+                    by = "player_id")
+        mu_vals <- ifelse(lookup$stat == "points", lookup$mu_pts,
+                    ifelse(lookup$stat == "rebounds", lookup$mu_reb, lookup$mu_ast))
+        th_vals <- ifelse(lookup$stat == "points", lookup$theta_pts,
+                    ifelse(lookup$stat == "rebounds", lookup$theta_reb, lookup$theta_ast))
+        valid <- is.finite(mu_vals) & mu_vals > 0 & is.finite(th_vals) & th_vals > 0 &
+                 is.finite(lookup$line)
+        prop_probs$prob_over[idx[valid]] <- pmax(0.001, pmin(0.999,
+          1 - pnbinom(floor(lookup$line[valid]), mu = mu_vals[valid], size = th_vals[valid])
+        ))
+      }
+    }
+
+    ## Phase 2: Simulation-based P(over) for PRA and any remaining NA rows.
+    for (r in which(is.na(prop_probs$prob_over))) {
       pid  <- prop_probs$player_id[r]
       stat <- prop_probs$stat[r]
       line <- prop_probs$line[r]
@@ -2896,6 +3179,27 @@ simulate_game_nb <- function(player_rates,
       filter(!is.na(prob_over)) %>%
       mutate(prob_under = 1 - prob_over)
 
+    ## Skew diagnostic logging (Sprint 17)
+    if (nrow(prop_probs) > 0) {
+      .skew_summary <- prop_probs %>%
+        group_by(stat) %>%
+        summarise(n = n(),
+                  mean_p_over = mean(prob_over, na.rm = TRUE),
+                  pct_over_fav = mean(prob_over > 0.5, na.rm = TRUE) * 100,
+                  .groups = "drop")
+      for (.si in seq_len(nrow(.skew_summary))) {
+        log_info("Prop skew [%s]: n=%d, mean_p_over=%.3f, pct_over_favored=%.1f%%",
+                 .skew_summary$stat[.si], .skew_summary$n[.si],
+                 .skew_summary$mean_p_over[.si], .skew_summary$pct_over_fav[.si])
+      }
+      ## Sprint 21: raw model P(over) balance diagnostic
+      .raw_mean_po <- mean(prop_probs$prob_over, na.rm = TRUE)
+      if (is.finite(.raw_mean_po) && .raw_mean_po > 0.53) {
+        log_warn("Raw P(over) mean=%.3f > 0.53 — possible over-correction from mu shrinkage",
+                 .raw_mean_po)
+      }
+    }
+
     ## Apply calibration
     prop_probs <- apply_calibration(prop_probs, calibration_method)
 
@@ -2913,15 +3217,7 @@ simulate_game_nb <- function(player_rates,
     prop_probs$prop_side_bias_profile_rows <- suppressWarnings(as.integer(
       if (is.list(prop_side_bias_profile)) prop_side_bias_profile$rows_used %||% NA_integer_ else NA_integer_
     ))
-    prop_probs <- .apply_prop_side_bias_adjustment(
-      prop_df = prop_probs,
-      player_rates = player_rates,
-      profile = prop_side_bias_profile,
-      prob_col = "prob_over_model_for_blend"
-    ) %>%
-      mutate(
-        prob_under_model_for_blend = 1 - prob_over_model_for_blend
-      )
+    ## Sprint 20: Side-bias moved AFTER market blend (was here, now at step [H])
 
     ## Market probabilities Ã¢â‚¬â€ DEVIG before shrinkage.
     ## Raw american_to_probability() includes vig (~4.76% for -110/-110).
@@ -3026,7 +3322,8 @@ simulate_game_nb <- function(player_rates,
         t_frac <- (median_n_games - e_cut) / (l_cut - e_cut)
         early_a * (1 - t_frac) + late_a * t_frac
       }
-      max(0, min(1, base_s + adj))
+      .floor_s <- if (exists("SHRINKAGE_FLOOR") && is.numeric(SHRINKAGE_FLOOR)) SHRINKAGE_FLOOR else 0.0
+      max(.floor_s, min(1, base_s + adj))
     } else {
       SHRINKAGE
     }
@@ -3034,24 +3331,47 @@ simulate_game_nb <- function(player_rates,
              as.integer(median_n_games %||% NA_integer_),
              effective_shrinkage,
              if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE"))) "ON" else "OFF")
-    pending_shrinkage_target <- effective_shrinkage
-    if (exists("RESEARCH_PENDING_SHRINKAGE_ENABLE") &&
-        isTRUE(RESEARCH_PENDING_SHRINKAGE_ENABLE) &&
-        exists("RESEARCH_PENDING_SHRINKAGE_TARGET")) {
-      retrain_health <- if (exists("get_retraining_health", mode = "function")) {
-        tryCatch(get_retraining_health(), error = function(e) list(pending = FALSE, consecutive_skips = 0L))
-      } else {
-        list(pending = FALSE, consecutive_skips = 0L)
-      }
-      if (isTRUE(retrain_health$pending) || suppressWarnings(as.integer(retrain_health$consecutive_skips %||% 0L)) > 0L) {
-        tgt <- suppressWarnings(as.numeric(RESEARCH_PENDING_SHRINKAGE_TARGET))
-        if (is.finite(tgt)) {
-          pending_shrinkage_target <- max(effective_shrinkage, min(1, tgt))
-        }
-      }
+
+    ## =========================================================================
+    ## Sprint 20: RESTRUCTURED PROBABILITY PIPELINE
+    ## Order: [E] Gating cal on raw model → [F] Market blend → [G] Side-bias
+    ##        → [H] Slope recal → [I] EV
+    ## Rationale: mu market shrinkage (step [B]) already incorporates market
+    ## information at the distribution level. Gating calibration should train/apply
+    ## on raw model probs to avoid double-counting market. Market blend is now a
+    ## LIGHT smoothing step (20-40% market, was 55-75%).
+    ## =========================================================================
+
+    ## [E] Gating calibration on RAW model probability (pre-market-blend)
+    if (exists("apply_gating_calibration_vector", mode = "function")) {
+      prop_probs <- prop_probs %>%
+        mutate(
+          prob_over_recal = tryCatch(
+            apply_gating_calibration_vector(
+              pred = prob_over_model_for_blend,
+              stat_type = stat_type,
+              preferred_method = {
+                pm <- if (exists("GATING_CALIBRATION_PREFERRED_METHOD")) {
+                  tolower(trimws(as.character(GATING_CALIBRATION_PREFERRED_METHOD %||% "")))
+                } else {
+                  ""
+                }
+                if (nzchar(pm)) pm else NULL
+              }
+            ),
+            error = function(e) prob_over_model_for_blend
+          ),
+          prob_under_recal = 1 - prob_over_recal
+        )
+    } else {
+      prop_probs <- prop_probs %>%
+        mutate(
+          prob_over_recal = prob_over_model_for_blend,
+          prob_under_recal = prob_under_model_for_blend
+        )
     }
 
-    ## Blend with market (single application of shrinkage, with per-stat offset)
+    ## [F] Market blend: light smoothing using gating-calibrated model prob
     .stat_offsets <- if (exists("SHRINKAGE_STAT_OFFSET") && is.list(SHRINKAGE_STAT_OFFSET)) {
       SHRINKAGE_STAT_OFFSET
     } else {
@@ -3065,70 +3385,68 @@ simulate_game_nb <- function(player_rates,
           numeric(1), USE.NAMES = FALSE
         ))),
         blended_prob_over  = shrink_probability_toward_market(
-          prob_over_model_for_blend,
+          prob_over_recal,
           final_market_prob_over, .eff_shrinkage),
         blended_prob_under = shrink_probability_toward_market(
-          prob_under_model_for_blend,
+          prob_under_recal,
           final_market_prob_under, .eff_shrinkage)
       ) %>%
       dplyr::select(-.eff_shrinkage)
 
-    ## Post-shrinkage gating calibration: calibrate the probabilities that are
-    ## actually published/executed.
-    if (exists("apply_gating_calibration_vector", mode = "function")) {
-      prop_probs <- prop_probs %>%
-        mutate(
-          prob_over_recal = tryCatch(
-            apply_gating_calibration_vector(
-              pred = blended_prob_over,
-              stat_type = stat_type,
-              preferred_method = {
-                pm <- if (exists("GATING_CALIBRATION_PREFERRED_METHOD")) {
-                  tolower(trimws(as.character(GATING_CALIBRATION_PREFERRED_METHOD %||% "")))
-                } else {
-                  ""
-                }
-                if (nzchar(pm)) pm else NULL
-              }
-            ),
-            error = function(e) blended_prob_over
-          ),
-          prob_under_recal = 1 - prob_over_recal
-        )
-    } else {
-      prop_probs <- prop_probs %>%
-        mutate(
-          prob_over_recal = blended_prob_over,
-          prob_under_recal = blended_prob_under
-        )
-    }
-    ## Post-gating slope recalibration (disabled by default; SLOPE_RECAL_ENABLE=FALSE)
+    ## [G] Side-bias correction AFTER market blend (full correction reaches final prob)
+    prop_probs <- .apply_prop_side_bias_adjustment(
+      prop_df = prop_probs,
+      player_rates = player_rates,
+      profile = prop_side_bias_profile,
+      prob_col = "blended_prob_over"
+    ) %>%
+      mutate(
+        blended_prob_under = 1 - blended_prob_over
+      )
+
+    ## Update prob_over_recal to reflect final blended + side-bias-corrected value
+    prop_probs <- prop_probs %>%
+      mutate(
+        prob_over_recal = blended_prob_over,
+        prob_under_recal = blended_prob_under
+      )
+
+    ## [H] Slope recalibration with per-stat mean-shift safety guard
     if (isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE)) {
+      .sr_max_shift <- if (exists("SLOPE_RECAL_MAX_MEAN_SHIFT")) SLOPE_RECAL_MAX_MEAN_SHIFT else 0.03
+      .sr_before <- prop_probs$prob_over_recal
       prop_probs <- prop_probs %>%
         mutate(
-          prob_over_recal = .apply_slope_recalibration(prob_over_recal, stat_type),
+          .prob_over_sr = .apply_slope_recalibration(prob_over_recal, stat_type)
+        )
+      ## Per-stat guard: revert slope recal if mean shift exceeds threshold
+      for (.sr_stat in unique(tolower(trimws(prop_probs$stat_type)))) {
+        .sr_idx <- which(tolower(trimws(prop_probs$stat_type)) == .sr_stat)
+        if (length(.sr_idx) == 0) next
+        .sr_delta <- abs(mean(prop_probs$.prob_over_sr[.sr_idx], na.rm = TRUE) -
+                         mean(.sr_before[.sr_idx], na.rm = TRUE))
+        if (is.finite(.sr_delta) && .sr_delta > .sr_max_shift) {
+          if (exists("log_warn", mode = "function")) {
+            log_warn("Slope recal shifted %s mean by %.4f (> %.4f); reverting for this stat",
+                     .sr_stat, .sr_delta, .sr_max_shift)
+          }
+          prop_probs$.prob_over_sr[.sr_idx] <- .sr_before[.sr_idx]
+        }
+      }
+      prop_probs <- prop_probs %>%
+        mutate(
+          prob_over_recal = .prob_over_sr,
           prob_under_recal = 1 - prob_over_recal
-        )
+        ) %>%
+        dplyr::select(-dplyr::any_of(".prob_over_sr"))
     }
-    if (is.finite(pending_shrinkage_target) &&
-        pending_shrinkage_target > effective_shrinkage &&
-        effective_shrinkage < 1) {
-      extra_weight <- (pending_shrinkage_target - effective_shrinkage) / (1 - effective_shrinkage)
-      extra_weight <- min(max(extra_weight, 0), 1)
-      prop_probs <- prop_probs %>%
-        mutate(
-          prob_over_recal = shrink_probability_toward_market(prob_over_recal, final_market_prob_over, extra_weight),
-          prob_under_recal = 1 - prob_over_recal,
-          research_pending_shrinkage_applied = TRUE,
-          research_pending_shrinkage_target = pending_shrinkage_target
-        )
-    } else {
-      prop_probs <- prop_probs %>%
-        mutate(
-          research_pending_shrinkage_applied = FALSE,
-          research_pending_shrinkage_target = effective_shrinkage
-        )
-    }
+
+    ## Sprint 20: Pending shrinkage removed (redundant with reduced prob-level shrinkage)
+    prop_probs <- prop_probs %>%
+      mutate(
+        research_pending_shrinkage_applied = FALSE,
+        research_pending_shrinkage_target = effective_shrinkage
+      )
 
     ## EV and staking
     prop_probs <- prop_probs %>%
@@ -3155,8 +3473,60 @@ simulate_game_nb <- function(player_rates,
       )
   }
 
+  ## EV balance diagnostic: log over/under counts per stat for skew monitoring
+  if (nrow(prop_probs) > 0 && "stat_type" %in% names(prop_probs) &&
+      exists("log_info", mode = "function")) {
+    .ev_diag <- tryCatch({
+      prop_probs %>%
+        group_by(stat_type) %>%
+        summarise(
+          n_over  = sum(ev_over > 0, na.rm = TRUE),
+          n_under = sum(ev_under > 0, na.rm = TRUE),
+          ratio   = ifelse(n_over > 0, round(n_under / n_over, 2), Inf),
+          .groups = "drop"
+        )
+    }, error = function(e) NULL)
+    if (!is.null(.ev_diag) && nrow(.ev_diag) > 0) {
+      for (.i in seq_len(nrow(.ev_diag))) {
+        log_info("EV balance [%s]: +EV over=%d, +EV under=%d, under/over ratio=%.2f",
+                 .ev_diag$stat_type[.i], .ev_diag$n_over[.i],
+                 .ev_diag$n_under[.i], .ev_diag$ratio[.i])
+      }
+    }
+  }
+
+  ## Sprint 18: Skew diagnostic summary for governance
+  .skew_diag <- tryCatch({
+    if (nrow(prop_probs) > 0 && all(c("ev_over", "ev_under") %in% names(prop_probs))) {
+      .st_col <- if ("stat_type" %in% names(prop_probs)) "stat_type" else "stat"
+      .by_stat <- prop_probs %>%
+        group_by(.stat = tolower(trimws(.data[[.st_col]]))) %>%
+        summarise(
+          n = n(),
+          n_over_ev = sum(ev_over > 0, na.rm = TRUE),
+          n_under_ev = sum(ev_under > 0, na.rm = TRUE),
+          mean_prob_over = mean(prob_over_recal, na.rm = TRUE),
+          .groups = "drop"
+        ) %>%
+        mutate(ratio = ifelse(pmin(n_over_ev, n_under_ev) > 0,
+                              pmax(n_over_ev, n_under_ev) / pmin(n_over_ev, n_under_ev), Inf))
+      list(
+        by_stat = .by_stat,
+        total_n_over_ev = sum(.by_stat$n_over_ev),
+        total_n_under_ev = sum(.by_stat$n_under_ev),
+        total_ratio = {
+          .to <- sum(.by_stat$n_over_ev); .tu <- sum(.by_stat$n_under_ev)
+          if (min(.to, .tu) > 0) max(.to, .tu) / min(.to, .tu) else Inf
+        },
+        overall_mean_prob_over = mean(prop_probs$prob_over_recal, na.rm = TRUE)
+      )
+    } else {
+      list(by_stat = tibble(), total_n_over_ev = 0L, total_n_under_ev = 0L, total_ratio = NA_real_, overall_mean_prob_over = NA_real_)
+    }
+  }, error = function(e) list(by_stat = tibble(), total_n_over_ev = 0L, total_n_under_ev = 0L, total_ratio = NA_real_, overall_mean_prob_over = NA_real_))
+
   log_info("Simulation complete")
-  list(summaries = summaries, prop_probs = prop_probs, sim_list = sim_list)
+  list(summaries = summaries, prop_probs = prop_probs, sim_list = sim_list, skew_diagnostic = .skew_diag)
 }
 
 ## =============================================================================
@@ -3210,11 +3580,12 @@ score_team_markets <- function(game_result,
       summarise(team_projected_minutes = sum(projected_minutes, na.rm = TRUE), .groups = "drop")
     home_team_minutes <- suppressWarnings(as.numeric(mins_tbl$team_projected_minutes[match(home_team, mins_tbl$team)]))
     away_team_minutes <- suppressWarnings(as.numeric(mins_tbl$team_projected_minutes[match(away_team, mins_tbl$team)]))
-    home_scale <- if (is.finite(home_team_minutes) && home_team_minutes > target_team_minutes) target_team_minutes / home_team_minutes else 1.0
-    away_scale <- if (is.finite(away_team_minutes) && away_team_minutes > target_team_minutes) target_team_minutes / away_team_minutes else 1.0
-    home_scale <- pmax(pmin(home_scale, 1.0), 0.5)
-    away_scale <- pmax(pmin(away_scale, 1.0), 0.5)
-    if (home_scale < 0.999 || away_scale < 0.999) {
+    ## Sprint 20: Symmetric normalization — both upscale and downscale toward 240 min
+    home_scale <- if (is.finite(home_team_minutes) && home_team_minutes > 0) target_team_minutes / home_team_minutes else 1.0
+    away_scale <- if (is.finite(away_team_minutes) && away_team_minutes > 0) target_team_minutes / away_team_minutes else 1.0
+    home_scale <- pmax(pmin(home_scale, 1.20), 0.70)
+    away_scale <- pmax(pmin(away_scale, 1.20), 0.70)
+    if (abs(home_scale - 1.0) > 0.001 || abs(away_scale - 1.0) > 0.001) {
       team_minutes_norm_applied <- TRUE
       log_info(
         "Team-market points normalized to 240m budget: %s %.1fm x%.3f | %s %.1fm x%.3f",
@@ -3230,6 +3601,18 @@ score_team_markets <- function(game_result,
   total_pts <- home_points + away_points
   home_win_prob <- mean(margin > 0, na.rm = TRUE)
   away_win_prob <- 1 - home_win_prob
+
+  ## Sprint 20: Analytical Normal CDF for stable team market probabilities.
+  ## Empirical CDF from aggregated player sims produces extreme model probs
+  ## (0.10-0.90) due to compounding player-level errors. Normal CDF using
+  ## simulation means + TEAM_TOTAL_SD is the professional standard.
+  sim_home_mean <- mean(home_points, na.rm = TRUE)
+  sim_away_mean <- mean(away_points, na.rm = TRUE)
+  sim_total_mean <- sim_home_mean + sim_away_mean
+  sim_margin_mean <- sim_home_mean - sim_away_mean
+  team_sd <- if (exists("TEAM_TOTAL_SD") && is.finite(TEAM_TOTAL_SD) && TEAM_TOTAL_SD > 0) TEAM_TOTAL_SD else 12.0
+  ## For margin/team-level: SD of difference or single-team ≈ team_sd / sqrt(2)
+  margin_sd <- team_sd * sqrt(2)  # SD of (home - away) when both ∼ N(mu, team_sd/√2)
 
   tm <- team_markets %>%
     mutate(
@@ -3265,22 +3648,47 @@ score_team_markets <- function(game_result,
     ) %>%
     ungroup()
 
+  ## Sprint 20: Analytical Normal CDF (primary) with empirical fallback
   model_prob <- rep(NA_real_, nrow(tm))
+  model_prob_empirical <- rep(NA_real_, nrow(tm))
   for (r in seq_len(nrow(tm))) {
     mkt <- tm$market_type[r]
     side <- tm$side[r]
     line <- tm$line[r]
 
     if (mkt == "h2h") {
-      if (side == "home") model_prob[r] <- home_win_prob
-      if (side == "away") model_prob[r] <- away_win_prob
+      ## H2H: P(home wins) = P(margin > 0) via Normal CDF
+      model_prob[r] <- if (side == "home") {
+        pnorm(0, mean = sim_margin_mean, sd = margin_sd, lower.tail = FALSE)
+      } else if (side == "away") {
+        pnorm(0, mean = sim_margin_mean, sd = margin_sd, lower.tail = TRUE)
+      } else NA_real_
+      model_prob_empirical[r] <- if (side == "home") home_win_prob else away_win_prob
     } else if (mkt == "spreads") {
-      if (side == "home") model_prob[r] <- mean((home_points + line) > away_points, na.rm = TRUE)
-      if (side == "away") model_prob[r] <- mean((away_points + line) > home_points, na.rm = TRUE)
+      ## Spreads: P(team + spread > opponent) via Normal CDF
+      if (side == "home") {
+        model_prob[r] <- pnorm(0, mean = sim_margin_mean + line, sd = margin_sd, lower.tail = FALSE)
+        model_prob_empirical[r] <- mean((home_points + line) > away_points, na.rm = TRUE)
+      } else if (side == "away") {
+        model_prob[r] <- pnorm(0, mean = -sim_margin_mean + line, sd = margin_sd, lower.tail = FALSE)
+        model_prob_empirical[r] <- mean((away_points + line) > home_points, na.rm = TRUE)
+      }
     } else if (mkt == "totals") {
-      if (grepl("over", side)) model_prob[r] <- mean(total_pts > line, na.rm = TRUE)
-      if (grepl("under", side)) model_prob[r] <- mean(total_pts < line, na.rm = TRUE)
+      ## Totals: P(total > line) via Normal CDF
+      if (grepl("over", side)) {
+        model_prob[r] <- pnorm(line, mean = sim_total_mean, sd = team_sd, lower.tail = FALSE)
+        model_prob_empirical[r] <- mean(total_pts > line, na.rm = TRUE)
+      } else if (grepl("under", side)) {
+        model_prob[r] <- pnorm(line, mean = sim_total_mean, sd = team_sd, lower.tail = TRUE)
+        model_prob_empirical[r] <- mean(total_pts < line, na.rm = TRUE)
+      }
     } else if (mkt == "team_totals") {
+      ## Team totals: P(team score > line) via Normal CDF
+      team_mean <- if (grepl("home", side) || grepl(tolower(home_team), side)) {
+        sim_home_mean
+      } else if (grepl("away", side) || grepl(tolower(away_team), side)) {
+        sim_away_mean
+      } else NA_real_
       team_draws <- if (grepl("home", side) || grepl(tolower(home_team), side)) {
         home_points
       } else if (grepl("away", side) || grepl(tolower(away_team), side)) {
@@ -3288,8 +3696,14 @@ score_team_markets <- function(game_result,
       } else {
         rep(NA_real_, n_sim)
       }
-      if (grepl("over", side)) model_prob[r] <- mean(team_draws > line, na.rm = TRUE)
-      if (grepl("under", side)) model_prob[r] <- mean(team_draws < line, na.rm = TRUE)
+      single_team_sd <- team_sd / sqrt(2)
+      if (grepl("over", side) && is.finite(team_mean)) {
+        model_prob[r] <- pnorm(line, mean = team_mean, sd = single_team_sd, lower.tail = FALSE)
+        model_prob_empirical[r] <- mean(team_draws > line, na.rm = TRUE)
+      } else if (grepl("under", side) && is.finite(team_mean)) {
+        model_prob[r] <- pnorm(line, mean = team_mean, sd = single_team_sd, lower.tail = TRUE)
+        model_prob_empirical[r] <- mean(team_draws < line, na.rm = TRUE)
+      }
     }
   }
 
@@ -3386,31 +3800,7 @@ score_team_markets <- function(game_result,
 ## LIVE IN-GAME SIMULATION
 ## =============================================================================
 
-.parse_clock_seconds <- function(clock_value) {
-  if (is.null(clock_value) || length(clock_value) == 0 || is.na(clock_value)) return(NA_real_)
-  txt <- trimws(as.character(clock_value))
-  if (!nzchar(txt)) return(NA_real_)
-
-  # ISO-8601 style clock from NBA feed (e.g., PT03M12.00S)
-  if (grepl("^PT", txt)) {
-    m <- regmatches(txt, regexpr("[0-9]+(?=M)", txt, perl = TRUE))
-    s <- regmatches(txt, regexpr("[0-9]+(\\.[0-9]+)?(?=S)", txt, perl = TRUE))
-    mm <- suppressWarnings(as.numeric(ifelse(length(m) == 0, NA_character_, m)))
-    ss <- suppressWarnings(as.numeric(ifelse(length(s) == 0, NA_character_, s)))
-    out <- coalesce(mm, 0) * 60 + coalesce(ss, 0)
-    return(as.numeric(out))
-  }
-
-  # MM:SS or M:SS
-  if (grepl("^[0-9]{1,2}:[0-9]{2}", txt)) {
-    parts <- strsplit(txt, ":", fixed = TRUE)[[1]]
-    mm <- suppressWarnings(as.numeric(parts[1]))
-    ss <- suppressWarnings(as.numeric(parts[2]))
-    return(as.numeric(mm * 60 + ss))
-  }
-
-  suppressWarnings(as.numeric(txt))
-}
+## .parse_clock_seconds() defined in R/prop_odds_api.R (shared utility)
 
 live_seconds_remaining <- function(period = NA_integer_,
                                    clock = NA_character_,
@@ -3910,6 +4300,41 @@ simulate_live_game_state <- function(player_rates,
   gs <- as_tibble(game_state)
   if (nrow(gs) == 0) stop("simulate_live_game_state: game_state must have at least one row")
 
+  ## Live path: apply market-informed mu shrinkage (Sprint 18 parity with pregame)
+  if (!is.null(prop_lines) && nrow(prop_lines) > 0 &&
+      exists("MU_MARKET_SHRINKAGE") && is.numeric(MU_MARKET_SHRINKAGE) && MU_MARKET_SHRINKAGE > 0) {
+    .mu_shrink_by_stat <- if (exists("MU_MARKET_SHRINKAGE_BY_STAT") && is.list(MU_MARKET_SHRINKAGE_BY_STAT)) {
+      MU_MARKET_SHRINKAGE_BY_STAT
+    } else {
+      list()
+    }
+    .mu_min_n <- as.integer(get0("MU_MARKET_SHRINKAGE_MIN_N_GAMES") %||% 10L)
+    .mu_lines <- prop_lines %>%
+      mutate(player_id = as.character(player_id),
+             stat = tolower(as.character(stat %||% stat_type))) %>%
+      filter(stat %in% c("points", "rebounds", "assists")) %>%
+      group_by(player_id, stat) %>%
+      summarise(market_line = median(line, na.rm = TRUE), .groups = "drop")
+    for (.mi in seq_len(nrow(player_rates))) {
+      .pid <- player_rates$player_id[.mi]
+      .ng_raw <- if ("n_games" %in% names(player_rates)) player_rates$n_games[.mi] else NA_integer_
+      .ng <- if (is.null(.ng_raw) || length(.ng_raw) == 0 || !is.finite(suppressWarnings(as.numeric(.ng_raw)))) NA_integer_ else suppressWarnings(as.integer(.ng_raw))
+      if (is.na(.ng) || .ng < .mu_min_n) next
+      for (.stat_info in list(
+        list(stat = "points", mu_col = "mu_pts"),
+        list(stat = "rebounds", mu_col = "mu_reb"),
+        list(stat = "assists", mu_col = "mu_ast")
+      )) {
+        .ml_row <- .mu_lines %>% filter(player_id == .pid, stat == .stat_info$stat)
+        if (nrow(.ml_row) == 0 || is.na(.ml_row$market_line[1]) || .ml_row$market_line[1] <= 0) next
+        .mu_shrink_val <- as.numeric(.mu_shrink_by_stat[[.stat_info$stat]] %||% MU_MARKET_SHRINKAGE)
+        .mu_model <- player_rates[[.stat_info$mu_col]][.mi]
+        if (!is.finite(.mu_model) || .mu_model <= 0) next
+        player_rates[[.stat_info$mu_col]][.mi] <- (1 - .mu_shrink_val) * .mu_model + .mu_shrink_val * .ml_row$market_line[1]
+      }
+    }
+  }
+
   period <- suppressWarnings(as.integer(gs$period %||% gs$quarter %||% 1L))
   sec_rem <- live_seconds_remaining(
     period = period,
@@ -4018,8 +4443,9 @@ simulate_live_game_state <- function(player_rates,
         rem_mat[, j] <- 0
       } else if (is.na(theta_vec[j]) || !is.finite(theta_vec[j]) || theta_vec[j] <= 0) {
         ## Fallback: use config theta multiplier to preserve overdispersion
+        ## Use scalar mu_vec[j] (not vector mu_j) for theta estimation
         .theta_mults <- c(MARKET_ANCHOR_THETA_MULT_PTS, MARKET_ANCHOR_THETA_MULT_REB, MARKET_ANCHOR_THETA_MULT_AST)
-        .fb_theta <- mu_j * .theta_mults[min(j, length(.theta_mults))]
+        .fb_theta <- mu_vec[j] * .theta_mults[min(j, length(.theta_mults))]
         if (is.finite(.fb_theta) && .fb_theta > 0) {
           rem_mat[, j] <- qnbinom(u[, j], mu = mu_j, size = .fb_theta)
         } else {
@@ -4080,6 +4506,9 @@ simulate_live_game_state <- function(player_rates,
     prop$seconds_remaining <- sec_rem
     prop$period <- period
 
+    ## Analytical CDF flag for live path (Sprint 17)
+    .use_live_analytical <- isTRUE(exists("USE_ANALYTICAL_CDF_PROPS") && USE_ANALYTICAL_CDF_PROPS)
+
     for (r in seq_len(nrow(prop))) {
       pid <- prop$player_id[r]
       stat <- prop$stat[r]
@@ -4096,6 +4525,28 @@ simulate_live_game_state <- function(player_rates,
         prop$prob_over[r] <- 1.0
       } else if (sec_rem <= 0) {
         prop$prob_over[r] <- ifelse(curr[[1]] > line, 1.0, 0.0)
+      } else if (.use_live_analytical && stat %in% c("points", "rebounds", "assists")) {
+        ## Analytical CDF: P(remaining > line - current)
+        wi <- match(pid, work$player_id)
+        if (!is.na(wi)) {
+          mu_rem_col <- paste0("mu_rem_", substr(stat, 1, 3))
+          th_col <- paste0("theta_", substr(stat, 1, 3))
+          mu_rem <- if (mu_rem_col %in% names(work)) work[[mu_rem_col]][wi] else NA_real_
+          th <- if (th_col %in% names(work)) work[[th_col]][wi] else NA_real_
+          .rem_frac_live <- if (exists("rem_frac") && is.finite(rem_frac)) rem_frac else 0.5
+          th_adj <- if (is.finite(th) && th > 0) pmax(th * pmax(.rem_frac_live, 0.25), 0.25) else NA_real_
+          remaining_needed <- line - curr[[1]]
+          if (is.finite(mu_rem) && mu_rem > 0 && is.finite(th_adj) && th_adj > 0 &&
+              is.finite(remaining_needed) && remaining_needed >= 0) {
+            prop$prob_over[r] <- pmax(0.001, pmin(0.999,
+              1 - pnbinom(floor(remaining_needed), mu = mu_rem, size = th_adj)
+            ))
+          } else {
+            prop$prob_over[r] <- mean(draws > line, na.rm = TRUE)
+          }
+        } else {
+          prop$prob_over[r] <- mean(draws > line, na.rm = TRUE)
+        }
       } else {
         prop$prob_over[r] <- mean(draws > line, na.rm = TRUE)
       }
@@ -4108,6 +4559,48 @@ simulate_live_game_state <- function(player_rates,
         prob_over = pmax(pmin(prob_over, 1), 0),
         prob_over_model_for_blend = prob_over
       )
+
+    if (!is.null(player_rates) &&
+        is.data.frame(player_rates) &&
+        nrow(player_rates) > 0 &&
+        "player_id" %in% names(player_rates)) {
+      .rate_cols_live <- c("player_id")
+      .rename_map_live <- c()
+      if ("projected_minutes" %in% names(player_rates)) {
+        .rate_cols_live <- c(.rate_cols_live, "projected_minutes")
+        .rename_map_live <- c(.rename_map_live, projected_minutes_rate = "projected_minutes")
+      }
+      if ("n_games" %in% names(player_rates)) {
+        .rate_cols_live <- c(.rate_cols_live, "n_games")
+        .rename_map_live <- c(.rename_map_live, n_games_rate = "n_games")
+      }
+      .rate_lookup_live <- player_rates %>%
+        mutate(player_id = as.character(player_id)) %>%
+        dplyr::select(dplyr::any_of(.rate_cols_live)) %>%
+        {if (length(.rename_map_live) > 0) dplyr::rename(., !!!.rename_map_live) else .} %>%
+        dplyr::distinct(player_id, .keep_all = TRUE)
+      if (!"projected_minutes_rate" %in% names(.rate_lookup_live)) .rate_lookup_live$projected_minutes_rate <- NA_real_
+      if (!"n_games_rate" %in% names(.rate_lookup_live)) .rate_lookup_live$n_games_rate <- NA_integer_
+      .rate_idx_live <- match(live_prop_probs$player_id, .rate_lookup_live$player_id)
+      .proj_existing_live <- if ("projected_minutes" %in% names(live_prop_probs)) {
+        suppressWarnings(as.numeric(live_prop_probs$projected_minutes))
+      } else {
+        rep(NA_real_, nrow(live_prop_probs))
+      }
+      .n_games_existing_live <- if ("n_games" %in% names(live_prop_probs)) {
+        suppressWarnings(as.numeric(live_prop_probs$n_games))
+      } else {
+        rep(NA_real_, nrow(live_prop_probs))
+      }
+      live_prop_probs$projected_minutes <- dplyr::coalesce(
+        .proj_existing_live,
+        suppressWarnings(as.numeric(.rate_lookup_live$projected_minutes_rate[.rate_idx_live]))
+      )
+      live_prop_probs$n_games <- dplyr::coalesce(
+        .n_games_existing_live,
+        suppressWarnings(as.numeric(.rate_lookup_live$n_games_rate[.rate_idx_live]))
+      )
+    }
 
     ## Live path: dynamic shrinkage (mirrors pregame path logic)
     .live_median_n_games <- suppressWarnings(
@@ -4130,7 +4623,8 @@ simulate_live_game_state <- function(player_rates,
         t_frac <- (.live_median_n_games - e_cut) / (l_cut - e_cut)
         early_a * (1 - t_frac) + late_a * t_frac
       }
-      max(0, min(1, base_s + adj))
+      .floor_s <- if (exists("SHRINKAGE_FLOOR") && is.numeric(SHRINKAGE_FLOOR)) SHRINKAGE_FLOOR else 0.0
+      max(.floor_s, min(1, base_s + adj))
     } else {
       SHRINKAGE
     }
@@ -4139,12 +4633,30 @@ simulate_live_game_state <- function(player_rates,
              effective_shrinkage,
              if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE"))) "ON" else "OFF")
 
-    live_prop_probs <- .apply_prop_side_bias_adjustment(
-      prop_df = live_prop_probs,
-      player_rates = player_rates,
-      profile = prop_side_bias_profile,
-      prob_col = "prob_over_model_for_blend"
-    )
+    ## =========================================================================
+    ## Sprint 20: RESTRUCTURED LIVE PROBABILITY PIPELINE (mirrors pregame)
+    ## Order: [E] Gating cal on raw model → [F] Market blend → [G] Side-bias → EV
+    ## =========================================================================
+
+    ## [E] Gating calibration on RAW model probability (pre-market-blend)
+    if (nrow(live_prop_probs) > 0 &&
+        exists("apply_gating_calibration_vector", mode = "function")) {
+      live_prop_probs <- live_prop_probs %>%
+        mutate(
+          prob_over_model_for_blend = tryCatch(
+            apply_gating_calibration_vector(
+              pred = prob_over_model_for_blend,
+              stat_type = stat,
+              preferred_method = {
+                pm <- tolower(trimws(as.character(
+                  get0("GATING_CALIBRATION_PREFERRED_METHOD") %||% "")))
+                if (nzchar(pm)) pm else NULL
+              }
+            ),
+            error = function(e) prob_over_model_for_blend
+          )
+        )
+    }
 
     .stat_offsets <- if (exists("SHRINKAGE_STAT_OFFSET") && is.list(SHRINKAGE_STAT_OFFSET)) {
       SHRINKAGE_STAT_OFFSET
@@ -4152,6 +4664,7 @@ simulate_live_game_state <- function(player_rates,
       list()
     }
 
+    ## [F] Market devig + light market blend
     live_prop_probs <- live_prop_probs %>%
       mutate(
         prob_under = 1 - prob_over,
@@ -4175,66 +4688,68 @@ simulate_live_game_state <- function(player_rates,
           numeric(1), USE.NAMES = FALSE
         ))),
         blended_prob_over = shrink_probability_toward_market(prob_over_model_for_blend, market_prob_over, .eff_shrinkage),
-        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, .eff_shrinkage),
-        ev_over = expected_value_units(blended_prob_over, over_odds),
-        ev_under = expected_value_units(blended_prob_under, under_odds),
-        edge_over = blended_prob_over - market_prob_over,
-        edge_under = blended_prob_under - market_prob_under,
-        stake_over = conservative_kelly_stake(blended_prob_over, over_odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
-        stake_under = conservative_kelly_stake(blended_prob_under, under_odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
-        stake_units_over = compute_stake_units(stake_over, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
+        blended_prob_under = shrink_probability_toward_market(prob_under_model_for_blend, market_prob_under, .eff_shrinkage)
+      ) %>%
+      dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair, -.eff_shrinkage)
+
+    ## [G] Side-bias correction AFTER market blend (full correction reaches final)
+    live_prop_probs <- .apply_prop_side_bias_adjustment(
+      prop_df = live_prop_probs,
+      player_rates = player_rates,
+      profile = prop_side_bias_profile,
+      prob_col = "blended_prob_over"
+    ) %>%
+      mutate(
+        blended_prob_under = 1 - blended_prob_over
+      )
+
+    ## Final: set recal = blended (post-side-bias), compute EV/staking
+    live_prop_probs <- live_prop_probs %>%
+      mutate(
+        prob_over_recal = blended_prob_over,
+        prob_under_recal = blended_prob_under,
+        ev_over    = expected_value_units(prob_over_recal,  over_odds),
+        ev_under   = expected_value_units(prob_under_recal, under_odds),
+        edge_over  = prob_over_recal  - market_prob_over,
+        edge_under = prob_under_recal - market_prob_under,
+        stake_over  = conservative_kelly_stake(prob_over_recal,  over_odds,  KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
+        stake_under = conservative_kelly_stake(prob_under_recal, under_odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
+        stake_units_over  = compute_stake_units(stake_over,  if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
         stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
-        stake_usd_over = compute_stake_usd(stake_units_over, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
+        stake_usd_over  = compute_stake_usd(stake_units_over,  if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
         stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
         home_score_current = home_score,
         away_score_current = away_score,
         score_state = sprintf("%s %d - %d %s", away_team, away_score, home_score, home_team),
         clock_state = .format_live_clock_state(period, sec_rem),
         live_type = "player_prop_live"
-      ) %>%
-      dplyr::select(-.raw_over, -.raw_under, -.total_impl, -.has_pair, -.eff_shrinkage)
+      )
 
-    ## Live path: post-shrinkage gating calibration (mirrors pregame path)
-    if (nrow(live_prop_probs) > 0 &&
-        exists("apply_gating_calibration_vector", mode = "function")) {
-      live_prop_probs <- live_prop_probs %>%
-        mutate(
-          prob_over_recal = tryCatch(
-            apply_gating_calibration_vector(
-              pred = blended_prob_over,
-              stat_type = stat,
-              preferred_method = {
-                pm <- tolower(trimws(as.character(
-                  get0("GATING_CALIBRATION_PREFERRED_METHOD") %||% "")))
-                if (nzchar(pm)) pm else NULL
-              }
-            ),
-            error = function(e) blended_prob_over
-          ),
-          prob_under_recal = 1 - prob_over_recal,
-          ev_over    = expected_value_units(prob_over_recal,  over_odds),
-          ev_under   = expected_value_units(prob_under_recal, under_odds),
-          edge_over  = prob_over_recal  - market_prob_over,
-          edge_under = prob_under_recal - market_prob_under,
-          stake_over  = conservative_kelly_stake(prob_over_recal,  over_odds,  KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
-          stake_under = conservative_kelly_stake(prob_under_recal, under_odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
-          stake_units_over  = compute_stake_units(stake_over,  if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
-          stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
-          stake_usd_over  = compute_stake_usd(stake_units_over,  if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
-          stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25)
-        )
-    } else if (nrow(live_prop_probs) > 0) {
-      live_prop_probs <- live_prop_probs %>%
-        mutate(prob_over_recal = blended_prob_over, prob_under_recal = blended_prob_under)
-    }
-
-    ## Live path: post-gating slope recalibration (mirrors pregame path)
+    ## Live path: post-gating slope recalibration with per-stat mean-shift guard
     if (nrow(live_prop_probs) > 0 &&
         isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE) &&
         exists(".apply_slope_recalibration", mode = "function")) {
+      .sr_max_shift_live <- if (exists("SLOPE_RECAL_MAX_MEAN_SHIFT")) SLOPE_RECAL_MAX_MEAN_SHIFT else 0.03
+      .sr_before_live <- live_prop_probs$prob_over_recal
+      .sr_stat_col <- if ("stat" %in% names(live_prop_probs)) "stat" else "stat_type"
+      live_prop_probs <- live_prop_probs %>%
+        mutate(.prob_over_sr = .apply_slope_recalibration(prob_over_recal, .data[[.sr_stat_col]]))
+      for (.sr_stat in unique(tolower(trimws(live_prop_probs[[.sr_stat_col]])))) {
+        .sr_idx <- which(tolower(trimws(live_prop_probs[[.sr_stat_col]])) == .sr_stat)
+        if (length(.sr_idx) == 0) next
+        .sr_delta <- abs(mean(live_prop_probs$.prob_over_sr[.sr_idx], na.rm = TRUE) -
+                         mean(.sr_before_live[.sr_idx], na.rm = TRUE))
+        if (is.finite(.sr_delta) && .sr_delta > .sr_max_shift_live) {
+          if (exists("log_warn", mode = "function")) {
+            log_warn("Live slope recal shifted %s mean by %.4f (> %.4f); reverting",
+                     .sr_stat, .sr_delta, .sr_max_shift_live)
+          }
+          live_prop_probs$.prob_over_sr[.sr_idx] <- .sr_before_live[.sr_idx]
+        }
+      }
       live_prop_probs <- live_prop_probs %>%
         mutate(
-          prob_over_recal  = .apply_slope_recalibration(prob_over_recal, stat),
+          prob_over_recal  = .prob_over_sr,
           prob_under_recal = 1 - prob_over_recal,
           ev_over    = expected_value_units(prob_over_recal,  over_odds),
           ev_under   = expected_value_units(prob_under_recal, under_odds),
@@ -4246,7 +4761,8 @@ simulate_live_game_state <- function(player_rates,
           stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
           stake_usd_over  = compute_stake_usd(stake_units_over,  if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
           stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25)
-        )
+        ) %>%
+        dplyr::select(-dplyr::any_of(".prob_over_sr"))
     }
 
     ## Live prop snapshot logging (opt-in; off by default)

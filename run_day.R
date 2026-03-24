@@ -668,7 +668,10 @@ run_retraining_pipeline <- function(backtest_file, policy = NULL) {
 
   date_col <- .pick_first_existing_col(bt, c("game_date", "date"))
   stat_col <- .pick_first_existing_col(bt, c("stat", "stat_type"))
-  pred_col <- .pick_first_existing_col(bt, c("blended_prob_over", "prob_over_recal", "prob_over_cal", "prob_over"))
+  ## Sprint 20: Train gating calibration on raw model probs (pre-market-blend)
+  ## to prevent double-counting market information. Older backtests may only
+  ## have blended_prob_over; fallback chain preserves backward compatibility.
+  pred_col <- .pick_first_existing_col(bt, c("prob_over_cal", "prob_over", "blended_prob_over", "prob_over_recal"))
   if (is.na(date_col) || is.na(stat_col) || is.na(pred_col) || !"actual_over" %in% names(bt)) {
     out$message <- "Retraining skipped: backtest schema missing required columns."
     return(out)
@@ -1050,11 +1053,6 @@ attempt_backfill_snapshots <- function(end_date,
   if (is.na(sims) || sims < 100L) sims <- if (exists("BACKTEST_TRIALS")) BACKTEST_TRIALS else SIMULATION_COUNT
 
   start_date <- as.Date(end_date) - (lookback_days - 1L)
-  allow_synthetic <- if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC")) {
-    isTRUE(BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC)
-  } else {
-    TRUE
-  }
   ## First, backfill/refresh historical prop caches from configured sources.
   if (exists("backfill_historical_prop_lines", mode = "function")) {
     hist_end <- min(as.Date(end_date), as.Date(Sys.Date() - 1L))
@@ -1070,8 +1068,6 @@ attempt_backfill_snapshots <- function(end_date,
           end_date = hist_end,
           cache_dir = cache_dir,
           source_order = hist_sources,
-          replace_synthetic = if (exists("HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC")) isTRUE(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) else TRUE,
-          allow_synthetic = allow_synthetic,
           rate_limit_seconds = if (exists("HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS")) suppressWarnings(as.numeric(HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS)) else 0
         ),
         error = function(e) {
@@ -1100,11 +1096,6 @@ attempt_backfill_snapshots <- function(end_date,
     pattern = "^prop_lines_\\d{4}-\\d{2}-\\d{2}\\.rds$",
     date_regex = "^prop_lines_(\\d{4}-\\d{2}-\\d{2})\\.rds$"
   )
-  ## Synthetic prop generation is DISABLED.
-  ## All data must come from real API/scraping sources.
-  if (FALSE) {
-  }
-
   candidate_dates <- sort(unique(cache_dates[cache_dates >= start_date & cache_dates <= as.Date(end_date)]), decreasing = TRUE)
   if (length(candidate_dates) == 0L) {
     out$message <- "Backfill skipped: no cached prop dates available in lookback window."

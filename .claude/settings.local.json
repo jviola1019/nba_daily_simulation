@@ -1,7 +1,10 @@
 {
   "permissions": {
     "allow": [
-      "Bash(curl:*)"
+      "Bash(curl:*)",
+      "Bash(wc -l /c/Users/jviol/Downloads/nba/backtest/candidateA_mid/*.csv)",
+      "Bash(sed 's/.*prop_lines_//')",
+      "Bash(sed 's/.csv//')"
     ]
   }
 }

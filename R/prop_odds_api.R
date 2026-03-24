@@ -3671,8 +3671,6 @@ backfill_historical_prop_lines <- function(start_date,
                                            end_date,
                                            cache_dir = file.path("data", "cache"),
                                            source_order = if (exists("HISTORICAL_PROP_SOURCES")) HISTORICAL_PROP_SOURCES else c("bettingpros_scrape", "odds_api_archive", "rotowire_scrape"),
-                                           replace_synthetic = if (exists("HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC")) isTRUE(HISTORICAL_PROP_BACKFILL_REPLACE_SYNTHETIC) else TRUE,
-                                           allow_synthetic = if (exists("HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC")) isTRUE(HISTORICAL_PROP_BACKFILL_ALLOW_SYNTHETIC) else FALSE,
                                            rate_limit_seconds = if (exists("HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS")) suppressWarnings(as.numeric(HISTORICAL_PROP_BACKFILL_RATE_LIMIT_SECONDS)) else 0) {
   start_date <- as.Date(start_date)
   end_date <- as.Date(end_date)
@@ -3708,12 +3706,10 @@ backfill_historical_prop_lines <- function(start_date,
     } else {
       character(0)
     }
-    is_existing_synth_only <- length(existing_source) > 0 && all(existing_source %in% c("synthetic_historical", "synthetic"))
-
-    if (existing_n > 0 && (!is_existing_synth_only || !replace_synthetic)) {
+    if (existing_n > 0) {
       out_rows[[length(out_rows) + 1L]] <- tibble(
         date = d,
-        status = ifelse(is_existing_synth_only, "kept_existing_synthetic", "kept_existing_real"),
+        status = "kept_existing_real",
         source = if (length(existing_source) > 0) paste(existing_source, collapse = "|") else NA_character_,
         rows = as.integer(existing_n),
         cache_file = cache_file
@@ -3724,7 +3720,6 @@ backfill_historical_prop_lines <- function(start_date,
     selected <- NA_character_
     result <- NULL
     for (src in tolower(as.character(source_order))) {
-      if (identical(src, "synthetic_historical") && !allow_synthetic) next
       result <- tryCatch({
         if (identical(src, "odds_api_archive")) {
           load_prop_odds_from_odds_api_archive(d)
@@ -3742,15 +3737,6 @@ backfill_historical_prop_lines <- function(start_date,
           load_prop_odds_from_csv(d)
         } else if (identical(src, "draftkings_scrape")) {
           scrape_prop_lines_dk(d)
-        } else if (identical(src, "synthetic_historical")) {
-          if (!exists("generate_synthetic_prop_lines", mode = "function") || !exists("provider_fetch_player_logs", mode = "function")) {
-            NULL
-          } else {
-            rolling_n <- if (exists("SYNTHETIC_HISTORICAL_ROLLING_GAMES")) as.integer(SYNTHETIC_HISTORICAL_ROLLING_GAMES) else 10L
-            logs <- tryCatch(provider_fetch_player_logs(d - rolling_n * 3L, d), error = function(e) list(data = tibble()))
-            logs_df <- if (is.data.frame(logs)) logs else (logs$data %||% tibble())
-            if (nrow(logs_df) > 0) generate_synthetic_prop_lines(d, logs_df) else NULL
-          }
         } else {
           NULL
         }
@@ -3839,7 +3825,7 @@ scrape_prop_lines <- function(book = "DraftKings",
   } else {
     c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
   }
-  ## Only real sources allowed — no synthetic or snapshot_archive
+  ## Only real sources allowed — no snapshot_archive
   real_sources <- c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "odds_api_archive", "prop_odds_api", "sportsdataio_api")
   source_order <- source_order[source_order %in% real_sources]
   if (length(source_order) == 0) source_order <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
@@ -4065,42 +4051,6 @@ scrape_prop_lines <- function(book = "DraftKings",
       }
     }
 
-    if (identical(src, "synthetic_historical")) {
-      synth_enabled <- if (exists("SYNTHETIC_HISTORICAL_ENABLED")) isTRUE(SYNTHETIC_HISTORICAL_ENABLED) else TRUE
-      if (!synth_enabled) {
-        add_attempt(src, "disabled", 0L, "SYNTHETIC_HISTORICAL_ENABLED=FALSE")
-        next
-      }
-      if (is.na(date) || date >= as.Date(Sys.Date())) {
-        add_attempt(src, "skipped_non_historical", 0L, "synthetic disabled for current/future dates")
-        next
-      }
-      if (!exists("generate_synthetic_prop_lines", mode = "function")) {
-        add_attempt(src, "unavailable", 0L, "provider_synthetic_history.R not sourced")
-        next
-      }
-      log_info("Trying synthetic historical fallback for %s...", date)
-      synth_rows <- tryCatch({
-        logs <- if (exists("provider_fetch_player_logs", mode = "function")) {
-          rolling_n <- if (exists("SYNTHETIC_HISTORICAL_ROLLING_GAMES")) as.integer(SYNTHETIC_HISTORICAL_ROLLING_GAMES) else 10L
-          res <- provider_fetch_player_logs(as.Date(date) - rolling_n * 3L, as.Date(date))
-          if (is.data.frame(res)) res else (res$data %||% tibble())
-        } else {
-          tibble()
-        }
-        if (nrow(logs) > 0) generate_synthetic_prop_lines(date, logs) else NULL
-      }, error = function(e) {
-        log_warn("Synthetic historical fallback failed: %s", conditionMessage(e))
-        NULL
-      })
-      synth_n <- if (!is.null(synth_rows)) nrow(synth_rows) else 0L
-      add_attempt(src, ifelse(synth_n > 0, "ok", "no_rows"), synth_n, NA_character_)
-      if (!is.null(synth_rows) && synth_n > 0) {
-        result <- synth_rows
-        selected_source <- src
-        break
-      }
-    }
   }
 
   attempts_tbl <- if (length(attempt_rows) > 0) bind_rows(attempt_rows) else tibble(

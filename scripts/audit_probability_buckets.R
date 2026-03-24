@@ -12,6 +12,8 @@ suppressPackageStartupMessages({
   library(tidyr)
 })
 
+source(file.path("R", "eval_utils.R"))
+
 cat("═══════════════════════════════════════════════════════════\n")
 cat("  Probability-Bucketed Calibration Analysis\n")
 cat("═══════════════════════════════════════════════════════════\n\n")
@@ -65,7 +67,7 @@ results <- bt %>%
     actual_over_rate = mean(actual_over, na.rm = TRUE),
     calibration_error = actual_over_rate - mean_predicted,
     abs_cal_error = abs(calibration_error),
-    brier = mean((.data[[prob_col]] - actual_over)^2, na.rm = TRUE),
+    brier = brier(.data[[prob_col]], actual_over),
     .groups = "drop"
   ) %>%
   arrange(stat_type_clean, prob_bucket)

@@ -28,6 +28,29 @@ metric_brier <- function(pred, actual) {
   mean((p - y)^2, na.rm = TRUE)
 }
 
+## Brier Skill Score: BSS = 1 - Brier_model / Brier_ref.
+## ref_pred = NULL uses climatology (base rate) as reference.
+## BSS > 0 means model beats reference; BSS = 0 means equivalent.
+metric_bss <- function(pred, actual, ref_pred = NULL) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  p <- p[ok]; y <- y[ok]
+  if (length(p) == 0) return(NA_real_)
+
+  brier_model <- mean((p - y)^2)
+  if (is.null(ref_pred)) {
+    ## Climatology reference: predict base rate for every obs
+    base_rate <- mean(y)
+    brier_ref <- mean((base_rate - y)^2)
+  } else {
+    ref_p <- clamp_prob_eval(ref_pred)[ok]
+    brier_ref <- mean((ref_p - y)^2, na.rm = TRUE)
+  }
+  if (!is.finite(brier_ref) || brier_ref <= 0) return(NA_real_)
+  1 - brier_model / brier_ref
+}
+
 metric_ece <- function(pred, actual, n_bins = 10L) {
   p <- clamp_prob_eval(pred)
   y <- as.numeric(actual)

@@ -12,77 +12,19 @@ if (file.exists(file.path("R", "probability_contract.R"))) {
   tryCatch(source(file.path("R", "probability_contract.R")), error = function(e) invisible(NULL))
 }
 
-clamp_prob <- function(p, eps = 1e-6) {
-  p <- suppressWarnings(as.numeric(p))
-  p[!is.finite(p)] <- NA_real_
-  pmin(pmax(p, eps), 1 - eps)
-}
-
-odds_to_prob <- function(odds) {
-  o <- suppressWarnings(as.numeric(odds))
-  out <- rep(NA_real_, length(o))
-  neg <- !is.na(o) & o < 0
-  pos <- !is.na(o) & o > 0
-  out[neg] <- abs(o[neg]) / (abs(o[neg]) + 100)
-  out[pos] <- 100 / (o[pos] + 100)
-  out
-}
-
-logloss <- function(p, y) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y)
-  if (!any(ok)) return(NA_real_)
-  -mean(y[ok] * log(p[ok]) + (1 - y[ok]) * log(1 - p[ok]))
-}
-
-brier <- function(p, y) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y)
-  if (!any(ok)) return(NA_real_)
-  mean((p[ok] - y[ok])^2)
-}
-
-ece <- function(p, y, n_bins = 10L) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y)
-  p <- p[ok]
-  y <- y[ok]
-  if (length(p) == 0L) return(NA_real_)
-  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1L), include.lowest = TRUE, labels = FALSE)
-  sum(sapply(seq_len(n_bins), function(b) {
-    idx <- which(bins == b)
-    if (length(idx) == 0L) return(0)
-    (length(idx) / length(p)) * abs(mean(p[idx]) - mean(y[idx]))
-  }))
-}
-
-auc_roc <- function(p, y) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
-  p <- p[ok]
-  y <- y[ok]
-  n_pos <- sum(y == 1)
-  n_neg <- sum(y == 0)
-  if (length(p) < 2L || n_pos == 0L || n_neg == 0L) return(NA_real_)
-  r <- rank(p, ties.method = "average")
-  (sum(r[y == 1]) - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
-}
-
-calibration_fit <- function(p, y) {
-  p <- clamp_prob(p)
-  y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1)
-  p <- p[ok]
-  y <- y[ok]
-  if (length(p) < 25L || length(unique(y)) < 2L) return(list(slope = NA_real_, intercept = NA_real_))
-  fit <- tryCatch(suppressWarnings(stats::glm(y ~ qlogis(p), family = stats::binomial())), error = function(e) NULL)
-  if (is.null(fit)) return(list(slope = NA_real_, intercept = NA_real_))
-  co <- suppressWarnings(stats::coef(fit))
-  list(intercept = suppressWarnings(as.numeric(co[[1]] %||% NA_real_)), slope = suppressWarnings(as.numeric(co[[2]] %||% NA_real_)))
+## Sprint 21: source shared metric functions instead of inline defs
+if (file.exists(file.path("R", "eval_utils.R"))) {
+  source(file.path("R", "eval_utils.R"))
+} else {
+  ## Fallback inline defs when sourced from test harness outside project root
+  clamp_prob <- function(p, eps = 1e-6) { p <- suppressWarnings(as.numeric(p)); p[!is.finite(p)] <- NA_real_; pmin(pmax(p, eps), 1 - eps) }
+  clamp_p <- clamp_prob
+  odds_to_prob <- function(odds) { o <- suppressWarnings(as.numeric(odds)); out <- rep(NA_real_, length(o)); neg <- !is.na(o) & o < 0; pos <- !is.na(o) & o > 0; out[neg] <- abs(o[neg]) / (abs(o[neg]) + 100); out[pos] <- 100 / (o[pos] + 100); out }
+  logloss <- function(p, y) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y); if (!any(ok)) return(NA_real_); -mean(y[ok] * log(p[ok]) + (1 - y[ok]) * log(1 - p[ok])) }
+  brier <- function(p, y) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y); if (!any(ok)) return(NA_real_); mean((p[ok] - y[ok])^2) }
+  ece <- function(p, y, n_bins = 10L) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y); p <- p[ok]; y <- y[ok]; if (length(p) == 0L) return(NA_real_); bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1L), include.lowest = TRUE, labels = FALSE); sum(sapply(seq_len(n_bins), function(b) { idx <- which(bins == b); if (length(idx) == 0L) return(0); (length(idx) / length(p)) * abs(mean(p[idx]) - mean(y[idx])) })) }
+  auc_roc <- function(p, y) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1); p <- p[ok]; y <- y[ok]; n_pos <- sum(y == 1); n_neg <- sum(y == 0); if (length(p) < 2L || n_pos == 0L || n_neg == 0L) return(NA_real_); r <- rank(p, ties.method = "average"); (sum(r[y == 1]) - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg) }
+  calibration_fit <- function(p, y) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1); p <- p[ok]; y <- y[ok]; if (length(p) < 25L || length(unique(y)) < 2L) return(list(slope = NA_real_, intercept = NA_real_)); fit <- tryCatch(suppressWarnings(stats::glm(y ~ qlogis(p), family = stats::binomial())), error = function(e) NULL); if (is.null(fit)) return(list(slope = NA_real_, intercept = NA_real_)); co <- suppressWarnings(stats::coef(fit)); list(intercept = suppressWarnings(as.numeric(co[[1]])), slope = suppressWarnings(as.numeric(co[[2]]))) }
 }
 
 binom_directional <- function(p, y) {

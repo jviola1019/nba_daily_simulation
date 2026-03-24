@@ -1,84 +1,89 @@
-player_name,team,stat,line,over_odds,under_odds,sportsbook
-Trae Young,ATL,points,26.5,-115,-105,DraftKings
-Trae Young,ATL,assists,10.5,-110,-110,DraftKings
-Trae Young,ATL,rebounds,3.5,-130,+110,DraftKings
-LaMelo Ball,CHA,points,23.5,-110,-110,DraftKings
-LaMelo Ball,CHA,assists,7.5,+100,-120,DraftKings
-LaMelo Ball,CHA,rebounds,5.5,-105,-115,DraftKings
-Donovan Mitchell,CLE,points,24.5,-110,-110,DraftKings
-Donovan Mitchell,CLE,assists,4.5,-120,+100,DraftKings
-Darius Garland,CLE,rebounds,3.5,-125,+105,DraftKings
-Darius Garland,CLE,points,21.5,-110,-110,DraftKings
-Giannis Antetokounmpo,MIL,points,31.5,-110,-110,DraftKings
-Giannis Antetokounmpo,MIL,rebounds,11.5,-115,-105,DraftKings
-Giannis Antetokounmpo,MIL,assists,6.5,-105,-115,DraftKings
-Paolo Banchero,ORL,points,22.5,-110,-110,DraftKings
-Paolo Banchero,ORL,rebounds,6.5,-120,+100,DraftKings
-Franz Wagner,ORL,points,21.5,-115,-105,DraftKings
-Jayson Tatum,BOS,points,27.5,-110,-110,DraftKings
-Jayson Tatum,BOS,rebounds,8.5,-110,-110,DraftKings
-Jayson Tatum,BOS,assists,5.5,-115,-105,DraftKings
-Jaylen Brown,BOS,points,23.5,-110,-110,DraftKings
-Zach LaVine,CHI,points,22.5,-115,-105,DraftKings
-Tyrese Haliburton,IND,points,20.5,-110,-110,DraftKings
-Tyrese Haliburton,IND,assists,10.5,-120,+100,DraftKings
-Pascal Siakam,IND,points,21.5,-105,-115,DraftKings
-Pascal Siakam,IND,rebounds,6.5,-110,-110,DraftKings
-Cam Thomas,BKN,points,24.5,-110,-110,DraftKings
-Jalen Brunson,NYK,points,25.5,-110,-110,DraftKings
-Jalen Brunson,NYK,assists,7.5,-105,-115,DraftKings
-Karl-Anthony Towns,NYK,points,24.5,-115,-105,DraftKings
-Karl-Anthony Towns,NYK,rebounds,11.5,-110,-110,DraftKings
-Joel Embiid,PHI,points,27.5,-110,-110,DraftKings
-Joel Embiid,PHI,rebounds,10.5,-115,-105,DraftKings
-Tyrese Maxey,PHI,points,25.5,-110,-110,DraftKings
-Tyrese Maxey,PHI,assists,5.5,+100,-120,DraftKings
-Scottie Barnes,TOR,points,20.5,-110,-110,DraftKings
-Scottie Barnes,TOR,rebounds,7.5,-105,-115,DraftKings
-Cade Cunningham,DET,points,23.5,-110,-110,DraftKings
-Cade Cunningham,DET,assists,9.5,-115,-105,DraftKings
-James Harden,LAC,points,20.5,-110,-110,DraftKings
-James Harden,LAC,assists,8.5,-110,-110,DraftKings
-Norman Powell,LAC,points,23.5,-105,-115,DraftKings
-Alperen Sengun,HOU,points,18.5,-110,-110,DraftKings
-Alperen Sengun,HOU,rebounds,9.5,-115,-105,DraftKings
-Jalen Green,HOU,points,22.5,-110,-110,DraftKings
-Anthony Edwards,MIN,points,26.5,-110,-110,DraftKings
-Anthony Edwards,MIN,rebounds,5.5,-115,-105,DraftKings
-Anthony Edwards,MIN,assists,4.5,-120,+100,DraftKings
-Julius Randle,MIN,points,20.5,-105,-115,DraftKings
-Anfernee Simons,POR,points,22.5,-115,-105,DraftKings
-Brandon Ingram,NOP,points,23.5,-110,-110,DraftKings
-Brandon Ingram,NOP,rebounds,5.5,+100,-120,DraftKings
-Zion Williamson,NOP,points,22.5,-115,-105,DraftKings
-CJ McCollum,NOP,points,18.5,-110,-110,DraftKings
-Ja Morant,MEM,points,24.5,-110,-110,DraftKings
-Ja Morant,MEM,assists,8.5,-105,-115,DraftKings
-Jaren Jackson Jr.,MEM,points,21.5,-110,-110,DraftKings
-Jaren Jackson Jr.,MEM,rebounds,6.5,-120,+100,DraftKings
-Nikola Jokic,DEN,points,26.5,-115,-105,DraftKings
-Nikola Jokic,DEN,rebounds,12.5,-110,-110,DraftKings
-Nikola Jokic,DEN,assists,9.5,-105,-115,DraftKings
-Jamal Murray,DEN,points,21.5,-110,-110,DraftKings
-Shai Gilgeous-Alexander,OKC,points,31.5,-110,-110,DraftKings
-Shai Gilgeous-Alexander,OKC,assists,6.5,-115,-105,DraftKings
-Jalen Williams,OKC,points,21.5,-110,-110,DraftKings
-Chet Holmgren,OKC,rebounds,8.5,-110,-110,DraftKings
-Devin Booker,PHX,points,26.5,-110,-110,DraftKings
-Devin Booker,PHX,assists,6.5,-115,-105,DraftKings
-Kevin Durant,PHX,points,27.5,-115,-105,DraftKings
-Kevin Durant,PHX,rebounds,6.5,-105,-115,DraftKings
-De'Aaron Fox,SAC,points,26.5,-110,-110,DraftKings
-De'Aaron Fox,SAC,assists,6.5,-115,-105,DraftKings
-Domantas Sabonis,SAC,points,19.5,-110,-110,DraftKings
-Domantas Sabonis,SAC,rebounds,13.5,-105,-115,DraftKings
-Lauri Markkanen,UTA,points,22.5,-110,-110,DraftKings
-Victor Wembanyama,SAS,points,23.5,-110,-110,DraftKings
-Victor Wembanyama,SAS,rebounds,10.5,-115,-105,DraftKings
-Victor Wembanyama,SAS,assists,3.5,-110,-110,DraftKings
-Stephen Curry,GSW,points,25.5,-110,-110,DraftKings
-Stephen Curry,GSW,assists,6.5,-105,-115,DraftKings
-Andrew Wiggins,GSW,points,17.5,-110,-110,DraftKings
-Bam Adebayo,MIA,points,18.5,-110,-110,DraftKings
-Bam Adebayo,MIA,rebounds,10.5,-115,-105,DraftKings
-Tyler Herro,MIA,points,23.5,-110,-110,DraftKings
+"date","game_date","event_id","game_id","commence_time_utc","home_team","away_team","player_id","player_name","team","stat","line","over_odds","under_odds","sportsbook","bookmaker","last_update_utc","timestamp_missing","age_minutes","source"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6364","Kobe Sanders","LAC","points",5.5,-110,-116,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6364","Kobe Sanders","LAC","points",5.5,-110,-116,"DraftKings","DraftKings","2026-02-12T01:01:39Z",FALSE,57805.0166624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5458","Bennedict Mathurin","LAC","points",12.5,-127,100,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5458","Bennedict Mathurin","LAC","points",12.5,-127,100,"DraftKings","DraftKings","2026-02-12T01:01:42Z",FALSE,57804.9666624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5482","Jabari Smith Jr.","HOU","points",13.5,-118,-108,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5482","Jabari Smith Jr.","HOU","points",13.5,-118,-108,"DraftKings","DraftKings","2026-02-12T01:01:44Z",FALSE,57804.9333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3330","John Collins","LAC","points",14.5,-111,-115,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3330","John Collins","LAC","points",14.5,-111,-115,"DraftKings","DraftKings","2026-02-12T01:01:45Z",FALSE,57804.9166624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5384","Alperen Sengun","HOU","points",18.5,-112,-114,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5384","Alperen Sengun","HOU","points",18.5,-112,-114,"DraftKings","DraftKings","2026-02-12T01:01:47Z",FALSE,57804.8833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2435","Kawhi Leonard","LAC","points",26.5,-115,-111,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2435","Kawhi Leonard","LAC","points",26.5,-115,-111,"DraftKings","DraftKings","2026-02-12T01:01:48Z",FALSE,57804.8666624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5528","Tari Eason","HOU","points",11.5,-102,-124,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5528","Tari Eason","HOU","points",11.5,-102,-124,"DraftKings","DraftKings","2026-02-12T01:02:09Z",FALSE,57804.5166624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3511","Josh Okogie","HOU","points",5.5,-128,100,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3511","Josh Okogie","HOU","points",5.5,-128,100,"DraftKings","DraftKings","2026-02-12T00:28:41Z",FALSE,57837.9833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6158","Reed Sheppard","HOU","points",11.5,-118,-108,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6158","Reed Sheppard","HOU","points",11.5,-118,-108,"DraftKings","DraftKings","2026-02-12T01:01:51Z",FALSE,57804.8166624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2331","Kevin Durant","HOU","points",24.5,-106,-120,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2331","Kevin Durant","HOU","points",24.5,-106,-120,"DraftKings","DraftKings","2026-02-12T01:01:52Z",FALSE,57804.7999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6358","Yanic Konan Niederhauser","LAC","points",5.5,-105,-121,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6358","Yanic Konan Niederhauser","LAC","points",5.5,-105,-121,"DraftKings","DraftKings","2026-02-12T01:01:53Z",FALSE,57804.7833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2286","Brook Lopez","LAC","points",8.5,-107,-119,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:50Z",FALSE,2.83332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2286","Brook Lopez","LAC","points",8.5,-107,-119,"DraftKings","DraftKings","2026-02-12T01:01:56Z",FALSE,57804.7333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2906","Clint Capela","HOU","points",3.5,-129,101,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:51Z",FALSE,2.8166624824206,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2906","Clint Capela","HOU","points",3.5,-129,101,"DraftKings","DraftKings","2026-02-12T01:02:04Z",FALSE,57804.5999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5980","Amen Thompson","HOU","points",14.5,-121,-105,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:51Z",FALSE,2.8166624824206,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5980","Amen Thompson","HOU","points",14.5,-121,-105,"DraftKings","DraftKings","2026-02-12T01:02:05Z",FALSE,57804.5833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3285","Derrick Jones Jr.","LAC","points",8.5,-106,-121,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:51Z",FALSE,2.8166624824206,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3285","Derrick Jones Jr.","LAC","points",8.5,-106,-121,"DraftKings","DraftKings","2026-02-12T01:02:10Z",FALSE,57804.4999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3169","Kris Dunn","LAC","points",7.5,-110,-116,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:23:51Z",FALSE,2.8166624824206,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3169","Kris Dunn","LAC","points",7.5,-110,-116,"DraftKings","DraftKings","2026-02-12T01:02:23Z",FALSE,57804.2833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6358","Yanic Konan Niederhauser","LAC","rebounds",3.5,-136,103,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6358","Yanic Konan Niederhauser","LAC","rebounds",3.5,-136,103,"DraftKings","DraftKings","2026-02-12T01:01:37Z",FALSE,57805.0499958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2435","Kawhi Leonard","LAC","rebounds",6.5,111,-146,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2435","Kawhi Leonard","LAC","rebounds",6.5,111,-146,"DraftKings","DraftKings","2026-02-12T01:01:39Z",FALSE,57805.0166624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2286","Brook Lopez","LAC","rebounds",3.5,-104,-127,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2286","Brook Lopez","LAC","rebounds",3.5,-104,-127,"DraftKings","DraftKings","2026-02-12T01:01:44Z",FALSE,57804.9333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2331","Kevin Durant","HOU","rebounds",4.5,-138,105,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2331","Kevin Durant","HOU","rebounds",4.5,-138,105,"DraftKings","DraftKings","2026-02-12T01:01:49Z",FALSE,57804.8499958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2906","Clint Capela","HOU","rebounds",4.5,-107,-123,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2906","Clint Capela","HOU","rebounds",4.5,-107,-123,"DraftKings","DraftKings","2026-02-12T01:01:50Z",FALSE,57804.8333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3169","Kris Dunn","LAC","rebounds",2.5,-157,119,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3169","Kris Dunn","LAC","rebounds",2.5,-157,119,"DraftKings","DraftKings","2026-02-12T01:01:52Z",FALSE,57804.7999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6364","Kobe Sanders","LAC","rebounds",2.5,112,-147,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6364","Kobe Sanders","LAC","rebounds",2.5,112,-147,"DraftKings","DraftKings","2026-02-12T01:01:58Z",FALSE,57804.6999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5384","Alperen Sengun","HOU","rebounds",9.5,107,-141,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5384","Alperen Sengun","HOU","rebounds",9.5,107,-141,"DraftKings","DraftKings","2026-02-12T01:01:59Z",FALSE,57804.6833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3330","John Collins","LAC","rebounds",5.5,-130,-102,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3330","John Collins","LAC","rebounds",5.5,-130,-102,"DraftKings","DraftKings","2026-02-12T01:02:00Z",FALSE,57804.6666624824,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3285","Derrick Jones Jr.","LAC","rebounds",2.5,-162,123,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3285","Derrick Jones Jr.","LAC","rebounds",2.5,-162,123,"DraftKings","DraftKings","2026-02-12T01:02:02Z",FALSE,57804.6333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5482","Jabari Smith Jr.","HOU","rebounds",6.5,-108,-121,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5482","Jabari Smith Jr.","HOU","rebounds",6.5,-108,-121,"DraftKings","DraftKings","2026-02-12T01:02:05Z",FALSE,57804.5833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5980","Amen Thompson","HOU","rebounds",6.5,-119,-110,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:58Z",FALSE,1.69999581575394,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5980","Amen Thompson","HOU","rebounds",6.5,-119,-110,"DraftKings","DraftKings","2026-02-12T01:02:08Z",FALSE,57804.5333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6158","Reed Sheppard","HOU","rebounds",2.5,111,-146,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:59Z",FALSE,1.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6158","Reed Sheppard","HOU","rebounds",2.5,111,-146,"DraftKings","DraftKings","2026-02-12T01:02:17Z",FALSE,57804.3833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5458","Bennedict Mathurin","LAC","rebounds",3.5,-156,118,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:59Z",FALSE,1.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5458","Bennedict Mathurin","LAC","rebounds",3.5,-156,118,"DraftKings","DraftKings","2026-02-12T01:02:17Z",FALSE,57804.3833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3511","Josh Okogie","HOU","rebounds",2.5,-154,117,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:59Z",FALSE,1.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3511","Josh Okogie","HOU","rebounds",2.5,-154,117,"DraftKings","DraftKings","2026-02-12T00:28:41Z",FALSE,57837.9833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5528","Tari Eason","HOU","rebounds",5.5,-141,107,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:24:59Z",FALSE,1.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5528","Tari Eason","HOU","rebounds",5.5,-141,107,"DraftKings","DraftKings","2026-02-12T01:02:11Z",FALSE,57804.4833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3330","John Collins","LAC","assists",1.5,145,-193,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:58Z",FALSE,0.699995815753937,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3330","John Collins","LAC","assists",1.5,145,-193,"DraftKings","DraftKings","2026-02-12T01:01:40Z",FALSE,57804.9999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2435","Kawhi Leonard","LAC","assists",4.5,107,-141,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:58Z",FALSE,0.699995815753937,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2435","Kawhi Leonard","LAC","assists",4.5,107,-141,"DraftKings","DraftKings","2026-02-12T01:01:41Z",FALSE,57804.9833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2286","Brook Lopez","LAC","assists",1.5,-111,-118,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:58Z",FALSE,0.699995815753937,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2286","Brook Lopez","LAC","assists",1.5,-111,-118,"DraftKings","DraftKings","2026-02-12T01:01:47Z",FALSE,57804.8833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5482","Jabari Smith Jr.","HOU","assists",1.5,-114,-115,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5482","Jabari Smith Jr.","HOU","assists",1.5,-114,-115,"DraftKings","DraftKings","2026-02-12T01:01:53Z",FALSE,57804.7833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3169","Kris Dunn","LAC","assists",4.5,-119,-111,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","3169","Kris Dunn","LAC","assists",4.5,-119,-111,"DraftKings","DraftKings","2026-02-12T01:01:55Z",FALSE,57804.7499958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5528","Tari Eason","HOU","assists",1.5,132,-174,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5528","Tari Eason","HOU","assists",1.5,132,-174,"DraftKings","DraftKings","2026-02-12T01:02:13Z",FALSE,57804.4499958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5980","Amen Thompson","HOU","assists",5.5,108,-143,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5980","Amen Thompson","HOU","assists",5.5,108,-143,"DraftKings","DraftKings","2026-02-12T01:01:58Z",FALSE,57804.6999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5384","Alperen Sengun","HOU","assists",6.5,119,-156,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5384","Alperen Sengun","HOU","assists",6.5,119,-156,"DraftKings","DraftKings","2026-02-12T01:02:08Z",FALSE,57804.5333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6158","Reed Sheppard","HOU","assists",2.5,-127,-104,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6158","Reed Sheppard","HOU","assists",2.5,-127,-104,"DraftKings","DraftKings","2026-02-12T01:02:10Z",FALSE,57804.4999958158,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5458","Bennedict Mathurin","LAC","assists",1.5,-158,120,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","5458","Bennedict Mathurin","LAC","assists",1.5,-158,120,"DraftKings","DraftKings","2026-02-12T01:02:20Z",FALSE,57804.3333291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6364","Kobe Sanders","LAC","assists",1.5,-181,137,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","6364","Kobe Sanders","LAC","assists",1.5,-181,137,"DraftKings","DraftKings","2026-02-12T01:02:23Z",FALSE,57804.2833291491,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2331","Kevin Durant","HOU","assists",4.5,122,-160,"BettingPros Consensus","BettingPros Consensus","2026-03-24T04:25:59Z",FALSE,0.68332914908727,"bettingpros_scrape"
+"2026-02-11","2026-02-11","401810627","401810627","2026-02-12T01:00:00Z","Houston Rockets","Los Angeles Clippers","2331","Kevin Durant","HOU","assists",4.5,122,-160,"DraftKings","DraftKings","2026-02-12T01:02:24Z",FALSE,57804.2666624824,"bettingpros_scrape"

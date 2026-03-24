@@ -640,7 +640,8 @@ select_gating_calibrator_for_stat <- function(stat_type,
   idx <- load_gating_calibration_index(model_dir)
   st <- tolower(as.character(stat_type))
   sub <- if (nrow(idx) > 0) idx %>% filter(tolower(stat_type) == st) else tibble()
-  if (!is.null(preferred_method) && nzchar(as.character(preferred_method))) {
+  if (!is.null(preferred_method) && nzchar(as.character(preferred_method)) &&
+      nrow(sub) > 0 && "method" %in% names(sub)) {
     pm <- tolower(as.character(preferred_method))
     sub_pm <- sub %>% filter(tolower(method) == pm)
     if (nrow(sub_pm) > 0) sub <- sub_pm
@@ -696,13 +697,23 @@ apply_gating_calibration_vector <- function(pred,
     character()
   }
 
+  ## Per-stat preferred method (Sprint 17): allows isotonic for points while
+
+  ## other stats use whatever retrained best.
+  per_stat_pref <- if (exists("GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT")) {
+    GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT
+  } else {
+    list()
+  }
+
   for (s in unique(st)) {
     idx <- which(st == s)
     if (s %in% force_identity_stats) next
+    stat_pref <- per_stat_pref[[s]] %||% preferred_method
     cal <- select_gating_calibrator_for_stat(
       stat_type = s,
       model_dir = model_dir,
-      preferred_method = preferred_method
+      preferred_method = stat_pref
     )
     if (is.null(cal)) next
     pred_cal <- predict_gating_calibrator(cal, p[idx])

@@ -30,6 +30,18 @@ tryCatch(source(file.path("R", "postgame_accuracy.R")), error = function(e) {
   message("Note: Could not source postgame_accuracy.R: ", conditionMessage(e))
 })
 
+## Startup validation (Sprint 23): verify critical functions loaded
+.required_fns <- c("score_games_today", "nba_write_snapshot_files",
+                    "nba_load_snapshot_bundle", "nba_update_once",
+                    "nba_schedule_updates", "render_nba_latest_html")
+.missing_fns <- .required_fns[!sapply(.required_fns, exists, mode = "function")]
+if (length(.missing_fns) > 0) {
+  stop("Startup validation failed — missing required functions: ",
+       paste(.missing_fns, collapse = ", "),
+       "\nCheck that all source() calls above completed without error.")
+}
+rm(.required_fns, .missing_fns)
+
 if (!requireNamespace("httpuv", quietly = TRUE)) {
   stop("Package 'httpuv' is required to run the always-on site.")
 }
@@ -48,6 +60,12 @@ output_dir <- OUTPUT_DIR %||% "output"
 
 keep_history <- nba_bool_env("KEEP_HISTORY", FALSE)
 history_retention <- nba_int_env("HISTORY_RETENTION", 200L, min_value = 1L)
+
+## Startup cache hygiene (Sprint 23)
+tryCatch({
+  pruned <- nba_prune_cache_files()
+  if (pruned > 0L) message(sprintf("Cache hygiene: pruned %d stale files", pruned))
+}, error = function(e) message("Cache hygiene skipped: ", conditionMessage(e)))
 run_scheduler <- !.has_flag("no_scheduler")
 skip_prime <- .has_flag("skip-prime")
 

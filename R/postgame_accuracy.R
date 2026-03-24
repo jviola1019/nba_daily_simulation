@@ -1317,6 +1317,10 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
       coverage = mean(!is.na(p)),
       brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(p, a), error = function(e) NA_real_) else NA_real_,
       logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(p, a), error = function(e) NA_real_) else NA_real_,
+      bss_climatology = if (exists("metric_bss", mode = "function")) tryCatch(metric_bss(p, a), error = function(e) NA_real_) else NA_real_,
+      bss_market = if (exists("metric_bss", mode = "function") && "market_prob" %in% names(sub) && any(!is.na(sub$market_prob))) {
+        tryCatch(metric_bss(p, a, ref_pred = suppressWarnings(as.numeric(sub$market_prob))), error = function(e) NA_real_)
+      } else NA_real_,
       directional_accuracy = if (exists("metric_directional_accuracy", mode = "function")) tryCatch(metric_directional_accuracy(p, a), error = function(e) NA_real_) else NA_real_,
       ece = if (exists("metric_ece", mode = "function")) tryCatch(metric_ece(p, a), error = function(e) NA_real_) else NA_real_,
       cal_slope = cal$slope,
@@ -1331,12 +1335,17 @@ postgame_cumulative_from_backtest <- function(backtest_file = NULL,
     cal_all <- if (exists("metric_calibration_slope_intercept", mode = "function")) {
       tryCatch(metric_calibration_slope_intercept(p_all, a_all), error = function(e) list(slope = NA_real_, intercept = NA_real_))
     } else list(slope = NA_real_, intercept = NA_real_)
+    .mkt_all <- if ("market_prob" %in% names(resolved)) suppressWarnings(as.numeric(resolved$market_prob)) else NULL
     overall_row <- tibble(
       stat_type = "overall",
       n = nrow(resolved),
       coverage = mean(!is.na(p_all)),
       brier = if (exists("metric_brier", mode = "function")) tryCatch(metric_brier(p_all, a_all), error = function(e) NA_real_) else NA_real_,
       logloss = if (exists("metric_logloss", mode = "function")) tryCatch(metric_logloss(p_all, a_all), error = function(e) NA_real_) else NA_real_,
+      bss_climatology = if (exists("metric_bss", mode = "function")) tryCatch(metric_bss(p_all, a_all), error = function(e) NA_real_) else NA_real_,
+      bss_market = if (exists("metric_bss", mode = "function") && !is.null(.mkt_all) && any(!is.na(.mkt_all))) {
+        tryCatch(metric_bss(p_all, a_all, ref_pred = .mkt_all), error = function(e) NA_real_)
+      } else NA_real_,
       directional_accuracy = if (exists("metric_directional_accuracy", mode = "function")) tryCatch(metric_directional_accuracy(p_all, a_all), error = function(e) NA_real_) else NA_real_,
       ece = if (exists("metric_ece", mode = "function")) tryCatch(metric_ece(p_all, a_all), error = function(e) NA_real_) else NA_real_,
       cal_slope = cal_all$slope,

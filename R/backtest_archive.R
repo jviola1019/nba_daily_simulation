@@ -178,7 +178,7 @@ suppressPackageStartupMessages({
   book_pref <- if (exists("PUBLISH_PRIMARY_BOOKS")) {
     tolower(as.character(PUBLISH_PRIMARY_BOOKS))
   } else {
-    c("draftkings", "fanduel", "betmgm", "caesars", "espnbet", "synthetic")
+    c("draftkings", "fanduel", "betmgm", "caesars", "espnbet")
   }
 
   group_cols <- intersect(c("event_id", "game_id", "player_id", "player_name", "team", "stat", "market_type", "side", "line"), names(out))
@@ -284,6 +284,7 @@ suppressPackageStartupMessages({
       stake_units = if ("stake_units" %in% names(props)) suppressWarnings(as.numeric(props$stake_units)) else NA_real_,
       stake_usd = if ("stake_usd" %in% names(props)) suppressWarnings(as.numeric(props$stake_usd)) else NA_real_,
       projected_minutes = if ("projected_minutes" %in% names(props)) suppressWarnings(as.numeric(props$projected_minutes)) else NA_real_,
+      n_games = if ("n_games" %in% names(props)) suppressWarnings(as.numeric(props$n_games)) else NA_real_,
       side_bias_shift_logit = if ("side_bias_shift_logit" %in% names(props)) suppressWarnings(as.numeric(props$side_bias_shift_logit)) else NA_real_,
       side_bias_n = if ("side_bias_n" %in% names(props)) suppressWarnings(as.numeric(props$side_bias_n)) else NA_real_,
       side_bias_minutes_bucket = if ("side_bias_minutes_bucket" %in% names(props)) as.character(props$side_bias_minutes_bucket) else NA_character_,
@@ -1026,7 +1027,7 @@ suppressPackageStartupMessages({
     "market_prob", "raw_model_prob", "model_prob", "blended_prob",
     "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under", "stake_usd_over", "stake_usd_under",
     "ev", "edge", "stake", "stake_units", "stake_usd",
-    "projected_minutes", "side_bias_shift_logit", "side_bias_n",
+    "projected_minutes", "n_games", "side_bias_shift_logit", "side_bias_n",
     "actual_value", "actual_over", "match_confidence",
     "context_team_points", "context_opp_points", "context_point_diff",
     "context_total_points", "context_prior_blowout_rate", "context_rest_days",
@@ -1063,7 +1064,7 @@ suppressPackageStartupMessages({
       market_prob, raw_model_prob, model_prob, blended_prob,
       ev, edge, stake, stake_units, stake_usd,
       bookmaker, commence_time_utc, line_timestamp_utc, is_stale, market_key, source, snapshot_file,
-      projected_minutes, side_bias_minutes_bucket, side_bias_shift_source, side_bias_shift_logit, side_bias_n,
+      projected_minutes, n_games, side_bias_minutes_bucket, side_bias_shift_source, side_bias_shift_logit, side_bias_n,
       side_bias_guard_allow, side_bias_guard_reason,
       context_team_points, context_opp_points, context_point_diff, context_total_points,
       context_blowout_flag, context_prior_blowout_rate, context_rest_days,
@@ -1432,7 +1433,7 @@ suppressPackageStartupMessages({
     "prob_over_model_for_blend", "prob_over_model_for_blend_pre_side_bias",
     "prob_under", "blended_prob_under", "prob_under_recal", "market_prob_under",
     "ev_over", "ev_under", "stake_over", "stake_under", "stake_units_over", "stake_units_under", "stake_usd_over", "stake_usd_under",
-    "projected_minutes", "side_bias_shift_logit", "side_bias_n",
+    "projected_minutes", "n_games", "side_bias_shift_logit", "side_bias_n",
     "actual_value", "actual_over", "match_confidence",
     "context_team_points", "context_opp_points", "context_point_diff",
     "context_total_points", "context_prior_blowout_rate", "context_rest_days",
@@ -1462,7 +1463,7 @@ suppressPackageStartupMessages({
       prob_under, blended_prob_under, prob_under_recal, market_prob_under,
       ev_over, ev_under, stake_over, stake_under, stake_units_over, stake_units_under, stake_usd_over, stake_usd_under,
       bookmaker, commence_time_utc, line_timestamp_utc, market_key, source, snapshot_file,
-      projected_minutes, side_bias_minutes_bucket, side_bias_shift_source, side_bias_shift_logit, side_bias_n,
+      projected_minutes, n_games, side_bias_minutes_bucket, side_bias_shift_source, side_bias_shift_logit, side_bias_n,
       side_bias_guard_allow, side_bias_guard_reason,
       context_team_points, context_opp_points, context_point_diff, context_total_points,
       context_blowout_flag, context_prior_blowout_rate, context_rest_days,

@@ -1328,3 +1328,28 @@ test_that("coverage matrix matches game count", {
   expect_true(all(cov$required_complete))
   expect_true(all(cov$stat_coverage_frac == 1.0))
 })
+
+## =============================================================================
+## Sprint 20: Structured gate codes
+## =============================================================================
+
+test_that("Sprint 20: execution_gate_codes are extracted from bracketed reason prefixes", {
+  skip_if_not(exists("evaluate_publish_policy", mode = "function"))
+
+  ## Simulate gate reasons with bracketed codes
+  reasons <- c(
+    "[COVERAGE_LOW] Prop coverage below 80%",
+    "[BENCHMARK_LOW] Brier score below market",
+    "Some reason without a code"
+  )
+
+  ## Extract codes using the same regex the pipeline uses
+  codes <- vapply(reasons, function(r) {
+    m <- regmatches(r, regexpr("^\\[([A-Z_]+)\\]", r))
+    if (length(m) == 1L) gsub("^\\[|\\]$", "", m) else NA_character_
+  }, character(1), USE.NAMES = FALSE)
+
+  expect_equal(codes[[1]], "COVERAGE_LOW")
+  expect_equal(codes[[2]], "BENCHMARK_LOW")
+  expect_true(is.na(codes[[3]]))
+})

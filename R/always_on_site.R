@@ -14,6 +14,46 @@ suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
+## Cache hygiene: prune old injury and ESPN log cache files to prevent disk bloat
+nba_prune_cache_files <- function(cache_dir = file.path("data", "cache"),
+                                   injury_max_days = 30L,
+                                   espn_log_max_days = 90L) {
+  now <- Sys.time()
+  pruned <- 0L
+
+  ## Injury files
+  inj_files <- list.files(cache_dir, pattern = "^injuries_.*\\.rds$", full.names = TRUE)
+  for (f in inj_files) {
+    age_days <- as.numeric(difftime(now, file.mtime(f), units = "days"))
+    if (!is.na(age_days) && age_days > injury_max_days) {
+      tryCatch({ file.remove(f); pruned <- pruned + 1L }, error = function(e) NULL)
+    }
+  }
+
+  ## ESPN log cache
+  espn_dir <- file.path(cache_dir, "espn_logs")
+  if (dir.exists(espn_dir)) {
+    espn_files <- list.files(espn_dir, pattern = "\\.rds$", full.names = TRUE)
+    for (f in espn_files) {
+      age_days <- as.numeric(difftime(now, file.mtime(f), units = "days"))
+      if (!is.na(age_days) && age_days > espn_log_max_days) {
+        tryCatch({ file.remove(f); pruned <- pruned + 1L }, error = function(e) NULL)
+      }
+    }
+  }
+
+  ## Clean up .tmp files from atomic writes that were interrupted
+  tmp_files <- list.files("output", pattern = "\\.tmp$", full.names = TRUE)
+  for (f in tmp_files) {
+    age_hours <- as.numeric(difftime(now, file.mtime(f), units = "hours"))
+    if (!is.na(age_hours) && age_hours > 1) {
+      tryCatch({ file.remove(f); pruned <- pruned + 1L }, error = function(e) NULL)
+    }
+  }
+
+  invisible(pruned)
+}
+
 nba_bool_env <- function(name, default = FALSE) {
   raw <- tolower(trimws(Sys.getenv(name, unset = "")))
   if (!nzchar(raw)) return(isTRUE(default))
@@ -141,7 +181,7 @@ nba_maybe_force_injury_refresh <- function(run_date,
   }
   if (isTRUE(due)) {
     tryCatch(
-      saveRDS(
+      .atomic_save_rds(
         list(
           run_date = as.character(d),
           last_refresh_utc = format(now_utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
@@ -799,6 +839,66 @@ nba_add_check <- function(checks, name, pass, detail, severity = "critical") {
   )
 }
 
+## Sprint 18: EV skew governance check
+## Detects imbalanced over/under +EV recommendations and mean blended P(over) deviation.
+.check_ev_skew <- function(df, label, checks) {
+  if (is.null(df) || nrow(df) == 0) {
+    return(nba_add_check(checks, paste0(label, "_ev_skew"), TRUE, "no rows", "warning"))
+  }
+
+  min_props <- as.integer(get0("SKEW_MIN_PROPS_FOR_GATE") %||% 30L)
+  max_ratio <- as.numeric(get0("SKEW_MAX_OVER_UNDER_RATIO") %||% 2.5)
+  warn_ratio <- as.numeric(get0("SKEW_WARN_OVER_UNDER_RATIO") %||% 1.8)
+  max_dev <- as.numeric(get0("SKEW_MAX_MEAN_PROB_DEVIATION") %||% 0.06)
+
+  ev_col <- if ("ev" %in% names(df)) "ev" else NULL
+  side_col <- if ("side" %in% names(df)) "side" else NULL
+  prob_col <- intersect(c("blended_prob", "model_prob"), names(df))
+  prob_col <- if (length(prob_col) > 0) prob_col[1] else NULL
+
+  ## Count +EV overs vs unders
+  n_over_ev <- 0L
+  n_under_ev <- 0L
+  if (!is.null(ev_col) && !is.null(side_col)) {
+    ev_vals <- suppressWarnings(as.numeric(df[[ev_col]]))
+    sides <- tolower(as.character(df[[side_col]]))
+    n_over_ev <- sum(ev_vals > 0 & sides == "over", na.rm = TRUE)
+    n_under_ev <- sum(ev_vals > 0 & sides == "under", na.rm = TRUE)
+  }
+
+  n_total_ev <- n_over_ev + n_under_ev
+  ratio <- if (min(n_over_ev, n_under_ev) > 0) {
+    max(n_over_ev, n_under_ev) / min(n_over_ev, n_under_ev)
+  } else {
+    ## One-sided or zero EV — ratio is undefined, don't gate
+    1.0
+  }
+
+  ## Mean blended P(over) deviation
+  mean_prob <- NA_real_
+  prob_dev <- 0
+
+  if (!is.null(prob_col)) {
+    over_rows <- if (!is.null(side_col)) tolower(as.character(df[[side_col]])) == "over" else rep(TRUE, nrow(df))
+    pvals <- suppressWarnings(as.numeric(df[[prob_col]][over_rows]))
+    mean_prob <- mean(pvals, na.rm = TRUE)
+    if (is.finite(mean_prob)) prob_dev <- abs(mean_prob - 0.50)
+  }
+
+  ## Evaluate
+  detail_str <- sprintf("n_over_ev=%d n_under_ev=%d ratio=%.2f mean_prob=%.3f",
+                         n_over_ev, n_under_ev, ratio, mean_prob %||% NA_real_)
+
+  if (n_total_ev >= min_props && (ratio > max_ratio || prob_dev > max_dev)) {
+    checks <- nba_add_check(checks, paste0(label, "_ev_skew"), FALSE, detail_str, "critical")
+  } else if (n_total_ev >= min_props && ratio > warn_ratio) {
+    checks <- nba_add_check(checks, paste0(label, "_ev_skew"), TRUE, paste0("WARN: ", detail_str), "warning")
+  } else {
+    checks <- nba_add_check(checks, paste0(label, "_ev_skew"), TRUE, detail_str, "warning")
+  }
+  checks
+}
+
 nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
   checks <- tibble(check = character(), status = character(), detail = character(), severity = character())
 
@@ -948,6 +1048,11 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     "critical"
   )
 
+  ## Sprint 18: EV skew governance gate
+  if (isTRUE(get0("SKEW_GOVERNANCE_ENABLE"))) {
+    checks <- .check_ev_skew(props, "props", checks)
+  }
+
   failures <- checks %>% filter(status != "PASS", severity == "critical")
   list(
     ok = nrow(failures) == 0,
@@ -971,6 +1076,55 @@ nba_write_json <- function(obj, path) {
   invisible(path)
 }
 
+## Atomic file write helpers — write to .tmp then rename to prevent corruption
+.atomic_save_rds <- function(object, path) {
+  tmp <- paste0(path, ".tmp")
+  tryCatch({
+    saveRDS(object, tmp)
+    if (file.exists(tmp)) {
+      file.rename(tmp, path)
+    } else {
+      saveRDS(object, path)
+    }
+  }, error = function(e) {
+    suppressWarnings(file.remove(tmp))
+    saveRDS(object, path)
+  })
+  invisible(path)
+}
+
+.atomic_write_json <- function(obj, path) {
+  tmp <- paste0(path, ".tmp")
+  tryCatch({
+    nba_write_json(obj, tmp)
+    if (file.exists(tmp)) {
+      file.rename(tmp, path)
+    } else {
+      nba_write_json(obj, path)
+    }
+  }, error = function(e) {
+    suppressWarnings(file.remove(tmp))
+    nba_write_json(obj, path)
+  })
+  invisible(path)
+}
+
+.atomic_copy <- function(src, dst) {
+  tmp <- paste0(dst, ".tmp")
+  tryCatch({
+    file.copy(src, tmp, overwrite = TRUE)
+    if (file.exists(tmp)) {
+      file.rename(tmp, dst)
+    } else {
+      file.copy(src, dst, overwrite = TRUE)
+    }
+  }, error = function(e) {
+    suppressWarnings(file.remove(tmp))
+    file.copy(src, dst, overwrite = TRUE)
+  })
+  invisible(dst)
+}
+
 nba_write_snapshot_files <- function(snapshot,
                                      output_dir = "output",
                                      keep_history = NULL,
@@ -987,29 +1141,29 @@ nba_write_snapshot_files <- function(snapshot,
   qa_rds <- file.path(output_dir, "latest_qa.rds")
 
   qa_payload <- snapshot$qa %||% list(ok = FALSE, checks = tibble(), failures = "missing_qa")
-  nba_write_json(qa_payload, qa_json)
-  saveRDS(qa_payload, qa_rds)
+  .atomic_write_json(qa_payload, qa_json)
+  .atomic_save_rds(qa_payload, qa_rds)
 
   wrote_latest <- FALSE
   status <- "qa_failed_lkg_kept"
   if (isTRUE(snapshot$qa$ok %||% FALSE)) {
-    nba_write_json(snapshot, latest_json)
-    saveRDS(snapshot, latest_rds)
-    file.copy(latest_json, lkg_json, overwrite = TRUE)
-    file.copy(latest_rds, lkg_rds, overwrite = TRUE)
+    .atomic_write_json(snapshot, latest_json)
+    .atomic_save_rds(snapshot, latest_rds)
+    .atomic_copy(latest_json, lkg_json)
+    .atomic_copy(latest_rds, lkg_rds)
     wrote_latest <- TRUE
     status <- "published"
   } else {
-    if (!file.exists(latest_json) && file.exists(lkg_json)) file.copy(lkg_json, latest_json, overwrite = TRUE)
-    if (!file.exists(latest_rds) && file.exists(lkg_rds)) file.copy(lkg_rds, latest_rds, overwrite = TRUE)
+    if (!file.exists(latest_json) && file.exists(lkg_json)) .atomic_copy(lkg_json, latest_json)
+    if (!file.exists(latest_rds) && file.exists(lkg_rds)) .atomic_copy(lkg_rds, latest_rds)
   }
 
   if (isTRUE(keep_history)) {
     ts <- format(Sys.time(), "%Y%m%d_%H%M%S")
     hist_json <- file.path(output_dir, sprintf("snapshot_history_%s.json", ts))
     hist_rds <- file.path(output_dir, sprintf("snapshot_history_%s.rds", ts))
-    nba_write_json(snapshot, hist_json)
-    saveRDS(snapshot, hist_rds)
+    .atomic_write_json(snapshot, hist_json)
+    .atomic_save_rds(snapshot, hist_rds)
 
     prune <- function(pattern) {
       files <- list.files(output_dir, pattern = pattern, full.names = TRUE)
@@ -1279,6 +1433,59 @@ nba_schedule_updates <- function(output_dir = "output",
   state$last_success_utc <- NULL
 
   tick <- function() {
+    ## Graceful shutdown check (Sprint 17)
+    .shutdown_file <- file.path(output_dir, ".shutdown_requested")
+    if (file.exists(.shutdown_file)) {
+      tryCatch(unlink(.shutdown_file), error = function(e) NULL)
+      if (exists("log_info", mode = "function")) log_info("Graceful shutdown requested — stopping scheduler")
+      return(invisible(NULL))  # Do NOT schedule next tick
+    }
+
+    ## Failure count TTL decay (Sprint 23): halve failure count if last failure
+    ## was long ago, preventing permanent backoff from transient errors
+    .decay_sec <- if (exists("FAILURE_COUNT_DECAY_SECONDS")) as.numeric(FAILURE_COUNT_DECAY_SECONDS) else 1800
+    if (as.integer(state$failure_count %||% 0L) > 0L && !is.null(state$last_failure_utc)) {
+      elapsed <- as.numeric(difftime(Sys.time(), state$last_failure_utc, units = "secs"))
+      if (!is.na(elapsed) && elapsed > .decay_sec) {
+        state$failure_count <- max(0L, as.integer(state$failure_count %/% 2L))
+        if (exists("log_info", mode = "function")) {
+          log_info("Failure count decayed to %d (%.0fs since last failure)", state$failure_count, elapsed)
+        }
+      }
+    }
+
+    ## Auto-recovery after consecutive failures (Sprint 17)
+    .max_consec_fail <- 10L
+    if (as.integer(state$failure_count %||% 0L) >= .max_consec_fail) {
+      if (exists("log_warn", mode = "function")) {
+        log_warn("Auto-recovery: %d consecutive failures — clearing caches", state$failure_count)
+      }
+      ## Clear heavy context cache file to force fresh data on next cycle
+      cache_file <- if (exists("LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE")) {
+        LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE
+      } else {
+        file.path(output_dir, "live_heavy_context_cache.rds")
+      }
+      tryCatch(if (file.exists(cache_file)) unlink(cache_file), error = function(e) NULL)
+      state$failure_count <- 0L
+    }
+
+    ## QA sticky-state breaker (Sprint 23): if QA has failed for N consecutive
+    ## cycles, force cache-clear to break out of stale inherited state
+    .max_qa_fail <- if (exists("MAX_CONSECUTIVE_QA_FAILURES")) as.integer(MAX_CONSECUTIVE_QA_FAILURES) else 5L
+    if (as.integer(state$qa_failure_streak %||% 0L) >= .max_qa_fail) {
+      if (exists("log_warn", mode = "function")) {
+        log_warn("QA sticky-state breaker: %d consecutive QA failures — forcing cache clear", state$qa_failure_streak)
+      }
+      cache_file <- if (exists("LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE")) {
+        LIVE_LOOP_HEAVY_CONTEXT_CACHE_FILE
+      } else {
+        file.path(output_dir, "live_heavy_context_cache.rds")
+      }
+      tryCatch(if (file.exists(cache_file)) unlink(cache_file), error = function(e) NULL)
+      state$qa_failure_streak <- 0L
+    }
+
     res <- nba_update_once(
       output_dir = output_dir,
       run_day_script = run_day_script,
@@ -1290,16 +1497,44 @@ nba_schedule_updates <- function(output_dir = "output",
     state$cycle_count <- as.integer(state$cycle_count %||% 0L) + 1L
     if (isTRUE(res$ok) && isTRUE(res$qa_ok)) {
       state$failure_count <- 0L
+      state$qa_failure_streak <- 0L
       state$success_count <- as.integer(state$success_count %||% 0L) + 1L
       state$last_success_utc <- Sys.time()
     } else {
       state$failure_count <- as.integer(state$failure_count %||% 0L) + 1L
+      state$last_failure_utc <- Sys.time()
+      if (isTRUE(res$ok) && !isTRUE(res$qa_ok)) {
+        state$qa_failure_streak <- as.integer(state$qa_failure_streak %||% 0L) + 1L
+      }
     }
+
+    ## Per-cycle memory cleanup (Sprint 23)
+    gc(verbose = FALSE)
+
+    ## LKG max-age enforcement: if LKG is stale, bypass backoff to force
+    ## a fresh update attempt on the next cycle
+    .lkg_file <- file.path(output_dir, "latest_snapshot_lkg.json")
+    .max_lkg <- if (exists("MAX_LKG_AGE_SECONDS")) as.numeric(MAX_LKG_AGE_SECONDS) else 7200
+    .lkg_is_stale <- tryCatch({
+      if (file.exists(.lkg_file)) {
+        as.numeric(difftime(Sys.time(), file.mtime(.lkg_file), units = "secs")) > .max_lkg
+      } else {
+        TRUE  # No LKG file at all counts as stale
+      }
+    }, error = function(e) FALSE)
+    .effective_failure_count <- state$failure_count
+    if (isTRUE(.lkg_is_stale) && .effective_failure_count > 0L) {
+      if (exists("log_warn", mode = "function")) {
+        log_warn("LKG stale (age > %ds) — bypassing backoff for next cycle", as.integer(.max_lkg))
+      }
+      .effective_failure_count <- 0L
+    }
+
     base <- as.integer(res$next_interval_sec %||% nba_int_env("UPDATE_INTERVAL_PREGAME", 300L, min_value = 60L))
     delay <- nba_compute_delay_sec(
       base_interval = base,
       success = isTRUE(res$ok) && isTRUE(res$qa_ok),
-      failure_count = state$failure_count
+      failure_count = .effective_failure_count
     )
     state$next_delay_sec <- as.integer(delay)
     later::later(tick, delay)
@@ -1406,12 +1641,51 @@ nba_build_http_app <- function(output_dir = "output",
         }
         if (path == "/qa") return(nba_json_response(snap$qa %||% list(ok = FALSE, checks = tibble(), failures = "qa_missing")))
         if (path == "/health") {
+          ## Enhanced health endpoint (Sprint 17): uptime, memory, cycle/failure counts
+          .mem_mb <- tryCatch(round(sum(gc(verbose = FALSE)[, 2]), 1), error = function(e) NA_real_)
+          .uptime_sec <- if (!is.null(update_state) && is.environment(update_state) &&
+                             !is.null(update_state$start_utc)) {
+            as.numeric(difftime(Sys.time(), update_state$start_utc, units = "secs"))
+          } else NA_real_
+          ## LKG max-age enforcement (Sprint 23)
+          .gen_utc <- nba_parse_utc(snap$meta$generated_utc %||% NA_character_)
+          .snap_age_sec <- if (!is.na(.gen_utc)) as.numeric(difftime(Sys.time(), .gen_utc, units = "secs")) else NA_real_
+          .max_lkg_age <- if (exists("MAX_LKG_AGE_SECONDS")) as.numeric(MAX_LKG_AGE_SECONDS) else 7200
+          ## LKG file modification time age
+          .lkg_file <- file.path(output_dir, "latest_snapshot_lkg.json")
+          .lkg_age_sec <- tryCatch({
+            if (file.exists(.lkg_file)) {
+              as.numeric(difftime(Sys.time(), file.mtime(.lkg_file), units = "secs"))
+            } else NA_real_
+          }, error = function(e) NA_real_)
+          .lkg_stale <- !is.na(.lkg_age_sec) && .lkg_age_sec > .max_lkg_age
+          .lkg_degraded <- !is.na(.snap_age_sec) && .snap_age_sec > .max_lkg_age
+          .health_ok <- !.lkg_degraded && !.lkg_stale
           return(nba_json_response(list(
-            ok = TRUE,
+            ok = .health_ok,
             snapshot_source = bundle$source,
             generated_utc = snap$meta$generated_utc %||% NA_character_,
-            lkg_serving = identical(bundle$source, "lkg")
+            lkg_serving = identical(bundle$source, "lkg"),
+            lkg_degraded = .lkg_degraded,
+            lkg_stale = .lkg_stale,
+            lkg_age_seconds = round(.lkg_age_sec, 0),
+            max_lkg_age_seconds = .max_lkg_age,
+            snapshot_age_sec = round(.snap_age_sec, 0),
+            uptime_sec = .uptime_sec,
+            memory_mb = .mem_mb,
+            cycle_count = as.integer(update_state$cycle_count %||% 0L),
+            consecutive_failures = as.integer(update_state$failure_count %||% 0L),
+            qa_failure_streak = as.integer(update_state$qa_failure_streak %||% 0L)
           )))
+        }
+        if (path == "/shutdown") {
+          ## Graceful shutdown endpoint (Sprint 17)
+          .shutdown_file <- file.path(
+            if (exists("OUTPUT_DIR")) OUTPUT_DIR else "output",
+            ".shutdown_requested"
+          )
+          tryCatch(writeLines("shutdown", .shutdown_file), error = function(e) NULL)
+          return(nba_json_response(list(ok = TRUE, message = "Shutdown requested")))
         }
         if (path == "/refresh") {
           if (!is.null(refresh_fn) && is.function(refresh_fn)) {

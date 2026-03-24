@@ -19,6 +19,7 @@
 ##   output/audit_ou_freshness_source_latest.csv
 ##   output/audit_ou_line_age_latest.csv
 ##   output/audit_ou_minutes_bucket_latest.csv
+##   output/audit_ou_n_games_bucket_latest.csv
 ##   output/audit_ou_tests_latest.csv
 ##   docs/audits/AUDIT_OVER_UNDER_SKEW_<YYYY-MM-DD>.md
 ## =============================================================================
@@ -65,43 +66,12 @@ suppressWarnings(suppressPackageStartupMessages({
   as.character(cand$file[[1]])
 }
 
-.clamp_prob <- function(p, eps = 1e-6) {
-  p <- suppressWarnings(as.numeric(p))
-  pmin(pmax(p, eps), 1 - eps)
-}
-
-.metric_brier <- function(pred, actual) {
-  p <- .clamp_prob(pred)
-  y <- suppressWarnings(as.numeric(actual))
-  ok <- is.finite(p) & is.finite(y)
-  if (!any(ok)) return(NA_real_)
-  mean((p[ok] - y[ok])^2)
-}
-
-.metric_logloss <- function(pred, actual) {
-  p <- .clamp_prob(pred)
-  y <- suppressWarnings(as.numeric(actual))
-  ok <- is.finite(p) & is.finite(y)
-  if (!any(ok)) return(NA_real_)
-  -mean(y[ok] * log(p[ok]) + (1 - y[ok]) * log(1 - p[ok]))
-}
-
-.metric_ece <- function(pred, actual, n_bins = 10L) {
-  p <- .clamp_prob(pred)
-  y <- suppressWarnings(as.numeric(actual))
-  ok <- is.finite(p) & is.finite(y)
-  p <- p[ok]
-  y <- y[ok]
-  if (length(p) == 0L) return(NA_real_)
-  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1L), include.lowest = TRUE, labels = FALSE)
-  out <- 0
-  for (b in seq_len(n_bins)) {
-    idx <- which(bins == b)
-    if (length(idx) == 0L) next
-    out <- out + (length(idx) / length(p)) * abs(mean(p[idx]) - mean(y[idx]))
-  }
-  out
-}
+## Sprint 21: source shared metric functions instead of inline defs
+source(file.path("R", "eval_utils.R"))
+.clamp_prob <- clamp_prob
+.metric_brier <- function(pred, actual) brier(pred, actual)
+.metric_logloss <- function(pred, actual) logloss(pred, actual)
+.metric_ece <- function(pred, actual, n_bins = 10L) ece(pred, actual, n_bins)
 
 .american_profit_per_unit <- function(odds, win) {
   o <- suppressWarnings(as.numeric(odds))
@@ -286,6 +256,14 @@ props <- df %>%
       minutes_value < 34 ~ "26-34",
       TRUE ~ "34+"
     ),
+    n_games_value = if ("n_games" %in% names(.)) suppressWarnings(as.numeric(n_games)) else NA_real_,
+    n_games_bucket = dplyr::case_when(
+      !is.finite(n_games_value) ~ "missing",
+      n_games_value < 5 ~ "<5",
+      n_games_value < 10 ~ "5-9",
+      n_games_value < 20 ~ "10-19",
+      TRUE ~ "20+"
+    ),
     model_prob_over = suppressWarnings(as.numeric(dplyr::coalesce(
       prob_over_recal, blended_prob_over, prob_over_cal, prob_over
     ))),
@@ -317,7 +295,7 @@ long <- bind_rows(
       game_date = as.character(game_date),
       line = suppressWarnings(as.numeric(line)),
       stat, source, bookmaker, is_stale, line_age_min, line_age_bucket,
-      minutes_value, minutes_bucket,
+      minutes_value, minutes_bucket, n_games_value, n_games_bucket,
       side = "over",
       side_outcome = actual_over,
       p_model_side = model_prob_over,
@@ -331,7 +309,7 @@ long <- bind_rows(
       game_date = as.character(game_date),
       line = suppressWarnings(as.numeric(line)),
       stat, source, bookmaker, is_stale, line_age_min, line_age_bucket,
-      minutes_value, minutes_bucket,
+      minutes_value, minutes_bucket, n_games_value, n_games_bucket,
       side = "under",
       side_outcome = 1 - actual_over,
       p_model_side = model_prob_under,
@@ -454,6 +432,20 @@ minutes_bucket_summary <- long %>%
     .groups = "drop"
   ) %>%
   arrange(stat, minutes_bucket)
+
+n_games_bucket_summary <- long %>%
+  filter(is.finite(ev) & ev > 0) %>%
+  group_by(stat, n_games_bucket) %>%
+  summarise(
+    rows = n(),
+    under_share = mean(side == "under", na.rm = TRUE),
+    mean_ev = mean(ev, na.rm = TRUE),
+    mean_model_minus_market = mean(p_model_side - p_market_side, na.rm = TRUE),
+    stale_share = mean(is_stale %in% TRUE, na.rm = TRUE),
+    age_gt_120_share = mean(is.finite(line_age_min) & line_age_min > 120, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(stat, n_games_bucket)
 
 ## -----------------------------------------------------------------------------
 ## 5) Strict statistical tests (attribution, not tuning)
@@ -634,62 +626,104 @@ logit_meta <- tibble(
   converged = FALSE,
   null_deviance = NA_real_,
   residual_deviance = NA_real_,
-  aic = NA_real_
+  aic = NA_real_,
+  terms_used = NA_character_,
+  skipped_reason = NA_character_
 )
 
-if (nrow(reg_df) >= 500L && length(unique(reg_df$edge_pos)) == 2L) {
-  fit <- tryCatch(
-    stats::glm(
-      edge_pos ~ side + stat + source + book + feed_age_bucket + line_bucket,
-      data = reg_df,
-      family = stats::binomial(link = "logit")
-    ),
-    error = function(e) NULL
-  )
-  if (!is.null(fit)) {
-    sm <- summary(fit)
-    cf <- sm$coefficients
-    if (is.matrix(cf) && nrow(cf) > 0) {
-      logit_terms <- as_tibble(cf, rownames = "term") %>%
-        rename(
-          estimate = Estimate,
-          std_error = `Std. Error`,
-          z_value = `z value`,
-          p_value = `Pr(>|z|)`
-        ) %>%
-        mutate(
-          odds_ratio = exp(estimate),
-          ci_lo = exp(estimate - 1.96 * std_error),
-          ci_hi = exp(estimate + 1.96 * std_error)
-        ) %>%
-        arrange(p_value)
-    }
-    drop_tbl <- tryCatch(stats::drop1(fit, test = "Chisq"), error = function(e) NULL)
-    if (is.matrix(drop_tbl) || is.data.frame(drop_tbl)) {
-      dt <- as.data.frame(drop_tbl, stringsAsFactors = FALSE)
-      dt$effect <- rownames(dt)
-      rownames(dt) <- NULL
-      if (all(c("effect", "Df", "Deviance", "AIC", "Pr(>Chi)") %in% names(dt))) {
-        logit_effect_tests <- dt %>%
-          transmute(
-            effect = as.character(effect),
-            df = suppressWarnings(as.numeric(Df)),
-            deviance = suppressWarnings(as.numeric(Deviance)),
-            aic = suppressWarnings(as.numeric(AIC)),
-            p_value = suppressWarnings(as.numeric(`Pr(>Chi)`))
-          ) %>%
-          filter(effect != "<none>")
-      }
-    }
-    logit_meta <- tibble(
-      n = as.integer(nrow(reg_df)),
-      edge_pos_rate = mean(reg_df$edge_pos, na.rm = TRUE),
-      converged = isTRUE(fit$converged),
-      null_deviance = suppressWarnings(as.numeric(fit$null.deviance %||% NA_real_)),
-      residual_deviance = suppressWarnings(as.numeric(fit$deviance %||% NA_real_)),
-      aic = suppressWarnings(as.numeric(stats::AIC(fit)))
+logit_skip_reason <- NA_character_
+
+if (nrow(reg_df) > 0) {
+  reg_df <- reg_df %>%
+    mutate(
+      side = factor(side),
+      stat = factor(stat),
+      source = factor(source),
+      book = factor(book),
+      feed_age_bucket = factor(feed_age_bucket),
+      line_bucket = factor(line_bucket)
     )
+}
+
+if (nrow(reg_df) < 500L) {
+  logit_skip_reason <- sprintf("insufficient_rows:%d", nrow(reg_df))
+} else if (length(unique(reg_df$edge_pos)) != 2L) {
+  logit_skip_reason <- "single_edge_class"
+} else {
+  candidate_terms <- c("side", "stat", "source", "book", "feed_age_bucket", "line_bucket")
+  varying_terms <- candidate_terms[vapply(candidate_terms, function(col) {
+    nlevels(base::droplevels(reg_df[[col]])) >= 2L
+  }, logical(1))]
+
+  if (length(varying_terms) == 0L) {
+    logit_skip_reason <- "no_varying_predictors"
+  } else {
+    fit_formula <- stats::reformulate(varying_terms, response = "edge_pos")
+    fit <- tryCatch(
+      stats::glm(
+        fit_formula,
+        data = reg_df,
+        family = stats::binomial(link = "logit")
+      ),
+      error = function(e) {
+        logit_skip_reason <<- paste0("glm_error: ", conditionMessage(e))
+        NULL
+      }
+    )
+    if (!is.null(fit)) {
+      sm <- summary(fit)
+      cf <- sm$coefficients
+      if (is.matrix(cf) && nrow(cf) > 0) {
+        logit_terms <- as_tibble(cf, rownames = "term") %>%
+          rename(
+            estimate = Estimate,
+            std_error = `Std. Error`,
+            z_value = `z value`,
+            p_value = `Pr(>|z|)`
+          ) %>%
+          mutate(
+            odds_ratio = exp(estimate),
+            ci_lo = exp(estimate - 1.96 * std_error),
+            ci_hi = exp(estimate + 1.96 * std_error)
+          ) %>%
+          arrange(p_value)
+      }
+      drop_tbl <- tryCatch(stats::drop1(fit, test = "Chisq"), error = function(e) NULL)
+      if (is.matrix(drop_tbl) || is.data.frame(drop_tbl)) {
+        dt <- as.data.frame(drop_tbl, stringsAsFactors = FALSE)
+        dt$effect <- rownames(dt)
+        rownames(dt) <- NULL
+        if (all(c("effect", "Df", "Deviance", "AIC", "Pr(>Chi)") %in% names(dt))) {
+          logit_effect_tests <- dt %>%
+            transmute(
+              effect = as.character(effect),
+              df = suppressWarnings(as.numeric(Df)),
+              deviance = suppressWarnings(as.numeric(Deviance)),
+              aic = suppressWarnings(as.numeric(AIC)),
+              p_value = suppressWarnings(as.numeric(`Pr(>Chi)`))
+            ) %>%
+            filter(effect != "<none>")
+        }
+      }
+      logit_meta <- tibble(
+        n = as.integer(nrow(reg_df)),
+        edge_pos_rate = mean(reg_df$edge_pos, na.rm = TRUE),
+        converged = isTRUE(fit$converged),
+        null_deviance = suppressWarnings(as.numeric(fit$null.deviance %||% NA_real_)),
+        residual_deviance = suppressWarnings(as.numeric(fit$deviance %||% NA_real_)),
+        aic = suppressWarnings(as.numeric(stats::AIC(fit))),
+        terms_used = paste(varying_terms, collapse = " + "),
+        skipped_reason = if (isTRUE(fit$converged)) NA_character_ else "glm_not_converged"
+      )
+    }
   }
+}
+
+if (is.na(logit_meta$skipped_reason[[1]]) && isTRUE(nzchar(logit_skip_reason %||% ""))) {
+  logit_meta$skipped_reason[[1]] <- logit_skip_reason
+}
+if (is.na(logit_meta$terms_used[[1]]) && exists("varying_terms") && length(varying_terms) > 0L) {
+  logit_meta$terms_used[[1]] <- paste(varying_terms, collapse = " + ")
 }
 
 ## -----------------------------------------------------------------------------
@@ -702,6 +736,7 @@ dir.create("output", recursive = TRUE, showWarnings = FALSE)
 .write_atomic_csv(fresh_source, file.path("output", "audit_ou_freshness_source_latest.csv"))
 .write_atomic_csv(line_age_summary, file.path("output", "audit_ou_line_age_latest.csv"))
 .write_atomic_csv(minutes_bucket_summary, file.path("output", "audit_ou_minutes_bucket_latest.csv"))
+.write_atomic_csv(n_games_bucket_summary, file.path("output", "audit_ou_n_games_bucket_latest.csv"))
 .write_atomic_csv(tests_df, file.path("output", "audit_ou_tests_latest.csv"))
 .write_atomic_csv(edge_bootstrap_df, file.path("output", "audit_ou_edge_bootstrap_latest.csv"))
 .write_atomic_csv(kfold_side, file.path("output", "audit_ou_skew_kfold_latest.csv"))
@@ -721,6 +756,7 @@ line_ts_parse <- sum(!is.na(props$line_ts))
 tip_ts_parse <- sum(!is.na(props$tip_ts))
 line_age_valid <- sum(is.finite(props$line_age_min))
 minutes_valid <- sum(is.finite(props$minutes_value))
+n_games_valid <- sum(is.finite(props$n_games_value))
 
 under_signal <- tests_df %>%
   mutate(
@@ -843,6 +879,17 @@ for (i in seq_len(nrow(minutes_bucket_summary))) {
   ))
 }
 
+out <- c(out, "", "## N-Games Slice (+EV picks only)", "Source: `output/audit_ou_n_games_bucket_latest.csv`", "")
+for (i in seq_len(nrow(n_games_bucket_summary))) {
+  r <- n_games_bucket_summary[i, ]
+  out <- c(out, sprintf(
+    "- `%s | %s`: rows=%d | under_share=%s | mean_ev=%s | model-market=%s | stale=%s | age>120m=%s",
+    as.character(r$stat), as.character(r$n_games_bucket), as.integer(r$rows),
+    .fmt_pct(r$under_share, 2), .fmt(r$mean_ev, 4), .fmt(r$mean_model_minus_market, 4),
+    .fmt_pct(r$stale_share, 1), .fmt_pct(r$age_gt_120_share, 1)
+  ))
+}
+
 out <- c(out, "", "## Statistical Tests (Strict Attribution)", "Source: `output/audit_ou_tests_latest.csv`", "")
 for (i in seq_len(nrow(tests_df))) {
   r <- tests_df[i, ]
@@ -885,9 +932,10 @@ out <- c(out, "", "## Logistic Regression (edge>0)", "Sources:", "- `output/audi
 if (nrow(logit_meta) > 0) {
   r <- logit_meta[1, ]
   out <- c(out, sprintf(
-    "- model_n=%d edge_pos_rate=%s converged=%s null_dev=%s resid_dev=%s AIC=%s",
+    "- model_n=%d edge_pos_rate=%s converged=%s null_dev=%s resid_dev=%s AIC=%s | terms=%s | skipped_reason=%s",
     as.integer(r$n), .fmt_pct(r$edge_pos_rate, 2), ifelse(isTRUE(r$converged), "yes", "no"),
-    .fmt(r$null_deviance, 3), .fmt(r$residual_deviance, 3), .fmt(r$aic, 3)
+    .fmt(r$null_deviance, 3), .fmt(r$residual_deviance, 3), .fmt(r$aic, 3),
+    as.character(r$terms_used %||% "NA"), as.character(r$skipped_reason %||% "NA")
   ))
 }
 if (nrow(logit_effect_tests) > 0) {
@@ -906,6 +954,7 @@ out <- c(
   paste0("- ", global_note),
   paste0("- ", freshness_note),
   paste0("- ", fresh_only_note),
+  sprintf("- Parsed `minutes_value` rows: %d | parsed `n_games_value` rows: %d.", minutes_valid, n_games_valid),
   "- `is_stale` is a runtime freshness flag and may be saturated in historical replays; line-age-to-tip is used as the primary stale-proxy for this audit.",
   "- No calibration/coverage thresholds were changed in this audit pass.",
   "",
@@ -928,6 +977,7 @@ message("Wrote: ", file.path("output", "audit_ou_scoring_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_freshness_source_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_line_age_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_minutes_bucket_latest.csv"))
+message("Wrote: ", file.path("output", "audit_ou_n_games_bucket_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_tests_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_edge_bootstrap_latest.csv"))
 message("Wrote: ", file.path("output", "audit_ou_skew_kfold_latest.csv"))

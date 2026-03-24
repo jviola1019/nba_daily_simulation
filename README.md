@@ -355,12 +355,18 @@ Gating calibration safeguards:
 - non-identity calibrators must beat identity by `GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT` (0.008)
 - `GATING_CALIBRATION_FORCE_IDENTITY_STATS` overrides specific stats to identity calibration at apply time (currently: `c("points")` — bypasses beta calibrator that compresses overs)
 - runtime shift guard falls back to raw pre-calibration probabilities when transforms over-shift or over-compress (`GATING_CALIBRATION_MAX_MEAN_SHIFT`, `GATING_CALIBRATION_MAX_MEDIAN_ABS_SHIFT`, `GATING_CALIBRATION_MIN_SPREAD_RATIO`)
-- per-stat shrinkage offset via `SHRINKAGE_STAT_OFFSET` (points=+0.10, rebounds/assists=0.00)
-- side-bias guard: `PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER` (0.001) allows noise-level corrections through
+- per-stat shrinkage offset via `SHRINKAGE_STAT_OFFSET` (points=+0.15, rebounds=+0.05, assists=+0.05)
+- side-bias guard: `PROP_SIDE_BIAS_GUARD_MAX_DELTA_BRIER` (0.005) allows corrections through
+- slope recalibration: `SLOPE_RECAL_ENABLE` = TRUE, damping 0.30, per-stat mean-shift safety guard (`SLOPE_RECAL_MAX_MEAN_SHIFT` = 0.03)
 - form recency: `FORM_HALFLIFE_GAMES` = 12 (half-life for exponential form weighting)
 - game pace factor: `GAME_PACE_SD` = 0.03 (cross-player pace correlation SD)
+- theta estimation: `THETA_ESTIMATION_METHOD` = "mle" (MASS::theta.ml preferred, MoM fallback); `EB_THETA_PSEUDOCOUNT` = 10 (Empirical Bayes shrinkage toward league median)
 - theta multipliers: `MARKET_ANCHOR_THETA_MULT_PTS` = 0.70, `_REB` = 3.0, `_AST` = 2.5 (NegBin overdispersion; also used as fallback when player-specific theta estimation fails)
-- correlation defaults: `DEFAULT_CORR_PTS_REB` = 0.15, `DEFAULT_CORR_PTS_AST` = 0.20, `DEFAULT_CORR_REB_AST` = 0.10 (population-average NBA Spearman correlations, shrinkage target for < 30 games)
+- correlation shrinkage: `CORRELATION_SHRINKAGE_METHOD` = "ledoit_wolf" (analytically optimal via corpcor::cor.shrink; "linear" as legacy fallback)
+- correlation defaults: `DEFAULT_CORR_PTS_REB` = 0.15, `DEFAULT_CORR_PTS_AST` = 0.20, `DEFAULT_CORR_REB_AST` = 0.10 (population-average NBA Spearman correlations)
+- empirical minutes SD: `USE_EMPIRICAL_MINUTES_SD` = TRUE (per-player SD from game logs; falls back to injury-status defaults)
+- positional defense: `USE_POSITIONAL_OPPONENT_ADJ` = TRUE (guard/wing/big opponent factors; team-level fallback for < 3 games)
+- Brier Skill Score (BSS): `metric_bss()` in metrics_eval.R (vs climatology and vs market reference)
 
 Supports per-stat calibrator selection among:
 - isotonic

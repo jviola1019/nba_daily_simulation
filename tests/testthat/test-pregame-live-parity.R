@@ -11,13 +11,13 @@ test_that("dynamic shrinkage formula produces identical results regardless of pa
   skip_if_not(exists("USE_DYNAMIC_SHRINKAGE"), "Dynamic shrinkage config not loaded")
 
   ## The dynamic shrinkage formula from NBAsimulation.R:
-  ## n_games < 20: effective = SHRINKAGE_BASE + SHRINKAGE_EARLY_SEASON_ADJ  (0.75)
+  ## n_games < 20: effective = SHRINKAGE_BASE + SHRINKAGE_EARLY_SEASON_ADJ  (0.40)
   ## n_games 20-59: linear interpolation
-  ## n_games >= 60: effective = SHRINKAGE_BASE + SHRINKAGE_LATE_SEASON_ADJ  (0.55)
+  ## n_games >= 60: effective = max(SHRINKAGE_FLOOR, SHRINKAGE_BASE + SHRINKAGE_LATE_SEASON_ADJ)  (0.25)
 
-  base <- if (exists("SHRINKAGE_BASE")) SHRINKAGE_BASE else 0.65
+  base <- if (exists("SHRINKAGE_BASE")) SHRINKAGE_BASE else 0.30
   early_adj <- if (exists("SHRINKAGE_EARLY_SEASON_ADJ")) SHRINKAGE_EARLY_SEASON_ADJ else 0.10
-  late_adj <- if (exists("SHRINKAGE_LATE_SEASON_ADJ")) SHRINKAGE_LATE_SEASON_ADJ else -0.10
+  late_adj <- if (exists("SHRINKAGE_LATE_SEASON_ADJ")) SHRINKAGE_LATE_SEASON_ADJ else -0.05
   early_cutoff <- if (exists("SHRINKAGE_EARLY_GAMES_CUTOFF")) SHRINKAGE_EARLY_GAMES_CUTOFF else 20
   late_cutoff <- if (exists("SHRINKAGE_LATE_GAMES_CUTOFF")) SHRINKAGE_LATE_GAMES_CUTOFF else 60
 

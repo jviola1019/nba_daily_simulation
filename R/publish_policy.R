@@ -1041,7 +1041,7 @@ evaluate_publish_policy <- function(results,
     min_cov <- min(min_cov, adaptive_min)
   }
   if (!is.na(coverage_pct) && coverage_pct < min_cov) {
-    execution_gates <- c(execution_gates, sprintf("Required market coverage %.1f%% is below %.1f%%.", coverage_pct * 100, min_cov * 100))
+    execution_gates <- c(execution_gates, sprintf("[COVERAGE_LOW] Required market coverage %.1f%% is below %.1f%%.", coverage_pct * 100, min_cov * 100))
     add_dq("warning", "market_coverage", sprintf("Coverage below threshold: %.1f%% < %.1f%%.", coverage_pct * 100, min_cov * 100))
   }
   if (nrow(disabled_markets) > 0) {
@@ -1052,7 +1052,7 @@ evaluate_publish_policy <- function(results,
 
   require_benchmark <- if (exists("PUBLISH_REQUIRE_BENCHMARK_BOOK")) isTRUE(PUBLISH_REQUIRE_BENCHMARK_BOOK) else TRUE
   if (isTRUE(require_benchmark) && !is.na(benchmark_pct) && benchmark_pct < min_cov) {
-    execution_gates <- c(execution_gates, sprintf("Benchmark book coverage %.1f%% is below %.1f%%.", benchmark_pct * 100, min_cov * 100))
+    execution_gates <- c(execution_gates, sprintf("[BENCHMARK_LOW] Benchmark book coverage %.1f%% is below %.1f%%.", benchmark_pct * 100, min_cov * 100))
     add_dq("warning", "benchmark_book", sprintf("Benchmark book (%s) coverage below threshold: %.1f%%.", if (exists("PUBLISH_BENCHMARK_BOOK")) PUBLISH_BENCHMARK_BOOK else "draftkings", benchmark_pct * 100))
   }
 
@@ -1061,7 +1061,7 @@ evaluate_publish_policy <- function(results,
   rolling_cal_oob <- isTRUE(windows$rolling_calibration_out_of_bounds)
   require_backtest <- if (exists("PUBLISH_REQUIRE_BACKTEST_CSV")) isTRUE(PUBLISH_REQUIRE_BACKTEST_CSV) else TRUE
   if (isTRUE(require_backtest) && !isTRUE(windows$rolling_ok)) {
-    execution_gates <- c(execution_gates, windows$rolling_reasons %||% "Rolling validation failed.")
+    execution_gates <- c(execution_gates, paste0("[ROLLING_FAIL] ", windows$rolling_reasons %||% "Rolling validation failed."))
     for (msg in windows$rolling_reasons %||% character()) {
       add_dq("warning", "model_integrity", msg)
     }
@@ -1072,12 +1072,12 @@ evaluate_publish_policy <- function(results,
     min_bt_rows <- if (exists("PUBLISH_MIN_BACKTEST_ROWS")) suppressWarnings(as.integer(PUBLISH_MIN_BACKTEST_ROWS)) else 0L
     min_bt_resolved <- if (exists("PUBLISH_MIN_BACKTEST_RESOLVED")) suppressWarnings(as.integer(PUBLISH_MIN_BACKTEST_RESOLVED)) else 0L
     if (!is.na(min_bt_rows) && min_bt_rows > 0 && bt_rows < min_bt_rows) {
-      msg <- sprintf("Backtest rows too low (%d < %d).", bt_rows, min_bt_rows)
+      msg <- sprintf("[BACKTEST_ROWS_LOW] Backtest rows too low (%d < %d).", bt_rows, min_bt_rows)
       execution_gates <- c(execution_gates, msg)
       add_dq("warning", "backtest", msg)
     }
     if (!is.na(min_bt_resolved) && min_bt_resolved > 0 && bt_resolved < min_bt_resolved) {
-      msg <- sprintf("Backtest resolved outcomes too low (%d < %d).", bt_resolved, min_bt_resolved)
+      msg <- sprintf("[BACKTEST_RESOLVED_LOW] Backtest resolved outcomes too low (%d < %d).", bt_resolved, min_bt_resolved)
       execution_gates <- c(execution_gates, msg)
       add_dq("warning", "backtest", msg)
     }
@@ -1374,6 +1374,34 @@ evaluate_publish_policy <- function(results,
     execution_enabled_team_markets <- identical(state, "A") && !isTRUE(team_domain_disabled)
   }
 
+  ## Sprint 18: Skew governance — degrade to State B if EV skew exceeds threshold
+  if (isTRUE(get0("SKEW_GOVERNANCE_ENABLE")) && identical(state, "A") && nrow(player_props) > 0) {
+    .skew_min_props <- as.integer(get0("SKEW_MIN_PROPS_FOR_GATE") %||% 30L)
+    .skew_max_ratio <- as.numeric(get0("SKEW_MAX_OVER_UNDER_RATIO") %||% 2.5)
+    if (all(c("ev_over", "ev_under") %in% names(player_props)) && nrow(player_props) >= .skew_min_props) {
+      .sk_over <- sum(player_props$ev_over > 0, na.rm = TRUE)
+      .sk_under <- sum(player_props$ev_under > 0, na.rm = TRUE)
+      .sk_total <- .sk_over + .sk_under
+      .sk_ratio <- if (min(.sk_over, .sk_under) > 0) {
+        max(.sk_over, .sk_under) / min(.sk_over, .sk_under)
+      } else {
+        ## One-sided EV (all overs or all unders) — ratio is undefined,
+        ## don't gate on this (could be legitimate with small EV window)
+        1.0
+      }
+      if (.sk_ratio > .skew_max_ratio) {
+        state <- "B"
+        execution_enabled_player_props <- FALSE
+        execution_gates <- c(execution_gates, sprintf(
+          "[SKEW_EXCEEDED] EV skew gate: over/under ratio=%.2f (>%.1f); over=%d under=%d",
+          .sk_ratio, .skew_max_ratio, .sk_over, .sk_under))
+        if (exists("log_warn", mode = "function")) {
+          log_warn("Skew governance: degrading to State B (ratio=%.2f > %.1f)", .sk_ratio, .skew_max_ratio)
+        }
+      }
+    }
+  }
+
   execution_enabled <- isTRUE(execution_enabled_player_props) || isTRUE(execution_enabled_team_markets)
   staking_enabled <- execution_enabled
   recommendations_enabled <- execution_enabled
@@ -1417,6 +1445,16 @@ evaluate_publish_policy <- function(results,
       ))
     } else {
       execution_gates_u
+    },
+    ## Sprint 20: Structured gate codes extracted from bracketed prefixes
+    execution_gate_codes = {
+      .all_gates <- if (isTRUE(live_decouple) && length(structural_u) == 0) {
+        c(player_domain_gate_reasons, team_domain_gate_reasons)
+      } else {
+        execution_gates_u
+      }
+      .codes <- regmatches(.all_gates, regexpr("\\[([A-Z_]+)\\]", .all_gates))
+      unique(gsub("[\\[\\]]", "", .codes))
     },
     advisory = unique(c(as.character(advisory %||% character()), as.character((compatibility$compatibility_summary %||% list())$message %||% character()))),
     advisory_reasons = unique(c(as.character(advisory %||% character()), as.character((compatibility$compatibility_summary %||% list())$message %||% character()))),

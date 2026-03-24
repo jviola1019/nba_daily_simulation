@@ -567,8 +567,7 @@ test_that("backfill_historical_prop_lines skips key-only providers when keys are
     start_date = as.Date("2026-01-10"),
     end_date = as.Date("2026-01-11"),
     cache_dir = td,
-    source_order = c("prop_odds_api", "sportsdataio_api", "odds_api_archive"),
-    allow_synthetic = FALSE
+    source_order = c("prop_odds_api", "sportsdataio_api", "odds_api_archive")
   )
 
   expect_true(is.data.frame(res))
@@ -692,8 +691,7 @@ test_that("backfill_historical_prop_lines can source from bettingpros_scrape", {
     start_date = as.Date("2026-01-10"),
     end_date = as.Date("2026-01-10"),
     cache_dir = td,
-    source_order = c("bettingpros_scrape"),
-    allow_synthetic = FALSE
+    source_order = c("bettingpros_scrape")
   )
 
   expect_true(is.data.frame(res))

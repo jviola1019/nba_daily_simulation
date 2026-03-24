@@ -20,6 +20,18 @@ cd /d "%~dp0\.."
 
 if not exist "output" mkdir output
 
+REM Log rotation (Sprint 17): rename existing log before starting
+if exist "output\site.log" (
+  for /f "tokens=2 delims==" %%a in ('wmic os get localdatetime /value 2^>nul') do (
+    set "dt=%%a"
+  )
+  if defined dt (
+    set "dt=%dt:~0,8%_%dt:~8,6%"
+    copy "output\site.log" "output\site_%dt%.log" >nul 2>&1
+  )
+  del "output\site.log" >nul 2>&1
+)
+
 echo Starting NBA Always-On Site on http://%HOST%:%PORT% ...
 start /b "" Rscript scripts/run_always_on_site.R --host=%HOST% --port=%PORT% > output/site.log 2>&1
 

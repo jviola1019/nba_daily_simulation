@@ -238,6 +238,172 @@ test_that("calc_player_rates role/minute prior mode changes low-sample bench shr
   expect_gt(rate_reb_h, rate_reb_g)
 })
 
+test_that("higher low-minute uplift weights raise low-sample bench points/rebounds priors without moving starters", {
+  skip_if_not(exists("calc_player_rates", mode = "function"))
+
+  mk_logs <- function(player_id, player_name, team, minutes, pts_per_min, reb_per_min, n_games, starter = FALSE) {
+    dates <- seq.Date(as.Date("2026-01-01"), by = "day", length.out = n_games)
+    data.frame(
+      player_id = rep(player_id, n_games),
+      player_name = rep(player_name, n_games),
+      team = rep(team, n_games),
+      game_date = dates,
+      minutes = rep(minutes, n_games),
+      points = round(minutes * pts_per_min),
+      rebounds = round(minutes * reb_per_min),
+      assists = rep(2, n_games),
+      starter = rep(starter, n_games),
+      stringsAsFactors = FALSE
+    )
+  }
+
+  logs <- dplyr::bind_rows(
+    mk_logs("s1", "Starter 1", "BOS", 34, 0.40, 0.17, 12, TRUE),
+    mk_logs("s2", "Starter 2", "NYK", 35, 0.42, 0.18, 12, TRUE),
+    mk_logs("s3", "Starter 3", "LAL", 33, 0.41, 0.19, 12, TRUE),
+    mk_logs("s4", "Starter 4", "DEN", 36, 0.39, 0.16, 12, TRUE),
+    mk_logs("s5", "Starter 5", "PHX", 34, 0.43, 0.17, 12, TRUE),
+    mk_logs("bpeer1", "Bench Peer 1", "MIA", 14, 0.62, 0.30, 16, FALSE),
+    mk_logs("bpeer2", "Bench Peer 2", "CHI", 15, 0.58, 0.28, 16, FALSE),
+    mk_logs("bpeer3", "Bench Peer 3", "ATL", 13, 0.65, 0.31, 16, FALSE),
+    mk_logs("btarget", "Bench Target", "BKN", 14, 0.70, 0.34, 2, FALSE)
+  )
+
+  old_vals <- list(
+    low_pts = get0("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS", envir = .GlobalEnv),
+    low_reb = get0("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS", envir = .GlobalEnv),
+    mid_pts = get0("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS", envir = .GlobalEnv),
+    mid_reb = get0("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS", envir = .GlobalEnv)
+  )
+  on.exit({
+    assign("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS", old_vals$low_pts, envir = .GlobalEnv)
+    assign("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS", old_vals$low_reb, envir = .GlobalEnv)
+    assign("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS", old_vals$mid_pts, envir = .GlobalEnv)
+    assign("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS", old_vals$mid_reb, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS", 0.35, envir = .GlobalEnv)
+  assign("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS", 0.20, envir = .GlobalEnv)
+  assign("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS", 0.20, envir = .GlobalEnv)
+  assign("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS", 0.12, envir = .GlobalEnv)
+  out_base <- calc_player_rates(logs, injuries = NULL, rate_prior_mode = "role_minute_hier")
+
+  assign("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_POINTS", 0.50, envir = .GlobalEnv)
+  assign("PROP_LOW_MINUTE_PRIOR_UPLIFT_WEIGHT_REBOUNDS", 0.35, envir = .GlobalEnv)
+  assign("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_POINTS", 0.28, envir = .GlobalEnv)
+  assign("PROP_BENCH_18_26_PRIOR_UPLIFT_WEIGHT_REBOUNDS", 0.22, envir = .GlobalEnv)
+  out_tuned <- calc_player_rates(logs, injuries = NULL, rate_prior_mode = "role_minute_hier")
+
+  tgt_base <- out_base[out_base$player_id == "btarget", , drop = FALSE]
+  tgt_tuned <- out_tuned[out_tuned$player_id == "btarget", , drop = FALSE]
+  starter_base <- out_base[out_base$player_id == "s1", , drop = FALSE]
+  starter_tuned <- out_tuned[out_tuned$player_id == "s1", , drop = FALSE]
+
+  tgt_base_pts <- as.numeric(tgt_base$mu_pts / pmax(tgt_base$projected_minutes, 1e-9))
+  tgt_tuned_pts <- as.numeric(tgt_tuned$mu_pts / pmax(tgt_tuned$projected_minutes, 1e-9))
+  tgt_base_reb <- as.numeric(tgt_base$mu_reb / pmax(tgt_base$projected_minutes, 1e-9))
+  tgt_tuned_reb <- as.numeric(tgt_tuned$mu_reb / pmax(tgt_tuned$projected_minutes, 1e-9))
+  tgt_base_ast <- as.numeric(tgt_base$mu_ast / pmax(tgt_base$projected_minutes, 1e-9))
+  tgt_tuned_ast <- as.numeric(tgt_tuned$mu_ast / pmax(tgt_tuned$projected_minutes, 1e-9))
+  starter_base_pts <- as.numeric(starter_base$mu_pts / pmax(starter_base$projected_minutes, 1e-9))
+  starter_tuned_pts <- as.numeric(starter_tuned$mu_pts / pmax(starter_tuned$projected_minutes, 1e-9))
+  starter_base_reb <- as.numeric(starter_base$mu_reb / pmax(starter_base$projected_minutes, 1e-9))
+  starter_tuned_reb <- as.numeric(starter_tuned$mu_reb / pmax(starter_tuned$projected_minutes, 1e-9))
+
+  expect_gt(tgt_tuned_pts, tgt_base_pts)
+  expect_gt(tgt_tuned_reb, tgt_base_reb)
+  expect_equal(tgt_tuned_ast, tgt_base_ast, tolerance = 1e-10)
+  expect_equal(starter_tuned_pts, starter_base_pts, tolerance = 1e-10)
+  expect_equal(starter_tuned_reb, starter_base_reb, tolerance = 1e-10)
+})
+
+test_that("rebound market-anchor dispersion change stays rebound-only", {
+  skip_if_not(exists("build_market_anchored_rates", mode = "function"))
+
+  prop_lines <- tibble::tibble(
+    player_id = rep("p1", 3),
+    player_name = rep("Test Player", 3),
+    team = rep("BOS", 3),
+    stat = c("points", "rebounds", "assists"),
+    line = c(24.5, 9.5, 6.5)
+  )
+
+  old_reb_mult <- get0("MARKET_ANCHOR_THETA_MULT_REB", envir = .GlobalEnv)
+  on.exit(assign("MARKET_ANCHOR_THETA_MULT_REB", old_reb_mult, envir = .GlobalEnv), add = TRUE)
+
+  assign("MARKET_ANCHOR_THETA_MULT_REB", 1.5, envir = .GlobalEnv)
+  base_rates <- build_market_anchored_rates(prop_lines)
+  assign("MARKET_ANCHOR_THETA_MULT_REB", 1.2, envir = .GlobalEnv)
+  tuned_rates <- build_market_anchored_rates(prop_lines)
+
+  expect_equal(tuned_rates$theta_pts, base_rates$theta_pts, tolerance = 1e-10)
+  expect_equal(tuned_rates$theta_ast, base_rates$theta_ast, tolerance = 1e-10)
+  expect_lt(as.numeric(tuned_rates$theta_reb[[1]]), as.numeric(base_rates$theta_reb[[1]]))
+})
+
+test_that("points/rebounds mu shrinkage tuning leaves assists unchanged", {
+  skip_if_not(exists("simulate_game_nb", mode = "function"))
+
+  player_rates <- data.frame(
+    player_id = "p1",
+    player_name = "Test Player",
+    mu_pts = 18,
+    mu_reb = 8,
+    mu_ast = 6,
+    theta_pts = 14,
+    theta_reb = 12,
+    theta_ast = 10,
+    projected_minutes = 32,
+    n_games = 20L,
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = rep("p1", 3),
+    player_name = rep("Test Player", 3),
+    stat = c("points", "rebounds", "assists"),
+    line = c(20.5, 8.5, 6.5),
+    over_odds = c(-110, -110, -110),
+    under_odds = c(-110, -110, -110),
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+
+  old_min_n <- get0("MU_MARKET_SHRINKAGE_MIN_N_GAMES", envir = .GlobalEnv)
+  old_pts <- MU_MARKET_SHRINKAGE_BY_STAT$points
+  old_reb <- MU_MARKET_SHRINKAGE_BY_STAT$rebounds
+  old_ast <- MU_MARKET_SHRINKAGE_BY_STAT$assists
+  on.exit({
+    assign("MU_MARKET_SHRINKAGE_MIN_N_GAMES", old_min_n, envir = .GlobalEnv)
+    MU_MARKET_SHRINKAGE_BY_STAT$points <<- old_pts
+    MU_MARKET_SHRINKAGE_BY_STAT$rebounds <<- old_reb
+    MU_MARKET_SHRINKAGE_BY_STAT$assists <<- old_ast
+  }, add = TRUE)
+
+  assign("MU_MARKET_SHRINKAGE_MIN_N_GAMES", 10L, envir = .GlobalEnv)
+  MU_MARKET_SHRINKAGE_BY_STAT$points <<- 0.55
+  MU_MARKET_SHRINKAGE_BY_STAT$rebounds <<- 0.50
+  MU_MARKET_SHRINKAGE_BY_STAT$assists <<- 0.50
+  set.seed(42)
+  base_out <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines, n_sim = 15000L)$prop_probs
+
+  assign("MU_MARKET_SHRINKAGE_MIN_N_GAMES", 8L, envir = .GlobalEnv)
+  MU_MARKET_SHRINKAGE_BY_STAT$points <<- 0.60
+  MU_MARKET_SHRINKAGE_BY_STAT$rebounds <<- 0.57
+  MU_MARKET_SHRINKAGE_BY_STAT$assists <<- 0.50
+  set.seed(42)
+  tuned_out <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines, n_sim = 15000L)$prop_probs
+
+  assist_base <- base_out[base_out$stat == "assists", "prob_over", drop = TRUE]
+  assist_tuned <- tuned_out[tuned_out$stat == "assists", "prob_over", drop = TRUE]
+  points_base <- base_out[base_out$stat == "points", "prob_over", drop = TRUE]
+  points_tuned <- tuned_out[tuned_out$stat == "points", "prob_over", drop = TRUE]
+  rebounds_base <- base_out[base_out$stat == "rebounds", "prob_over", drop = TRUE]
+  rebounds_tuned <- tuned_out[tuned_out$stat == "rebounds", "prob_over", drop = TRUE]
+
+  expect_equal(assist_tuned, assist_base, tolerance = 1e-10)
+  expect_true(abs(points_tuned - points_base) > 1e-6 || abs(rebounds_tuned - rebounds_base) > 1e-6)
+})
+
 test_that("build prop side-bias profile from resolved walk-forward rows is deterministic", {
   skip_if_not(exists(".build_prop_side_bias_profile", mode = "function"))
 
@@ -989,22 +1155,22 @@ test_that("dynamic shrinkage applies early-season adjustment when n_games < cuto
     }
   }, add = TRUE)
 
-  ## Early season: 5 games < cutoff (20). Expected effective = 0.65 + 0.10 = 0.75
+  ## Early season: 5 games < cutoff (20). Expected effective = 0.30 + 0.10 = 0.40
   assign("USE_DYNAMIC_SHRINKAGE",        TRUE,   envir = .GlobalEnv)
-  assign("SHRINKAGE_BASE",               0.65,   envir = .GlobalEnv)
+  assign("SHRINKAGE_BASE",               0.30,   envir = .GlobalEnv)
   assign("SHRINKAGE_EARLY_SEASON_ADJ",   0.10,   envir = .GlobalEnv)
-  assign("SHRINKAGE_LATE_SEASON_ADJ",   -0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_SEASON_ADJ",   -0.05,   envir = .GlobalEnv)
   assign("SHRINKAGE_EARLY_GAMES_CUTOFF", 20L,    envir = .GlobalEnv)
   assign("SHRINKAGE_LATE_GAMES_CUTOFF",  60L,    envir = .GlobalEnv)
-  assign("SHRINKAGE",                    0.70,   envir = .GlobalEnv)
+  assign("SHRINKAGE",                    0.30,   envir = .GlobalEnv)
 
   set.seed(42)
   result_early <- simulate_game_nb(.mk_rates_n_games(5L), diag(3),
                                    prop_lines = .mk_prop_lines_std(), n_sim = 5000L)
 
-  ## Baseline: disable dynamic shrinkage, use static 0.70
+  ## Baseline: disable dynamic shrinkage, use static 0.30
   assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
-  assign("SHRINKAGE",             0.70,  envir = .GlobalEnv)
+  assign("SHRINKAGE",             0.30,  envir = .GlobalEnv)
 
   set.seed(42)
   result_static <- simulate_game_nb(.mk_rates_n_games(5L), diag(3),
@@ -1013,7 +1179,7 @@ test_that("dynamic shrinkage applies early-season adjustment when n_games < cuto
   pp_early  <- result_early$prop_probs
   pp_static <- result_static$prop_probs
 
-  ## Early-season effective_shrinkage=0.75 pulls harder toward market than static=0.70.
+  ## Early-season effective_shrinkage=0.40 pulls harder toward market than static=0.30.
   ## Both market_prob_over=0.50 and model near 0.50 here, so |blended - market| with
   ## higher shrinkage should be ≤ |blended - market| with lower shrinkage.
   ## Just verify the columns exist and are finite (numeric integrity).
@@ -1044,17 +1210,17 @@ test_that("dynamic shrinkage applies late-season adjustment when n_games >= cuto
     }
   }, add = TRUE)
 
-  ## Late season: 65 games >= cutoff (60). Expected effective = 0.65 + (-0.10) = 0.55
+  ## Late season: 65 games >= cutoff (60). Expected effective = max(0.25, 0.30 + (-0.05)) = 0.25
   ## Use a model that is biased ABOVE market to make the direction testable.
   ## player mu_pts = 30, line = 20.5: model strongly favors over.
-  ## With lower shrinkage (0.55 vs 0.70), blended_prob_over should be further from market.
+  ## With lower shrinkage (0.25 vs 0.30), blended_prob_over should be further from market.
   assign("USE_DYNAMIC_SHRINKAGE",        TRUE,   envir = .GlobalEnv)
-  assign("SHRINKAGE_BASE",               0.65,   envir = .GlobalEnv)
+  assign("SHRINKAGE_BASE",               0.30,   envir = .GlobalEnv)
   assign("SHRINKAGE_EARLY_SEASON_ADJ",   0.10,   envir = .GlobalEnv)
-  assign("SHRINKAGE_LATE_SEASON_ADJ",   -0.10,   envir = .GlobalEnv)
+  assign("SHRINKAGE_LATE_SEASON_ADJ",   -0.05,   envir = .GlobalEnv)
   assign("SHRINKAGE_EARLY_GAMES_CUTOFF", 20L,    envir = .GlobalEnv)
   assign("SHRINKAGE_LATE_GAMES_CUTOFF",  60L,    envir = .GlobalEnv)
-  assign("SHRINKAGE",                    0.70,   envir = .GlobalEnv)
+  assign("SHRINKAGE",                    0.30,   envir = .GlobalEnv)
 
   biased_rates <- data.frame(
     player_id = "p1", player_name = "Test Player",
@@ -1075,7 +1241,7 @@ test_that("dynamic shrinkage applies late-season adjustment when n_games >= cuto
                                   prop_lines = biased_lines, n_sim = 5000L)
 
   assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
-  assign("SHRINKAGE",             0.70,  envir = .GlobalEnv)
+  assign("SHRINKAGE",             0.30,  envir = .GlobalEnv)
 
   set.seed(42)
   result_static70 <- simulate_game_nb(biased_rates, diag(3),
@@ -1084,13 +1250,13 @@ test_that("dynamic shrinkage applies late-season adjustment when n_games >= cuto
   pp_late   <- result_late$prop_probs
   pp_static <- result_static70$prop_probs
 
-  ## With dynamic late shrinkage=0.55 (less market weight), blended should be
-  ## further from market (0.50) toward model than static=0.70 blend.
+  ## With dynamic late shrinkage=0.25 (less market weight), blended should be
+  ## further from market (0.50) toward model than static=0.30 blend.
   dist_late   <- abs(pp_late$blended_prob_over   - pp_late$market_prob_over)
   dist_static <- abs(pp_static$blended_prob_over - pp_static$market_prob_over)
 
   expect_true(all(dist_late >= dist_static - 0.005),
-    info = sprintf("Late-season dynamic (0.55) should deviate from market more than static (0.70). dist_late=%.4f, dist_static=%.4f",
+    info = sprintf("Late-season dynamic (0.25) should deviate from market more than static (0.30). dist_late=%.4f, dist_static=%.4f",
                    mean(dist_late), mean(dist_static)))
 })
 
@@ -1113,7 +1279,7 @@ test_that("dynamic shrinkage falls back to SHRINKAGE when USE_DYNAMIC_SHRINKAGE=
   }, add = TRUE)
 
   assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
-  assign("SHRINKAGE",             0.70,  envir = .GlobalEnv)
+  assign("SHRINKAGE",             0.30,  envir = .GlobalEnv)
   assign("SHRINKAGE_BASE",        0.00,  envir = .GlobalEnv)  # would produce 0 shrinkage if used
 
   set.seed(42)
@@ -1121,7 +1287,7 @@ test_that("dynamic shrinkage falls back to SHRINKAGE when USE_DYNAMIC_SHRINKAGE=
                              prop_lines = .mk_prop_lines_std(), n_sim = 5000L)
   pp <- result$prop_probs
 
-  ## With SHRINKAGE=0.70 and market at 0.50, blended should be within 0.30 of 0.50
+  ## With SHRINKAGE=0.30 and market at 0.50, blended should be within 0.30 of 0.50
   expect_true(all(is.finite(pp$blended_prob_over)))
   expect_true(all(pp$blended_prob_over >= 0 & pp$blended_prob_over <= 1))
   ## Verify SHRINKAGE_BASE=0.00 had NO effect (dynamic is disabled)
@@ -1196,7 +1362,7 @@ test_that("live path uses dynamic effective_shrinkage not static SHRINKAGE", {
   assign("SHRINKAGE_LATE_SEASON_ADJ",    -0.20,  envir = .GlobalEnv)
   assign("SHRINKAGE_EARLY_GAMES_CUTOFF", 20L,    envir = .GlobalEnv)
   assign("SHRINKAGE_LATE_GAMES_CUTOFF",  30L,    envir = .GlobalEnv)
-  assign("SHRINKAGE",                    0.70,   envir = .GlobalEnv)
+  assign("SHRINKAGE",                    0.30,   envir = .GlobalEnv)
 
   set.seed(42)
   out_dyn <- simulate_live_game_state(
@@ -1205,7 +1371,7 @@ test_that("live path uses dynamic effective_shrinkage not static SHRINKAGE", {
     prop_lines = fx$prop_lines, n_sim = 3000L
   )
 
-  ## Dynamic OFF: uses static SHRINKAGE=0.70 regardless of SHRINKAGE_BASE
+  ## Dynamic OFF: uses static SHRINKAGE=0.30 regardless of SHRINKAGE_BASE
   assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
 
   set.seed(42)
@@ -1221,8 +1387,8 @@ test_that("live path uses dynamic effective_shrinkage not static SHRINKAGE", {
   expect_true(nrow(lpp_dyn) > 0,    info = "live_prop_probs empty with dynamic ON")
   expect_true(nrow(lpp_static) > 0, info = "live_prop_probs empty with dynamic OFF")
 
-  ## With effective=0.30, model has 70% weight; with static=0.70, model has only 30%.
-  ## So blended with dynamic should deviate more from market than blended with static.
+  ## With effective=0.30, model has 70% weight; with static=0.30, model has 70% weight too.
+  ## Both paths have same effective shrinkage here, so deviation should be similar.
   mkt_dyn    <- lpp_dyn$market_prob_over[[1]]
   mkt_static <- lpp_static$market_prob_over[[1]]
   blend_dyn    <- lpp_dyn$blended_prob_over[[1]]
@@ -1233,7 +1399,7 @@ test_that("live path uses dynamic effective_shrinkage not static SHRINKAGE", {
 
   expect_true(dist_dyn >= dist_static - 0.01,
     info = sprintf(
-      "Dynamic (eff=0.30) should give >= market deviation than static (0.70). dist_dyn=%.4f, dist_static=%.4f",
+      "Dynamic (eff=0.30) should give >= market deviation than static (0.30). dist_dyn=%.4f, dist_static=%.4f",
       dist_dyn, dist_static))
 })
 
@@ -1451,7 +1617,8 @@ test_that("dynamic shrinkage boundary values are correct", {
   e_cut   <- SHRINKAGE_EARLY_GAMES_CUTOFF
   l_cut   <- SHRINKAGE_LATE_GAMES_CUTOFF
 
-  ## Helper: replicate the dynamic shrinkage formula
+  ## Helper: replicate the dynamic shrinkage formula (with Sprint 21 floor)
+  .floor_s <- if (exists("SHRINKAGE_FLOOR") && is.numeric(SHRINKAGE_FLOOR)) SHRINKAGE_FLOOR else 0.0
   calc_eff <- function(n) {
     adj <- if (n < e_cut) {
       early_a
@@ -1461,13 +1628,13 @@ test_that("dynamic shrinkage boundary values are correct", {
       t_frac <- (n - e_cut) / (l_cut - e_cut)
       early_a * (1 - t_frac) + late_a * t_frac
     }
-    max(0, min(1, base_s + adj))
+    max(.floor_s, min(1, base_s + adj))
   }
 
-  ## Early season (n=10 < 20): base + early_adj = 0.65 + 0.10 = 0.75
+  ## Early season (n=10 < 20): base + early_adj = 0.30 + 0.10 = 0.40
   expect_equal(calc_eff(10), base_s + early_a, tolerance = 1e-6)
-  ## Late season (n=70 >= 60): base + late_adj = 0.65 + (-0.10) = 0.55
-  expect_equal(calc_eff(70), base_s + late_a, tolerance = 1e-6)
+  ## Late season (n=70 >= 60): base + late_adj = 0.30 + (-0.05) = 0.25 (floor=0.25)
+  expect_equal(calc_eff(70), max(.floor_s, base_s + late_a), tolerance = 1e-6)
   ## Mid-season (n=40): linear interpolation
   t_frac_40 <- (40 - e_cut) / (l_cut - e_cut)
   expected_40 <- base_s + early_a * (1 - t_frac_40) + late_a * t_frac_40
@@ -1570,4 +1737,776 @@ test_that("config validation catches bad DEFAULT_CORR values", {
     expect_error(.validate_config(), "Configuration validation failed"),
     "DEFAULT_CORR_PTS_REB"
   )
+})
+
+## =============================================================================
+## Sprint 16: EV skew regression test
+## =============================================================================
+
+test_that("simulation over/under EV balance does not exceed 3x skew", {
+  skip_if_not(exists("simulate_player_stats", mode = "function"),
+              "simulate_player_stats not available")
+  skip_if_not(exists("expected_value_units", mode = "function"),
+              "expected_value_units not available")
+  skip_if_not(exists("american_to_probability", mode = "function"),
+              "american_to_probability not available")
+
+  set.seed(42)
+  n_sim <- 5000L
+  ## Controlled scenario: mu near the line for each stat
+  scenarios <- list(
+    list(stat = "points",  mu = 22, theta = 15, line = 22.5, odds_over = -110, odds_under = -110),
+    list(stat = "rebounds", mu = 8,  theta = 24, line = 8.5,  odds_over = -110, odds_under = -110),
+    list(stat = "assists",  mu = 5,  theta = 12, line = 5.5,  odds_over = -110, odds_under = -110)
+  )
+
+  for (sc in scenarios) {
+    corr <- diag(3)
+    mu_vec <- c(sc$mu, 8, 5)
+    theta_vec <- c(sc$theta, 24, 12)
+    sims <- simulate_player_stats(mu_vec, theta_vec, corr, n_sim = n_sim)
+    stat_idx <- switch(sc$stat, points = 1, rebounds = 2, assists = 3)
+    sim_col <- sims[, stat_idx]
+    prob_over_raw <- mean(sim_col > sc$line)
+
+    ## Apply effective shrinkage (mimicking pipeline with stat offset)
+    offset <- as.numeric(SHRINKAGE_STAT_OFFSET[[sc$stat]] %||% 0)
+    eff_shrinkage <- min(1, max(0, SHRINKAGE + offset))
+    p_market <- american_to_probability(sc$odds_over)
+    p_market_under <- american_to_probability(sc$odds_under)
+    p_market_fair <- p_market / (p_market + p_market_under)
+    prob_over_blended <- (1 - eff_shrinkage) * prob_over_raw + eff_shrinkage * p_market_fair
+    prob_under_blended <- 1 - prob_over_blended
+
+    ev_over  <- expected_value_units(prob_over_blended, sc$odds_over)
+    ev_under <- expected_value_units(prob_under_blended, sc$odds_under)
+
+    ## At least one side should have positive EV or both near zero
+    ## The key check: neither side should dominate > 3x in a repeated sampling scenario
+    ## We test that the blended probability is within reasonable range of 0.50
+    expect_true(abs(prob_over_blended - 0.50) < 0.10,
+                label = sprintf("%s blended P(over)=%.3f should be within 0.10 of 0.50",
+                                sc$stat, prob_over_blended))
+  }
+})
+
+## =============================================================================
+## Sprint 16: Positional opponent defense tests
+## =============================================================================
+
+test_that("detect_player_position_bucket classifies correctly", {
+  skip_if_not(exists("detect_player_position_bucket", mode = "function"),
+              "detect_player_position_bucket not available")
+
+  ## Center-type: high reb/min, low ast/min
+  expect_equal(detect_player_position_bucket(0.30, 0.05), "big")  # ratio = 6.0
+  ## Guard-type: low reb/min, high ast/min
+  expect_equal(detect_player_position_bucket(0.08, 0.20), "guard")  # ratio = 0.4
+  ## Wing-type: balanced
+  expect_equal(detect_player_position_bucket(0.15, 0.12), "wing")  # ratio = 1.25
+
+  ## Vectorized
+  result <- detect_player_position_bucket(c(0.30, 0.08, 0.15), c(0.05, 0.20, 0.12))
+  expect_equal(result, c("big", "guard", "wing"))
+})
+
+test_that("compute_positional_opponent_adjustments returns valid factors", {
+  skip_if_not(exists("compute_positional_opponent_adjustments", mode = "function"),
+              "compute_positional_opponent_adjustments not available")
+
+  ## Create minimal fake logs
+  set.seed(33)
+  n <- 60
+  fake_logs <- tibble(
+    player_id = rep(c("guard1", "big1", "wing1"), each = n/3),
+    game_id = rep(paste0("g", 1:(n/3)), 3),
+    game_date = rep(Sys.Date() - seq_len(n/3), 3),
+    opponent = rep(c("OPP_A", "OPP_B", "OPP_A", "OPP_B"), length.out = n),
+    minutes = runif(n, 20, 35),
+    points = c(rnbinom(n/3, 10, mu=22), rnbinom(n/3, 20, mu=12), rnbinom(n/3, 12, mu=16)),
+    rebounds = c(rnbinom(n/3, 20, mu=3),  rnbinom(n/3, 15, mu=10), rnbinom(n/3, 18, mu=6)),
+    assists = c(rnbinom(n/3, 12, mu=7),  rnbinom(n/3, 25, mu=2),  rnbinom(n/3, 15, mu=4))
+  )
+
+  result <- compute_positional_opponent_adjustments(fake_logs, min_games = 2)
+  expect_true(nrow(result) > 0)
+  expect_true(all(c("opponent", "position_bucket", "opp_pts_factor") %in% names(result)))
+  ## Factors should be centered around 1.0
+  expect_true(all(result$opp_pts_factor > 0))
+  expect_true(all(result$opp_reb_factor > 0))
+})
+
+## =============================================================================
+## Sprint 16: BSS metric tests
+## =============================================================================
+
+test_that("metric_bss returns 0 when model equals reference", {
+  skip_if_not(exists("metric_bss", mode = "function"), "metric_bss not available")
+  pred <- c(0.6, 0.4, 0.7, 0.3)
+  actual <- c(1, 0, 1, 0)
+  bss <- metric_bss(pred, actual, ref_pred = pred)
+  expect_equal(bss, 0, tolerance = 1e-10)
+})
+
+test_that("metric_bss > 0 when model beats climatology", {
+  skip_if_not(exists("metric_bss", mode = "function"), "metric_bss not available")
+  ## Good predictions: close to actual
+  pred <- c(0.9, 0.1, 0.8, 0.2)
+  actual <- c(1, 0, 1, 0)
+  bss <- metric_bss(pred, actual)
+  expect_true(bss > 0, label = "Good predictions should have positive BSS vs climatology")
+})
+
+test_that("metric_bss < 0 when model is worse than climatology", {
+  skip_if_not(exists("metric_bss", mode = "function"), "metric_bss not available")
+  ## Bad predictions: inverted
+  pred <- c(0.1, 0.9, 0.2, 0.8)
+  actual <- c(1, 0, 1, 0)
+  bss <- metric_bss(pred, actual)
+  expect_true(bss < 0, label = "Inverted predictions should have negative BSS")
+})
+
+test_that("metric_bss handles edge cases", {
+  skip_if_not(exists("metric_bss", mode = "function"), "metric_bss not available")
+  ## Empty input
+  expect_true(is.na(metric_bss(numeric(0), numeric(0))))
+  ## All same outcome (base rate = 1.0, Brier_ref = 0)
+  expect_true(is.na(metric_bss(c(0.9, 0.8), c(1, 1))))
+})
+
+test_that("simulate_minutes uses empirical SD when provided", {
+  skip_if_not(exists("simulate_minutes", mode = "function"),
+              "simulate_minutes not available")
+  set.seed(88)
+  ## With empirical SD of 1.0 (very tight), variance should be small
+  tight <- simulate_minutes(30, "Active", n_sim = 5000, empirical_sd = 1.0)
+  expect_true(sd(tight) < 2.0,
+              label = "Empirical SD=1.0 should produce tight minutes distribution")
+
+  ## With empirical SD of 8.0 (very loose), variance should be larger
+  wide <- simulate_minutes(30, "Active", n_sim = 5000, empirical_sd = 8.0)
+  expect_true(sd(wide) > 5.0,
+              label = "Empirical SD=8.0 should produce wide minutes distribution")
+
+  ## Empirical SD should override injury-based SD
+  expect_true(sd(tight) < sd(wide))
+})
+
+test_that("Ledoit-Wolf correlation shrinkage produces valid PD matrix", {
+  skip_if_not(exists("estimate_correlation_matrix", mode = "function"),
+              "estimate_correlation_matrix not available")
+  skip_if_not(requireNamespace("corpcor", quietly = TRUE), "corpcor not available")
+
+  ## Create small sample game logs (n=15)
+  set.seed(77)
+  n <- 15
+  fake_logs <- data.frame(
+    player_id = rep("test_player", n),
+    game_date = Sys.Date() - seq_len(n),
+    minutes = runif(n, 25, 35),
+    points = rnbinom(n, size = 10, mu = 22),
+    rebounds = rnbinom(n, size = 20, mu = 8),
+    assists = rnbinom(n, size = 12, mu = 5)
+  )
+
+  old_method <- get0("CORRELATION_SHRINKAGE_METHOD", envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_method)) assign("CORRELATION_SHRINKAGE_METHOD", old_method, envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("CORRELATION_SHRINKAGE_METHOD", "ledoit_wolf", envir = .GlobalEnv)
+
+  corr <- estimate_correlation_matrix(fake_logs, player_id = "test_player")
+  expect_equal(dim(corr), c(3, 3))
+  expect_equal(unname(diag(corr)), c(1, 1, 1), tolerance = 1e-6)
+  ## Must be positive definite
+  eigs <- eigen(corr, symmetric = TRUE, only.values = TRUE)$values
+  expect_true(all(eigs > 0), label = "Ledoit-Wolf matrix must be positive definite")
+})
+
+test_that("MLE theta estimation produces valid theta from NegBin samples", {
+  skip_if_not(requireNamespace("MASS", quietly = TRUE), "MASS not available")
+  set.seed(99)
+  ## Generate NegBin samples with known theta=10, mu=20
+  y <- rnbinom(50, size = 10, mu = 20)
+  mu <- mean(y)
+  theta_mle <- MASS::theta.ml(y, mu, limit = 50)
+  expect_true(is.finite(theta_mle) && theta_mle > 0)
+  ## MLE should recover theta within reasonable range (0.5x to 3x true value)
+  expect_true(theta_mle > 3 && theta_mle < 30,
+              label = sprintf("MLE theta=%.2f should be in [3, 30] for true theta=10", theta_mle))
+})
+
+test_that("Empirical Bayes theta shrinkage pulls small-sample toward league median", {
+  ## Simulate: player with 5 games has extreme theta, league median is moderate
+  player_theta <- 50  # extreme
+
+  league_median <- 10
+  n_games <- 5
+  eb_pseudocount <- 10
+  eb_w <- n_games / (n_games + eb_pseudocount)
+  theta_shrunk <- eb_w * player_theta + (1 - eb_w) * league_median
+
+  ## Shrunk theta should be between player and league values, closer to league
+  expect_true(theta_shrunk > league_median && theta_shrunk < player_theta)
+  expect_true(theta_shrunk < 30, label = "EB shrinkage should pull extreme theta toward league median")
+
+  ## With many games, should stay close to player theta
+  n_games_large <- 60
+  eb_w_large <- n_games_large / (n_games_large + eb_pseudocount)
+  theta_large <- eb_w_large * player_theta + (1 - eb_w_large) * league_median
+  expect_true(theta_large > 40, label = "Large sample should keep theta near player estimate")
+})
+
+test_that("slope recalibration safety guard reverts excessive shifts", {
+  skip_if_not(exists(".apply_slope_recalibration", mode = "function"),
+              ".apply_slope_recalibration not available")
+
+  ## Create a scenario where slope recal would create a large shift
+  old_enable <- get0("SLOPE_RECAL_ENABLE", envir = .GlobalEnv)
+  old_params <- get0("SLOPE_RECAL_PARAMS", envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_enable)) assign("SLOPE_RECAL_ENABLE", old_enable, envir = .GlobalEnv)
+    if (!is.null(old_params)) assign("SLOPE_RECAL_PARAMS", old_params, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("SLOPE_RECAL_ENABLE", TRUE, envir = .GlobalEnv)
+  ## Extreme params that would shift mean significantly
+  assign("SLOPE_RECAL_PARAMS", list(
+    points = list(slope = 3.0, intercept = 0.5)
+  ), envir = .GlobalEnv)
+
+  probs <- c(0.45, 0.50, 0.55, 0.48, 0.52)
+  result <- .apply_slope_recalibration(probs, rep("points", 5))
+  ## With extreme params, the function should still return valid probabilities
+
+  expect_true(all(result >= 0 & result <= 1),
+              label = "slope recal output must be valid probabilities")
+})
+
+## =============================================================================
+## Sprint 17: Analytical CDF for Individual Stat Props
+## =============================================================================
+
+test_that("analytical NegBin CDF gives correct P(over) for known parameters", {
+  ## For NegBin(mu=25, theta=17.5): P(X > 24.5) = 1 - pnbinom(24, mu=25, size=17.5)
+  expected <- 1 - pnbinom(24, mu = 25, size = 17.5)
+  ## Should be slightly above 0.50 since mu=25 > line=24.5
+
+  expect_true(expected > 0.48 && expected < 0.58,
+              label = "P(over) for mu=25, line=24.5 should be near 0.50")
+  ## For mu=20, theta=14 (points-like), line=20.5: P(X > 20.5)
+  p_over <- 1 - pnbinom(20, mu = 20, size = 14)
+  expect_true(p_over > 0.35 && p_over < 0.55,
+              label = "P(over) for mu=20, line=20.5 should be reasonable")
+})
+
+test_that("analytical CDF matches simulation P(over) within tolerance (no minutes uncertainty)", {
+  skip_if_not(exists("simulate_player_stats", mode = "function"))
+  set.seed(42)
+  mu <- c(25, 8, 6)
+  theta <- c(17.5, 24, 15)
+  corr <- diag(3)
+  sims <- simulate_player_stats(mu, theta, corr, n_sim = 50000L)
+  ## Compare analytical vs simulation for each stat
+  lines <- c(24.5, 7.5, 5.5)
+  for (j in 1:3) {
+    p_sim <- mean(sims[, j] > lines[j])
+    p_cdf <- 1 - pnbinom(floor(lines[j]), mu = mu[j], size = theta[j])
+    expect_true(abs(p_sim - p_cdf) < 0.02,
+                label = sprintf("stat %d: sim=%.3f vs cdf=%.3f, diff=%.4f",
+                                j, p_sim, p_cdf, p_sim - p_cdf))
+  }
+})
+
+test_that("analytical CDF is higher than minutes-uncertain simulation P(over) for points", {
+  ## With minutes uncertainty, the mixture of NegBins has more variance → lower P(over).
+  ## Analytical CDF at base mu should be HIGHER (closer to 0.50) than simulation-based.
+  skip_if_not(exists("simulate_player_stats", mode = "function"))
+  set.seed(99)
+  mu_pts <- 25
+  theta_pts <- 17.5
+  line <- 24.5
+  ## Analytical CDF: clean NegBin
+  p_cdf <- 1 - pnbinom(floor(line), mu = mu_pts, size = theta_pts)
+  ## Simulation with minutes uncertainty: vary mu per draw
+  n_sim <- 20000
+  sim_min <- rnorm(n_sim, mean = 33, sd = 3)
+  sim_min <- pmax(pmin(sim_min, 48), 10)
+  mu_scaled <- mu_pts * (sim_min / 33)
+  draws <- sapply(mu_scaled, function(m) qnbinom(runif(1), mu = m, size = theta_pts))
+  p_sim_uncertain <- mean(draws > line)
+  ## Analytical CDF should be >= simulation (or very close)
+  expect_true(p_cdf >= p_sim_uncertain - 0.02,
+              label = sprintf("CDF=%.3f should be >= uncertain sim=%.3f",
+                              p_cdf, p_sim_uncertain))
+})
+
+test_that("USE_ANALYTICAL_CDF_PROPS config toggle exists", {
+  skip_if_not(exists("USE_ANALYTICAL_CDF_PROPS"))
+  ## Disabled by default: simulation variance helps P(over) for right-skewed NegBin
+  expect_false(USE_ANALYTICAL_CDF_PROPS,
+               label = "analytical CDF disabled (simulation variance adds helpful right-tail weight)")
+})
+
+test_that("GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT routes isotonic for points", {
+  skip_if_not(exists("GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT"))
+  pref <- GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT
+  expect_equal(pref[["points"]], "isotonic",
+               label = "points should prefer isotonic calibration")
+  expect_null(pref[["rebounds"]], label = "rebounds should use default method")
+  expect_null(pref[["assists"]], label = "assists should use default method")
+})
+
+test_that("GATING_CALIBRATION_FORCE_IDENTITY_STATS: assists+points on identity, rebounds gated (Sprint 23)", {
+  skip_if_not(exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS"))
+  expect_true("assists" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+              label = "assists must remain on identity (Sprint 23)")
+  expect_true("points" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+              label = "points on identity (beta calibrator over-compresses, slope 0.094)")
+  expect_false("rebounds" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+               label = "rebounds re-enabled for gating calibration (isotonic BSS 0.017)")
+})
+
+test_that("SHRINKAGE_STAT_OFFSET for points is 0.0 (Sprint 20: mu shrinkage fully absorbs correction)", {
+  skip_if_not(exists("SHRINKAGE_STAT_OFFSET"))
+  expect_equal(SHRINKAGE_STAT_OFFSET[["points"]], 0.0,
+               label = "points offset = 0.0 — mu market shrinkage handles root cause entirely")
+})
+
+## =============================================================================
+## Sprint 18: Market-informed mu shrinkage tests
+## =============================================================================
+
+test_that("MU_MARKET_SHRINKAGE config exists and is valid", {
+  skip_if_not(exists("MU_MARKET_SHRINKAGE"))
+  expect_true(is.numeric(MU_MARKET_SHRINKAGE))
+  expect_true(MU_MARKET_SHRINKAGE >= 0 && MU_MARKET_SHRINKAGE <= 1)
+})
+
+test_that("MU_MARKET_SHRINKAGE_BY_STAT has per-stat overrides", {
+  skip_if_not(exists("MU_MARKET_SHRINKAGE_BY_STAT"))
+  expect_true(is.list(MU_MARKET_SHRINKAGE_BY_STAT))
+  expect_true("points" %in% names(MU_MARKET_SHRINKAGE_BY_STAT))
+  for (s in names(MU_MARKET_SHRINKAGE_BY_STAT)) {
+    v <- MU_MARKET_SHRINKAGE_BY_STAT[[s]]
+    expect_true(is.numeric(v) && v >= 0 && v <= 1, label = paste0("stat=", s, " value=", v))
+  }
+})
+
+test_that("mu market shrinkage blends correctly", {
+  ## Pure arithmetic test: (1 - shrink) * model + shrink * market
+  mu_model <- 13.0
+  market_line <- 22.0
+  shrink <- 0.45
+
+  mu_blended <- (1 - shrink) * mu_model + shrink * market_line
+  expect_equal(mu_blended, 13 * 0.55 + 22 * 0.45)
+  expect_true(mu_blended > mu_model, label = "blended mu should be higher than model mu")
+  expect_true(mu_blended < market_line, label = "blended mu should be lower than market line")
+})
+
+test_that("mu market shrinkage raises P(over) for NegBin", {
+  set.seed(42)
+  ## Scenario: model mu=13, line=20, theta=5
+  ## Without mu shrinkage: P(over 20) is very low
+  ## With mu shrinkage toward market: P(over 20) increases
+  mu_model <- 13.0
+  line <- 20.0
+  theta <- 5.0
+  market_line <- 20.5
+
+  p_over_raw <- 1 - pnbinom(floor(line), mu = mu_model, size = theta)
+
+  mu_shrunk <- 0.55 * mu_model + 0.45 * market_line
+  p_over_shrunk <- 1 - pnbinom(floor(line), mu = mu_shrunk, size = theta)
+
+  expect_true(p_over_shrunk > p_over_raw,
+              label = "mu shrinkage toward market should increase P(over)")
+})
+
+test_that("mu market shrinkage skips low-sample players", {
+  skip_if_not(exists("MU_MARKET_SHRINKAGE_MIN_N_GAMES"))
+  min_n <- MU_MARKET_SHRINKAGE_MIN_N_GAMES
+  expect_true(min_n >= 1, label = "min_n_games should be at least 1")
+  ## Players with n_games < min_n should not have mu adjusted
+  ## (they use market-anchored path instead)
+})
+
+## =============================================================================
+## Sprint 18: Theta floor/ceiling bounds tests
+## =============================================================================
+
+test_that("THETA_FLOOR_MULT and THETA_CEILING_MULT config exist", {
+  skip_if_not(exists("THETA_FLOOR_MULT") && exists("THETA_CEILING_MULT"))
+  expect_true(is.list(THETA_FLOOR_MULT))
+  expect_true(is.list(THETA_CEILING_MULT))
+  expect_true("points" %in% names(THETA_FLOOR_MULT))
+  expect_true("points" %in% names(THETA_CEILING_MULT))
+  ## Floor < ceiling for each stat
+  for (s in intersect(names(THETA_FLOOR_MULT), names(THETA_CEILING_MULT))) {
+    expect_true(THETA_FLOOR_MULT[[s]] < THETA_CEILING_MULT[[s]],
+                label = paste0("floor < ceiling for stat=", s))
+  }
+})
+
+test_that("theta clamp prevents extreme overdispersion", {
+  ## Very small theta → extreme overdispersion → low P(over)
+  mu <- 20.0
+  theta_extreme <- 0.5  # extremely low: variance = mu + mu^2/theta = 20 + 800 = 820
+  line <- 20.0
+  floor_mult <- 1.0
+  theta_clamped <- max(theta_extreme, mu * floor_mult)
+
+  p_over_extreme <- 1 - pnbinom(floor(line), mu = mu, size = theta_extreme)
+  p_over_clamped <- 1 - pnbinom(floor(line), mu = mu, size = theta_clamped)
+
+  expect_true(p_over_clamped >= p_over_extreme,
+              label = "clamped theta should give equal or higher P(over)")
+  expect_equal(theta_clamped, 20.0, label = "clamped to mu * 1.0 = 20")
+})
+
+test_that("theta clamp prevents near-Poisson collapse", {
+  mu <- 20.0
+  theta_huge <- 1e9  # near-Poisson
+  ceiling_mult <- 10.0
+  theta_clamped <- min(theta_huge, mu * ceiling_mult)
+
+  expect_equal(theta_clamped, 200.0, label = "clamped to mu * 10.0 = 200")
+})
+
+## =============================================================================
+## Sprint 18: Skew governance tests
+## =============================================================================
+
+test_that("SKEW_GOVERNANCE config params exist and are valid", {
+  skip_if_not(exists("SKEW_GOVERNANCE_ENABLE"))
+  expect_true(is.logical(SKEW_GOVERNANCE_ENABLE))
+  expect_true(SKEW_MAX_OVER_UNDER_RATIO > 1)
+  expect_true(SKEW_WARN_OVER_UNDER_RATIO > 1)
+  expect_true(SKEW_WARN_OVER_UNDER_RATIO <= SKEW_MAX_OVER_UNDER_RATIO)
+  expect_true(SKEW_MIN_PROPS_FOR_GATE >= 1)
+  expect_true(SKEW_MAX_MEAN_PROB_DEVIATION > 0 && SKEW_MAX_MEAN_PROB_DEVIATION <= 0.20)
+})
+
+test_that(".check_ev_skew detects extreme skew", {
+  skip_if_not(exists(".check_ev_skew", mode = "function"))
+  checks <- tibble(check = character(), status = character(),
+                   detail = character(), severity = character())
+
+  ## Construct a heavily skewed prop set: 40 +EV unders, 2 +EV overs
+  ## (must have BOTH sides positive to trigger ratio check)
+  df <- tibble(
+    side = c(rep("under", 40), rep("over", 10)),
+    ev = c(rep(0.05, 40), rep(0.05, 2), rep(-0.01, 8)),
+    blended_prob = c(rep(0.45, 40), rep(0.55, 10))
+  )
+
+  old_enable <- get0("SKEW_GOVERNANCE_ENABLE")
+  old_max <- get0("SKEW_MAX_OVER_UNDER_RATIO")
+  old_min_props <- get0("SKEW_MIN_PROPS_FOR_GATE")
+  assign("SKEW_GOVERNANCE_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("SKEW_MAX_OVER_UNDER_RATIO", 2.5, envir = .GlobalEnv)
+  assign("SKEW_MIN_PROPS_FOR_GATE", 10L, envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_enable)) assign("SKEW_GOVERNANCE_ENABLE", old_enable, envir = .GlobalEnv)
+    if (!is.null(old_max)) assign("SKEW_MAX_OVER_UNDER_RATIO", old_max, envir = .GlobalEnv)
+    if (!is.null(old_min_props)) assign("SKEW_MIN_PROPS_FOR_GATE", old_min_props, envir = .GlobalEnv)
+  })
+
+  result <- .check_ev_skew(df, "test", checks)
+  ## Should fail: 40/2 = 20x ratio
+  expect_true(any(result$status == "FAIL"), label = "extreme skew should trigger FAIL")
+})
+
+test_that(".check_ev_skew passes for balanced output", {
+  skip_if_not(exists(".check_ev_skew", mode = "function"))
+  checks <- tibble(check = character(), status = character(),
+                   detail = character(), severity = character())
+
+  df <- tibble(
+    side = c(rep("over", 15), rep("under", 18)),
+    ev = rep(0.03, 33),
+    blended_prob = c(rep(0.52, 15), rep(0.48, 18))
+  )
+
+  old_enable <- get0("SKEW_GOVERNANCE_ENABLE")
+  old_max <- get0("SKEW_MAX_OVER_UNDER_RATIO")
+  old_min_props <- get0("SKEW_MIN_PROPS_FOR_GATE")
+  assign("SKEW_GOVERNANCE_ENABLE", TRUE, envir = .GlobalEnv)
+  assign("SKEW_MAX_OVER_UNDER_RATIO", 2.5, envir = .GlobalEnv)
+  assign("SKEW_MIN_PROPS_FOR_GATE", 10L, envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_enable)) assign("SKEW_GOVERNANCE_ENABLE", old_enable, envir = .GlobalEnv)
+    if (!is.null(old_max)) assign("SKEW_MAX_OVER_UNDER_RATIO", old_max, envir = .GlobalEnv)
+    if (!is.null(old_min_props)) assign("SKEW_MIN_PROPS_FOR_GATE", old_min_props, envir = .GlobalEnv)
+  })
+
+  result <- .check_ev_skew(df, "test", checks)
+  ## 18/15 = 1.2x — should pass
+  expect_true(all(result$status == "PASS"), label = "balanced skew should PASS")
+})
+
+## =============================================================================
+## Sprint 20: Pipeline order and structural tests
+## =============================================================================
+
+test_that("Sprint 20: SHRINKAGE_BASE config matches reduced value", {
+  skip_if_not(exists("SHRINKAGE_BASE"))
+  expect_equal(SHRINKAGE_BASE, 0.30, tolerance = 0.01,
+               label = "SHRINKAGE_BASE should be 0.30 (Sprint 20 pipeline restructure)")
+})
+
+test_that("Sprint 20: SHRINKAGE config matches reduced value", {
+  skip_if_not(exists("SHRINKAGE"))
+  expect_equal(SHRINKAGE, 0.30, tolerance = 0.01,
+               label = "SHRINKAGE should be 0.30 (Sprint 20 pipeline restructure)")
+})
+
+test_that("Sprint 20: SHRINKAGE_STAT_OFFSET points and assists are zero", {
+  skip_if_not(exists("SHRINKAGE_STAT_OFFSET"))
+  expect_equal(SHRINKAGE_STAT_OFFSET[["points"]], 0.0,
+               label = "points offset = 0.0 — mu shrinkage absorbs")
+  expect_equal(SHRINKAGE_STAT_OFFSET[["assists"]], 0.0,
+               label = "assists offset = 0.0 — mu shrinkage absorbs")
+})
+
+test_that("Sprint 21: RESEARCH_PENDING_SHRINKAGE removed", {
+  expect_false(exists("RESEARCH_PENDING_SHRINKAGE_ENABLE"),
+               label = "RESEARCH_PENDING_SHRINKAGE_ENABLE should not exist (removed Sprint 21)")
+  expect_false(exists("RESEARCH_PENDING_SHRINKAGE_TARGET"),
+               label = "RESEARCH_PENDING_SHRINKAGE_TARGET should not exist (removed Sprint 21)")
+})
+
+test_that("Sprint 20: team market shrinkage reduced", {
+  skip_if_not(exists("SHRINKAGE_TEAM_MARKETS"))
+  expect_equal(SHRINKAGE_TEAM_MARKETS, 0.88, tolerance = 0.01,
+               label = "team market shrinkage should be 0.88")
+})
+
+test_that("Sprint 20: Normal CDF team markets produce bounded probabilities", {
+  ## Analytical Normal CDF with SD=12 should produce moderate probabilities
+  ## unlike empirical CDF which can produce extreme 0.10/0.90 values
+  team_sd <- if (exists("TEAM_TOTAL_SD") && is.finite(TEAM_TOTAL_SD)) TEAM_TOTAL_SD else 12.0
+  sim_total_mean <- 220.0
+  lines <- c(210.5, 215.5, 220.5, 225.5, 230.5)
+
+  probs <- pnorm(lines, mean = sim_total_mean, sd = team_sd, lower.tail = FALSE)
+
+  ## All probs should be in [0.15, 0.85] range — not extreme
+  expect_true(all(probs > 0.10 & probs < 0.90),
+    info = sprintf("Normal CDF probs: %s", paste(round(probs, 3), collapse = ", ")))
+})
+
+test_that("Sprint 20: symmetric minutes normalization works both directions", {
+  ## Upscale: team with 230 min toward 240 target
+  target <- 240
+  low_min <- 230
+  scale_up <- target / low_min
+  scale_up <- pmax(pmin(scale_up, 1.20), 0.70)
+  expect_true(scale_up > 1.0, label = "should upscale when under target")
+  expect_true(scale_up <= 1.20, label = "upscale bounded at 1.20")
+
+  ## Downscale: team with 260 min toward 240 target
+  high_min <- 260
+  scale_down <- target / high_min
+  scale_down <- pmax(pmin(scale_down, 1.20), 0.70)
+  expect_true(scale_down < 1.0, label = "should downscale when over target")
+  expect_true(scale_down >= 0.70, label = "downscale bounded at 0.70")
+})
+
+## =============================================================================
+## Sprint 21 Tests
+## =============================================================================
+
+test_that("Sprint 21: shrinkage floor prevents extreme model trust", {
+  skip_if_not(exists("SHRINKAGE_FLOOR"))
+  expect_true(is.numeric(SHRINKAGE_FLOOR))
+  expect_gte(SHRINKAGE_FLOOR, 0.0)
+  expect_lte(SHRINKAGE_FLOOR, 0.5)
+  ## Verify late-season effective respects floor
+  base_s <- SHRINKAGE_BASE
+  late_a <- SHRINKAGE_LATE_SEASON_ADJ
+  eff <- max(SHRINKAGE_FLOOR, min(1, base_s + late_a))
+  expect_gte(eff, SHRINKAGE_FLOOR,
+             label = "late-season effective shrinkage must respect floor")
+  expect_equal(eff, 0.25, tolerance = 0.01,
+               label = "late-season effective = 0.25 (floor)")
+})
+
+test_that("Sprint 21: slope recal disabled pending refit", {
+  skip_if_not(exists("SLOPE_RECAL_ENABLE"))
+  expect_false(SLOPE_RECAL_ENABLE,
+               label = "slope recal must be disabled pending pipeline refit")
+})
+
+test_that("Sprint 23: gating cal identity override for assists and points", {
+  skip_if_not(exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS"))
+  expect_true("assists" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+              label = "assists must be in identity override")
+  expect_true("points" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+              label = "points must be in identity override (beta over-compresses)")
+  expect_false("rebounds" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+               label = "rebounds should NOT be in identity (isotonic calibration active)")
+})
+
+test_that("Sprint 21: dead config variables removed", {
+  expect_false(exists("DISPERSION_PRIOR"),
+               label = "DISPERSION_PRIOR removed Sprint 21")
+  expect_false(exists("CORR_SHRINKAGE_WEIGHT"),
+               label = "CORR_SHRINKAGE_WEIGHT removed Sprint 21")
+  expect_false(exists("CROSS_PLAYER_SAME_TEAM_CORR"),
+               label = "CROSS_PLAYER_SAME_TEAM_CORR removed Sprint 21")
+  expect_false(exists("CROSS_PLAYER_OPP_CORR"),
+               label = "CROSS_PLAYER_OPP_CORR removed Sprint 21")
+  expect_false(exists("SYNTHETIC_HISTORICAL_ENABLED"),
+               label = "SYNTHETIC_HISTORICAL_ENABLED removed Sprint 21")
+  expect_false(exists("SYNTHETIC_HISTORICAL_ROLLING_GAMES"),
+               label = "SYNTHETIC_HISTORICAL_ROLLING_GAMES removed Sprint 21")
+  expect_false(exists("SYNTHETIC_HISTORICAL_MIN_GAMES"),
+               label = "SYNTHETIC_HISTORICAL_MIN_GAMES removed Sprint 21")
+})
+
+test_that("Sprint 21: mu market shrinkage increased", {
+  skip_if_not(exists("MU_MARKET_SHRINKAGE"))
+  expect_equal(MU_MARKET_SHRINKAGE, 0.50, tolerance = 0.01,
+               label = "MU_MARKET_SHRINKAGE = 0.50")
+  skip_if_not(exists("MU_MARKET_SHRINKAGE_BY_STAT"))
+  expect_equal(MU_MARKET_SHRINKAGE_BY_STAT$points, 0.55, tolerance = 0.06,
+               label = "points mu shrinkage in [0.50, 0.60]")
+  expect_equal(MU_MARKET_SHRINKAGE_BY_STAT$rebounds, 0.50, tolerance = 0.08,
+               label = "rebounds mu shrinkage in [0.43, 0.57]")
+  expect_equal(MU_MARKET_SHRINKAGE_BY_STAT$assists, 0.50, tolerance = 0.01,
+               label = "assists mu shrinkage = 0.50")
+})
+
+# ── Sprint 23: Raw-Model Remediation Tests ─────────────────────────────────────
+
+test_that("Sprint 23: MU shrinkage changes are assists-isolated", {
+  skip_if_not(exists("simulate_game_nb", mode = "function"))
+
+  player_rates <- data.frame(
+    player_id = "p1",
+    player_name = "Test Player",
+    mu_pts = 18, mu_reb = 8, mu_ast = 6,
+    theta_pts = 14, theta_reb = 12, theta_ast = 10,
+    projected_minutes = 32, n_games = 20L,
+    stringsAsFactors = FALSE
+  )
+  prop_lines <- data.frame(
+    player_id = rep("p1", 3),
+    player_name = rep("Test Player", 3),
+    stat = c("points", "rebounds", "assists"),
+    line = c(20.5, 8.5, 6.5),
+    over_odds = c(-110, -110, -110),
+    under_odds = c(-110, -110, -110),
+    stringsAsFactors = FALSE
+  )
+  corr <- diag(3)
+
+  old_min_n <- get0("MU_MARKET_SHRINKAGE_MIN_N_GAMES", envir = .GlobalEnv)
+  old_pts <- MU_MARKET_SHRINKAGE_BY_STAT$points
+  old_reb <- MU_MARKET_SHRINKAGE_BY_STAT$rebounds
+  old_ast <- MU_MARKET_SHRINKAGE_BY_STAT$assists
+  on.exit({
+    assign("MU_MARKET_SHRINKAGE_MIN_N_GAMES", old_min_n, envir = .GlobalEnv)
+    MU_MARKET_SHRINKAGE_BY_STAT$points <<- old_pts
+    MU_MARKET_SHRINKAGE_BY_STAT$rebounds <<- old_reb
+    MU_MARKET_SHRINKAGE_BY_STAT$assists <<- old_ast
+  }, add = TRUE)
+
+  # Baseline: low shrinkage
+  assign("MU_MARKET_SHRINKAGE_MIN_N_GAMES", 10L, envir = .GlobalEnv)
+  MU_MARKET_SHRINKAGE_BY_STAT$points <<- 0.50
+  MU_MARKET_SHRINKAGE_BY_STAT$rebounds <<- 0.45
+  MU_MARKET_SHRINKAGE_BY_STAT$assists <<- 0.50
+  set.seed(99)
+  base_out <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines, n_sim = 15000L)$prop_probs
+
+  # Tuned: higher pts/reb shrinkage, assists unchanged
+  assign("MU_MARKET_SHRINKAGE_MIN_N_GAMES", 8L, envir = .GlobalEnv)
+  MU_MARKET_SHRINKAGE_BY_STAT$points <<- 0.60
+  MU_MARKET_SHRINKAGE_BY_STAT$rebounds <<- 0.57
+  MU_MARKET_SHRINKAGE_BY_STAT$assists <<- 0.50
+  set.seed(99)
+  tuned_out <- simulate_game_nb(player_rates, corr, prop_lines = prop_lines, n_sim = 15000L)$prop_probs
+
+  ast_base  <- base_out[base_out$stat == "assists", "prob_over", drop = TRUE]
+  ast_tuned <- tuned_out[tuned_out$stat == "assists", "prob_over", drop = TRUE]
+  pts_base  <- base_out[base_out$stat == "points", "prob_over", drop = TRUE]
+  pts_tuned <- tuned_out[tuned_out$stat == "points", "prob_over", drop = TRUE]
+
+  expect_equal(ast_tuned, ast_base, tolerance = 1e-10,
+               label = "assists prob_over unchanged when only pts/reb shrinkage changes")
+  expect_true(abs(pts_tuned - pts_base) > 1e-6,
+              label = "points prob_over DOES change with higher shrinkage")
+})
+
+test_that("Sprint 23: THETA_FLOOR_MULT < 1.0 is valid and increases overdispersion for rebounds", {
+  skip_if_not(exists("build_market_anchored_rates", mode = "function"))
+
+  prop_lines <- tibble::tibble(
+    player_id = rep("p1", 3),
+    player_name = rep("Test Player", 3),
+    team = rep("BOS", 3),
+    stat = c("points", "rebounds", "assists"),
+    line = c(24.5, 9.5, 6.5)
+  )
+
+  old_floor <- get0("THETA_FLOOR_MULT", envir = .GlobalEnv)
+  on.exit(assign("THETA_FLOOR_MULT", old_floor, envir = .GlobalEnv), add = TRUE)
+
+  # Floor = 1.0 (theta >= mu)
+  assign("THETA_FLOOR_MULT", list(points = 1.0, rebounds = 1.0, assists = 1.2), envir = .GlobalEnv)
+  rates_high <- build_market_anchored_rates(prop_lines)
+
+  # Floor = 0.90 for rebounds (theta >= 0.9*mu — allows more overdispersion)
+  assign("THETA_FLOOR_MULT", list(points = 1.0, rebounds = 0.90, assists = 1.2), envir = .GlobalEnv)
+  rates_low <- build_market_anchored_rates(prop_lines)
+
+  # Theta should be positive and finite in both cases
+  expect_true(is.finite(rates_low$theta_reb) && rates_low$theta_reb > 0,
+              label = "theta_reb with floor=0.90 is positive and finite")
+  expect_true(is.finite(rates_high$theta_reb) && rates_high$theta_reb > 0,
+              label = "theta_reb with floor=1.0 is positive and finite")
+
+  # Lower floor allows smaller theta (more overdispersion)
+  expect_lte(as.numeric(rates_low$theta_reb[[1]]), as.numeric(rates_high$theta_reb[[1]]),
+             label = "floor=0.90 allows theta_reb <= floor=1.0 theta_reb")
+
+  # Points and assists should be unchanged
+  expect_equal(rates_low$theta_pts, rates_high$theta_pts, tolerance = 1e-10,
+               label = "theta_pts unchanged by rebounds floor change")
+  expect_equal(rates_low$theta_ast, rates_high$theta_ast, tolerance = 1e-10,
+               label = "theta_ast unchanged by rebounds floor change")
+})
+
+test_that("Sprint 23: selective gating identity — assists+points bypassed, rebounds calibrated", {
+  skip_if_not(exists("apply_gating_calibration_vector", mode = "function"))
+  skip_if_not(exists("GATING_CALIBRATION_ENABLED") && isTRUE(GATING_CALIBRATION_ENABLED))
+
+  old_force <- get0("GATING_CALIBRATION_FORCE_IDENTITY_STATS", envir = .GlobalEnv)
+  on.exit(assign("GATING_CALIBRATION_FORCE_IDENTITY_STATS", old_force, envir = .GlobalEnv), add = TRUE)
+
+  # Assists + points forced to identity (Sprint 23 final config)
+  assign("GATING_CALIBRATION_FORCE_IDENTITY_STATS", c("assists", "points"), envir = .GlobalEnv)
+
+  raw_probs <- c(0.55, 0.60, 0.45, 0.50, 0.55, 0.60)
+  stat_types <- c("assists", "assists", "assists", "points", "rebounds", "points")
+
+  result <- apply_gating_calibration_vector(raw_probs, stat_types)
+
+  # Assists should pass through unchanged (identity)
+  assists_idx <- which(stat_types == "assists")
+  expect_equal(result[assists_idx], raw_probs[assists_idx], tolerance = 1e-10,
+               label = "assists probs pass through unchanged under force-identity")
+
+  # Points should also pass through unchanged (identity — beta over-compresses)
+  points_idx <- which(stat_types == "points")
+  expect_equal(result[points_idx], raw_probs[points_idx], tolerance = 1e-10,
+               label = "points probs pass through unchanged under force-identity")
+
+  # Rebounds MAY be calibrated (if models exist) or unchanged (if no model found)
+  # Key invariant: the function must not error and must return valid probabilities
+  expect_true(all(is.finite(result) & result >= 0 & result <= 1),
+              label = "all output probabilities are valid [0,1]")
 })

@@ -56,7 +56,8 @@ stats <- unique(bt$stat_type_clean)
 cat(sprintf("Stats found: %s\n\n", paste(stats, collapse = ", ")))
 
 # ── Per-stat analysis ──────────────────────────────────────────────────────
-brier <- function(p, y) mean((p - y)^2)
+## Sprint 21: source shared metric functions instead of inline defs
+source(file.path("R", "eval_utils.R"))
 
 results <- list()
 for (st in stats) {

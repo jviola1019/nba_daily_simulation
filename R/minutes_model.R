@@ -38,9 +38,16 @@ get_minutes_sd <- function(injury_status) {
 ## Simulate minutes played for a player.
 ## Returns a numeric vector of length n_sim with simulated minutes,
 ## floored at 0 and capped at 48.
+## empirical_sd: optional per-player SD from game logs (Sprint 16).
+##   When provided and finite, overrides the injury-status lookup.
 simulate_minutes <- function(projected_min, injury_status = "Active",
-                             n_sim = 10000L) {
-  sd <- get_minutes_sd(injury_status)
+                             n_sim = 10000L, empirical_sd = NA_real_) {
+  ## Use empirical SD if available and valid (Sprint 16)
+  if (is.finite(empirical_sd) && empirical_sd > 0) {
+    sd <- empirical_sd
+  } else {
+    sd <- get_minutes_sd(injury_status)
+  }
 
   if (sd <= 0 || projected_min <= 0) {
     return(rep(projected_min, n_sim))

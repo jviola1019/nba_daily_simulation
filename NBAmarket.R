@@ -3988,16 +3988,34 @@ render_nba_latest_html <- function(results,
     "<button type=\"button\" class=\"tab\" data-panel=\"methodology\" onclick=\"switchTab(this,event)\">Methodology</button>",
     "</nav>",
 
-    "<section id=\"player-props\" class=\"panel active\">",
-    ## ISSUE 2/6: Explain disabled stakes and State B reasons
-    if (!isTRUE(recommendations_enabled)) {
+    ## Sprint 20: Prominent execution status banner ABOVE all panels
+    if (!isTRUE(recommendations_enabled) || publish_state %in% c("B", "C")) {
       paste0(
-        "<div class=\"empty-state\" style=\"color:var(--warn);\">",
-        sprintf("Publish State %s: Execution and staking are disabled.", .escape_html(publish_state)),
-        if (length(state_b_reasons) > 0) paste0("<br>Reasons: ", .escape_html(paste(state_b_reasons, collapse = "; "))) else "",
-        " Stake columns show N/A. See Data Quality tab for governance details.</div>"
+        "<section class=\"execution-status-banner\" style=\"background:var(--surface,#1e1e1e);border:2px solid ",
+        if (identical(publish_state, "C")) "var(--danger,#ff4444)" else "var(--warn,#ffa500)",
+        ";border-radius:8px;padding:16px;margin:12px 0;\">",
+        "<h3 style=\"margin:0 0 8px 0;color:",
+        if (identical(publish_state, "C")) "var(--danger,#ff4444)" else "var(--warn,#ffa500)",
+        ";font-size:1.1em;\">",
+        sprintf("Publish State %s: %s", .escape_html(publish_state),
+                if (identical(publish_state, "C")) "Structural Integrity Failure" else "Execution Disabled"),
+        "</h3>",
+        if (length(state_b_reasons) > 0) {
+          paste0(
+            "<ul style=\"margin:0;padding-left:20px;color:var(--fg,#e0e0e0);line-height:1.6;\">",
+            paste0(vapply(state_b_reasons, function(r) {
+              paste0("<li>", .escape_html(r), "</li>")
+            }, character(1)), collapse = ""),
+            "</ul>"
+          )
+        } else "",
+        "<p style=\"margin:8px 0 0 0;opacity:0.7;font-size:0.85em;\">",
+        "Stake columns show N/A. See Data Quality tab for full governance details.</p>",
+        "</section>"
       )
     } else "",
+
+    "<section id=\"player-props\" class=\"panel active\">",
     live_excluded_note,
     if (nrow(pregame_side_summary_tbl) > 0 || nrow(pregame_side_by_stat_tbl) > 0) {
       paste0(

@@ -41,44 +41,8 @@ suppressWarnings(suppressPackageStartupMessages({
   as.character(cand$file[[1]])
 }
 
-clamp_p <- function(p, eps = 1e-6) pmin(pmax(suppressWarnings(as.numeric(p)), eps), 1 - eps)
-
-logloss <- function(p, y) {
-  p <- clamp_p(p); y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y)
-  if (!any(ok)) return(NA_real_)
-  -mean(y[ok] * log(p[ok]) + (1 - y[ok]) * log(1 - p[ok]))
-}
-
-brier <- function(p, y) {
-  p <- clamp_p(p); y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y)
-  if (!any(ok)) return(NA_real_)
-  mean((p[ok] - y[ok])^2)
-}
-
-ece <- function(p, y, n_bins = 10L) {
-  p <- clamp_p(p); y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y); p <- p[ok]; y <- y[ok]
-  if (length(p) == 0L) return(NA_real_)
-  bins <- cut(p, breaks = seq(0, 1, length.out = n_bins + 1L), include.lowest = TRUE, labels = FALSE)
-  sum(sapply(seq_len(n_bins), function(b) {
-    idx <- which(bins == b)
-    if (length(idx) == 0L) return(0)
-    (length(idx) / length(p)) * abs(mean(p[idx]) - mean(y[idx]))
-  }))
-}
-
-calibration_fit <- function(p, y) {
-  p <- clamp_p(p); y <- suppressWarnings(as.numeric(y))
-  ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1); p <- p[ok]; y <- y[ok]
-  if (length(p) < 25L || length(unique(y)) < 2L) return(list(slope = NA_real_, intercept = NA_real_))
-  fit <- tryCatch(suppressWarnings(stats::glm(y ~ stats::qlogis(p), family = stats::binomial())), error = function(e) NULL)
-  if (is.null(fit)) return(list(slope = NA_real_, intercept = NA_real_))
-  co <- suppressWarnings(stats::coef(fit))
-  list(intercept = suppressWarnings(as.numeric(co[[1]] %||% NA_real_)),
-       slope = suppressWarnings(as.numeric(co[[2]] %||% NA_real_)))
-}
+## Sprint 21: source shared metric functions instead of inline defs
+source(file.path("R", "eval_utils.R"))
 
 bootstrap_delta <- function(p_a, p_b, y, n_boot = 500L, seed = 42L) {
   p_a <- clamp_p(p_a); p_b <- clamp_p(p_b); y <- suppressWarnings(as.numeric(y))

@@ -63,6 +63,7 @@ test_that("build_backtest_csv_from_snapshots writes resolved walk_forward CSV", 
         prob_over_cal = 0.57,
         blended_prob_over = 0.55,
         market_prob_over = 0.50,
+        n_games = 12,
         sportsbook = "draftkings",
         source = "csv"
       ),
@@ -114,7 +115,9 @@ test_that("build_backtest_csv_from_snapshots writes resolved walk_forward CSV", 
   out <- utils::read.csv(meta$file, stringsAsFactors = FALSE)
   expect_true("actual_over" %in% names(out))
   expect_true("resolution_method" %in% names(out))
+  expect_true("n_games" %in% names(out))
   expect_equal(as.integer(out$actual_over[[1]]), 1L)
+  expect_equal(as.integer(out$n_games[[1]]), 12L)
 })
 
 test_that("build_backtest_csv_from_snapshots resolves team market rows from snapshot team_market_probs", {

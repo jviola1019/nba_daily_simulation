@@ -90,9 +90,16 @@ Rscript scripts/run_always_on_site.R --host=127.0.0.1 --port=8080
 - `LIVE_PROP_CACHE_TTL_SECONDS` (default `120`; shorter cache TTL for live prop lines)
 - `FORM_HALFLIFE_GAMES` (default `12`; half-life for exponential form weighting)
 - `GAME_PACE_SD` (default `0.03`; game-level pace factor SD for cross-player correlation)
+- `THETA_ESTIMATION_METHOD` (default `"mle"`; `"mle"` uses MASS::theta.ml, `"mom"` uses method-of-moments)
+- `EB_THETA_PSEUDOCOUNT` (default `10`; Empirical Bayes shrinkage strength toward league median theta)
+- `CORRELATION_SHRINKAGE_METHOD` (default `"ledoit_wolf"`; `"linear"` for legacy ad-hoc shrinkage)
 - `DEFAULT_CORR_PTS_REB` (default `0.15`; population-average pts-reb Spearman correlation)
 - `DEFAULT_CORR_PTS_AST` (default `0.20`; population-average pts-ast Spearman correlation)
 - `DEFAULT_CORR_REB_AST` (default `0.10`; population-average reb-ast Spearman correlation)
+- `USE_EMPIRICAL_MINUTES_SD` (default `TRUE`; per-player minutes SD from game logs)
+- `USE_POSITIONAL_OPPONENT_ADJ` (default `TRUE`; guard/wing/big opponent defense factors)
+- `SLOPE_RECAL_ENABLE` (default `TRUE`; post-gating slope recalibration with safety guard)
+- `SLOPE_RECAL_MAX_MEAN_SHIFT` (default `0.03`; per-stat safety threshold)
 
 ## Always-On Site
 

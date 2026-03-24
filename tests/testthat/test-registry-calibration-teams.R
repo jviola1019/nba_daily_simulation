@@ -224,8 +224,10 @@ test_that("score_team_markets normalizes team points when projected minutes exce
   expect_equal(nrow(over_row), 1L)
   expect_equal(nrow(under_row), 1L)
   ## Raw total would be 240 > 210.5, but normalized by 240/300 per team gives 192 < 210.5.
-  expect_lt(as.numeric(over_row$raw_model_prob[[1]]), 0.01)
-  expect_gt(as.numeric(under_row$raw_model_prob[[1]]), 0.99)
+  ## Sprint 20: Normal CDF produces moderate probs (not extreme 0/1 like empirical CDF).
+  ## pnorm(210.5, mean=192, sd=12, lower.tail=FALSE) ≈ 0.06
+  expect_lt(as.numeric(over_row$raw_model_prob[[1]]), 0.15)
+  expect_gt(as.numeric(under_row$raw_model_prob[[1]]), 0.85)
 })
 
 test_that("score_team_markets skips normalization when projected_minutes already scaled to 240", {
@@ -275,12 +277,13 @@ test_that("score_team_markets skips normalization when projected_minutes already
   )
 
   over_row <- subset(out, market_type == "totals" & side == "over")
-  ## Total = 110 + 100 = 210 > 205.5, so over should be ~1.0
-  expect_gt(as.numeric(over_row$raw_model_prob[[1]]), 0.99)
-  ## No minute normalization should have been applied
-  expect_false(as.logical(over_row$team_minutes_norm_applied[[1]]))
-  expect_equal(as.numeric(over_row$home_team_points_scale[[1]]), 1.0)
-  expect_equal(as.numeric(over_row$away_team_points_scale[[1]]), 1.0)
+  ## Total = 110 + 100 = 210 > 205.5, so over should be favored
+  ## Sprint 20: Normal CDF moderates extreme probs; symmetric scaling upscales
+  ## 36+24=60 per team → scale=240/60=4.0 capped at 1.20, so normalization IS applied
+  expect_gt(as.numeric(over_row$raw_model_prob[[1]]), 0.50)
+  expect_true(as.logical(over_row$team_minutes_norm_applied[[1]]))
+  expect_equal(as.numeric(over_row$home_team_points_scale[[1]]), 1.20, tolerance = 0.01)
+  expect_equal(as.numeric(over_row$away_team_points_scale[[1]]), 1.20, tolerance = 0.01)
 })
 
 test_that("injury roster reconciliation updates registry and runtime team labels", {

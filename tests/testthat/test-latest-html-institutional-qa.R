@@ -571,6 +571,7 @@ test_that("Latest HTML contains no warning-classified quality notes or embedded 
 })
 
 test_that("Publish state and execution indicator match pipeline publish_policy output", {
+  .skip_if_latest_html_older_than_sources()
   fx <- .read_latest_html_fixture()
   skip_if_not(file.exists(.latest_results_rds_path()), sprintf("Missing pipeline state output at %s", .latest_results_rds_path()))
   results_payload <- readRDS(.latest_results_rds_path())

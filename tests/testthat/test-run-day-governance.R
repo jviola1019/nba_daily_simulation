@@ -106,7 +106,6 @@ test_that("attempt_backfill_snapshots runs historical prop backfill when availab
   old_cmd <- if (exists("commandArgs", envir = .GlobalEnv, inherits = FALSE)) get("commandArgs", envir = .GlobalEnv) else NULL
   old_source_only <- Sys.getenv("RUN_DAY_SOURCE_ONLY", unset = NA_character_)
   old_enabled <- if (exists("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", inherits = TRUE)) get("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", envir = .GlobalEnv) else NULL
-  old_allow_synth <- if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", inherits = TRUE)) get("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", envir = .GlobalEnv) else NULL
   old_hist_backfill <- if (exists("backfill_historical_prop_lines", mode = "function")) get("backfill_historical_prop_lines", mode = "function") else NULL
 
   td <- tempfile("run_day_hist_backfill_")
@@ -147,11 +146,6 @@ test_that("attempt_backfill_snapshots runs historical prop backfill when availab
     } else {
       assign("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", old_enabled, envir = .GlobalEnv)
     }
-    if (is.null(old_allow_synth)) {
-      if (exists("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", envir = .GlobalEnv)) rm("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", envir = .GlobalEnv)
-    } else {
-      assign("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", old_allow_synth, envir = .GlobalEnv)
-    }
     if (!is.null(old_hist_backfill)) {
       assign("backfill_historical_prop_lines", old_hist_backfill, envir = .GlobalEnv)
     }
@@ -164,7 +158,6 @@ test_that("attempt_backfill_snapshots runs historical prop backfill when availab
   assign("backfill_historical_prop_lines", mock_hist_backfill, envir = .GlobalEnv)
 
   assign("BACKTEST_AUTO_BACKFILL_ON_LOW_RESOLVED", TRUE, envir = .GlobalEnv)
-  assign("BACKTEST_AUTO_BACKFILL_ALLOW_SYNTHETIC", FALSE, envir = .GlobalEnv)
 
   res <- attempt_backfill_snapshots(
     end_date = as.Date("2026-02-16"),
