@@ -2180,6 +2180,75 @@ validate_outputs <- function(props_df,
   out[keep, , drop = FALSE]
 }
 
+## Sprint 25: Three.js ColorBends animated gradient background (ported from NFL)
+## Provides a subtle WebGL Perlin-noise animated backdrop with NBA color palette.
+## Respects prefers-reduced-motion for accessibility.
+.render_colorbends_html <- function(mode = c("pregame", "live")) {
+  mode <- match.arg(mode)
+  if (identical(mode, "live")) {
+    c1 <- "#ff5f57"; c2 <- "#d93025"; c3 <- "#4a1a2e"  # live: warm red palette
+  } else {
+    c1 <- "#00c8ff"; c2 <- "#8d7bff"; c3 <- "#1e3456"  # pregame: cyan/purple/navy
+  }
+  paste0(
+    "<div id=\"colorbends-canvas\" style=\"position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1;pointer-events:none;\"></div>",
+    "<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>",
+    "<script>",
+    "(function(){",
+    "  if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;",
+    "  if(!window.THREE){return;}",
+    "  var container=document.getElementById('colorbends-canvas');",
+    "  if(!container)return;",
+    "  var scene=new THREE.Scene();",
+    "  var camera=new THREE.OrthographicCamera(-1,1,1,-1,0,1);",
+    "  var renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});",
+    "  renderer.setSize(window.innerWidth,window.innerHeight);",
+    "  renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));",
+    "  container.appendChild(renderer.domElement);",
+    "  var uniforms={",
+    "    time:{value:0},",
+    "    resolution:{value:new THREE.Vector2(window.innerWidth,window.innerHeight)},",
+    "    color1:{value:new THREE.Color('", c1, "')},",
+    "    color2:{value:new THREE.Color('", c2, "')},",
+    "    color3:{value:new THREE.Color('", c3, "')},",
+    "    mouse:{value:new THREE.Vector2(0.5,0.5)}",
+    "  };",
+    "  var vertexShader='varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position,1.0);}';",
+    "  var fragmentShader='",
+    "    uniform float time;uniform vec2 resolution;uniform vec3 color1;uniform vec3 color2;uniform vec3 color3;uniform vec2 mouse;varying vec2 vUv;",
+    "    float noise(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}",
+    "    float smoothNoise(vec2 p){vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.0-2.0*f);float a=noise(i);float b=noise(i+vec2(1.0,0.0));float c=noise(i+vec2(0.0,1.0));float d=noise(i+vec2(1.0,1.0));return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);}",
+    "    float fbm(vec2 p){float v=0.0;float a=0.5;for(int i=0;i<4;i++){v+=a*smoothNoise(p);p*=2.0;a*=0.5;}return v;}",
+    "    void main(){",
+    "      vec2 uv=vUv;vec2 q=uv;",
+    "      q.x+=0.1*sin(time*0.3+uv.y*3.0);q.y+=0.1*cos(time*0.2+uv.x*4.0);",
+    "      float n1=fbm(q*2.0+time*0.1);float n2=fbm(q*3.0-time*0.15);float n3=fbm(q*1.5+time*0.08);",
+    "      vec3 c1=mix(color1,color2,n1);vec3 c2=mix(c1,color3,n2*0.6);",
+    "      float dist=length(uv-mouse)*1.5;float glow=exp(-dist*3.0)*0.15;",
+    "      vec3 finalColor=c2*(0.3+n3*0.2)+vec3(glow)*color1;",
+    "      finalColor*=0.3;",
+    "      gl_FragColor=vec4(finalColor,0.6);",
+    "    }';",
+    "  var geometry=new THREE.PlaneGeometry(2,2);",
+    "  var material=new THREE.ShaderMaterial({uniforms:uniforms,vertexShader:vertexShader,fragmentShader:fragmentShader,transparent:true});",
+    "  var mesh=new THREE.Mesh(geometry,material);",
+    "  scene.add(mesh);",
+    "  var mouseX=0.5,mouseY=0.5;",
+    "  document.addEventListener('mousemove',function(e){mouseX=e.clientX/window.innerWidth;mouseY=1.0-e.clientY/window.innerHeight;});",
+    "  window.addEventListener('resize',function(){renderer.setSize(window.innerWidth,window.innerHeight);uniforms.resolution.value.set(window.innerWidth,window.innerHeight);});",
+    "  function animate(){",
+    "    requestAnimationFrame(animate);",
+    "    uniforms.time.value+=0.01;",
+    "    uniforms.mouse.value.x+=(mouseX-uniforms.mouse.value.x)*0.05;",
+    "    uniforms.mouse.value.y+=(mouseY-uniforms.mouse.value.y)*0.05;",
+    "    renderer.render(scene,camera);",
+    "  }",
+    "  animate();",
+    "})();",
+    "</script>"
+  )
+}
+
 .render_site_css <- function(mode = c("pregame", "live")) {
   mode <- match.arg(mode)
   if (identical(mode, "live")) {
@@ -2263,7 +2332,7 @@ validate_outputs <- function(props_df,
     ".tab.active::after{content:'';position:absolute;left:18px;right:18px;bottom:3px;height:2px;background:rgba(255,255,255,.8);border-radius:2px;}",
     ".panel{display:none;padding:14px;margin-top:12px;animation:panelIn .26s ease both;} .panel.active{display:block;}",
     ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;}",
-    ".card{padding:12px;}",
+    ".card{padding:12px;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);background:rgba(17,29,50,.85);}",
     ".panel-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin:0 0 8px 0;}",
     ".panel-title{font-size:16px;font-weight:750;color:var(--text);}",
     ".panel-search{max-width:430px;width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);",
@@ -2836,7 +2905,9 @@ render_live_latest_html <- function(results,
     "<meta name='viewport' content='width=device-width, initial-scale=1.0'/>",
     sprintf("<meta http-equiv='refresh' content='%d'/>", as.integer(refresh_seconds)),
     "<title>NBA Live In-Game</title>",
-    "<style>", .render_site_css("live"), "</style></head><body class='mode-live'><div class='wrap'>",
+    "<style>", .render_site_css("live"), "</style></head><body class='mode-live'>",
+    .render_colorbends_html("live"),
+    "<div class='wrap'>",
     "<div class='hero'><div>",
     "<h1><span class='live-dot'></span>NBA Live In-Game</h1>",
     "<p>Premium live monitoring surface for unresolved in-game markets. Pregame and Overall Accuracy remain resolved-only in the main site.</p>",
@@ -3952,7 +4023,9 @@ render_nba_latest_html <- function(results,
     "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"/>",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>",
     "<title>NBA Latest Monte Carlo</title>",
-    "<style>", .render_site_css("pregame"), .render_phase3_css(), "</style></head><body class=\"mode-pregame auto-theme\"><div class=\"shell\">",
+    "<style>", .render_site_css("pregame"), .render_phase3_css(), "</style></head><body class=\"mode-pregame auto-theme\">",
+    .render_colorbends_html("pregame"),
+    "<div class=\"shell\">",
     "<section class=\"header\">",
     "<div class=\"hero\"><div>",
     "<h1 class=\"title\">",

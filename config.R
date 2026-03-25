@@ -839,6 +839,23 @@ FAILURE_COUNT_DECAY_SECONDS <- 1800L
 
 ## Live in-game model defaults
 LIVE_BASE_PPM <- 230 / 48   # baseline combined points-per-minute
+
+## Live in-game tuning constants (Sprint 24: extracted from NBAsimulation.R)
+SIM_MIN_SCALE_FLOOR   <- 0.3    # min minutes-scaling multiplier (prevents degenerate distributions)
+SIM_MIN_SCALE_CEILING <- 1.5    # max minutes-scaling multiplier
+SIM_MU_FLOOR          <- 1e-6   # mu floor to avoid qnbinom(mu=0)
+LIVE_BLOWOUT_START_MARGIN  <- 10    # score margin where blowout dampening begins
+LIVE_BLOWOUT_FULL_MARGIN   <- 20    # score margin for full blowout dampening
+LIVE_BLOWOUT_DAMP_FACTOR   <- 0.08  # max dampening fraction per unit blowout pressure
+LIVE_CONTEXT_SHIFT_BASE    <- 0.02  # baseline context shift for trailing team
+LIVE_CONTEXT_SHIFT_SCALE   <- 0.03  # additional shift scaled by margin and elapsed
+LIVE_CONTEXT_SHIFT_MARGIN_CAP  <- 18    # score margin denominator cap for context shift
+LIVE_CONTEXT_SHIFT_ELAPSED_CAP <- 0.75  # elapsed fraction cap for context shift
+LIVE_FOUL_ADJ_THRESHOLD    <- 4L    # fouls threshold before adjustment kicks in (Q4+)
+LIVE_FOUL_ADJ_PER_FOUL     <- 0.01  # per-foul probability increase
+LIVE_FOUL_ADJ_MAX          <- 0.06  # max foul adjustment
+LIVE_OBS_WEIGHT_SCALING    <- 16    # denominator for obs_weight = min_played / (min_played + scaling)
+LIVE_PACE_LATENT_SD        <- 0.06  # SD of latent pace factor in live simulation
 ## Refresh the full active slate's prop lines again right before simulation so
 ## daily pregame EV/model-vs-market comparisons use fresher odds.
 ACTIVE_SLATE_REFRESH_PROPS_LATE <- TRUE
@@ -1163,6 +1180,21 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(LIVE_BASE_PPM) || LIVE_BASE_PPM <= 0) {
     errors <- c(errors, sprintf("LIVE_BASE_PPM=%s is invalid. Must be > 0.", LIVE_BASE_PPM))
+  }
+  ## Sprint 24: live in-game tuning constants
+  for (.cv_name in c("SIM_MIN_SCALE_FLOOR", "SIM_MIN_SCALE_CEILING", "SIM_MU_FLOOR",
+                      "LIVE_BLOWOUT_START_MARGIN", "LIVE_BLOWOUT_FULL_MARGIN",
+                      "LIVE_BLOWOUT_DAMP_FACTOR", "LIVE_CONTEXT_SHIFT_BASE",
+                      "LIVE_CONTEXT_SHIFT_SCALE", "LIVE_CONTEXT_SHIFT_MARGIN_CAP",
+                      "LIVE_CONTEXT_SHIFT_ELAPSED_CAP", "LIVE_FOUL_ADJ_PER_FOUL",
+                      "LIVE_FOUL_ADJ_MAX", "LIVE_OBS_WEIGHT_SCALING", "LIVE_PACE_LATENT_SD")) {
+    .cv_val <- get0(.cv_name, envir = .GlobalEnv, ifnotfound = NULL)
+    if (!is.null(.cv_val) && (!is.numeric(.cv_val) || length(.cv_val) != 1 || !is.finite(.cv_val) || .cv_val <= 0)) {
+      errors <- c(errors, sprintf("%s=%s is invalid. Must be a positive finite number.", .cv_name, .cv_val))
+    }
+  }
+  if (exists("LIVE_FOUL_ADJ_THRESHOLD") && (!is.numeric(LIVE_FOUL_ADJ_THRESHOLD) || LIVE_FOUL_ADJ_THRESHOLD < 0)) {
+    errors <- c(errors, sprintf("LIVE_FOUL_ADJ_THRESHOLD=%s is invalid. Must be >= 0.", LIVE_FOUL_ADJ_THRESHOLD))
   }
   if (!is.numeric(STATS_LOOKBACK_DAYS) || STATS_LOOKBACK_DAYS < 30) {
     warnings <- c(warnings, sprintf("STATS_LOOKBACK_DAYS=%s is low. Recommend >= 30 for stable diagnostics.", STATS_LOOKBACK_DAYS))

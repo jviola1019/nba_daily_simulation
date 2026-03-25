@@ -12,9 +12,11 @@ suppressPackageStartupMessages({
 
 `%||%` <- function(x, y) if (!is.null(x)) x else y
 
-.hoopr_season_from_date <- function(date) {
-  date <- as.Date(date)
-  if (month(date) >= 10) year(date) + 1L else year(date)
+## Alias to shared implementation in provider_interface.R (Sprint 24)
+.hoopr_season_from_date <- if (exists(".provider_season_from_date", mode = "function")) {
+  .provider_season_from_date
+} else {
+  function(date) { date <- as.Date(date); if (month(date) >= 10) year(date) + 1L else year(date) }
 }
 
 .hoopr_fetch_player_logs <- function(start_date, end_date, ...) {

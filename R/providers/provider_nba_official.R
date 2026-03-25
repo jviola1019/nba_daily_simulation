@@ -52,9 +52,11 @@ if (!exists(".nba_cache_root", mode = "function")) {
   )
 }
 
-.nba_official_season_from_date <- function(date) {
-  date <- as.Date(date)
-  if (month(date) >= 10) year(date) + 1L else year(date)
+## Alias to shared implementation in provider_interface.R (Sprint 24)
+.nba_official_season_from_date <- if (exists(".provider_season_from_date", mode = "function")) {
+  .provider_season_from_date
+} else {
+  function(date) { date <- as.Date(date); if (month(date) >= 10) year(date) + 1L else year(date) }
 }
 
 .nba_official_season_label <- function(season_end_year) {
@@ -63,27 +65,31 @@ if (!exists(".nba_cache_root", mode = "function")) {
   sprintf("%d-%02d", season_end_year - 1L, season_end_year %% 100L)
 }
 
-.nba_official_minutes_to_numeric <- function(min_vec) {
-  x <- as.character(min_vec %||% NA_character_)
-  out <- suppressWarnings(as.numeric(x))
-  needs_parse <- is.na(out) & grepl(":", x, fixed = TRUE)
-  if (any(needs_parse, na.rm = TRUE)) {
-    parsed <- vapply(strsplit(x[needs_parse], ":", fixed = TRUE), function(parts) {
-      if (length(parts) != 2L) return(NA_real_)
-      mm <- suppressWarnings(as.numeric(parts[1]))
-      ss <- suppressWarnings(as.numeric(parts[2]))
-      if (is.na(mm) || is.na(ss)) return(NA_real_)
-      mm + ss / 60
-    }, numeric(1))
-    out[needs_parse] <- parsed
+## Alias to shared implementation in provider_interface.R (Sprint 24)
+.nba_official_minutes_to_numeric <- if (exists(".provider_minutes_to_numeric", mode = "function")) {
+  .provider_minutes_to_numeric
+} else {
+  function(min_vec) {
+    x <- as.character(min_vec %||% NA_character_)
+    out <- suppressWarnings(as.numeric(x))
+    needs_parse <- is.na(out) & grepl(":", x, fixed = TRUE)
+    if (any(needs_parse, na.rm = TRUE)) {
+      parsed <- vapply(strsplit(x[needs_parse], ":", fixed = TRUE), function(parts) {
+        if (length(parts) != 2L) return(NA_real_)
+        mm <- suppressWarnings(as.numeric(parts[1]))
+        ss <- suppressWarnings(as.numeric(parts[2]))
+        if (is.na(mm) || is.na(ss)) return(NA_real_)
+        mm + ss / 60
+      }, numeric(1))
+      out[needs_parse] <- parsed
+    }
+    out
   }
-  out
 }
 
+## Alias to shared .pick_col (Sprint 24: now supports default param)
 .nba_official_pick_col <- function(df, candidates, default = NA_character_) {
-  hit <- intersect(candidates, names(df))
-  if (length(hit) == 0) return(rep(default, nrow(df)))
-  df[[hit[1]]]
+  .pick_col(df, candidates, default = default)
 }
 
 .nba_official_parse_game_date <- function(x) {

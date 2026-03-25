@@ -437,12 +437,16 @@ normalize_player_props_schema <- function(props, events = NULL) {
 
 .prop_supplement_missing_market_rows <- function(primary_rows,
                                                  supplemental_rows,
-                                                 required_stats = .prop_required_stats()) {
+                                                 required_stats = .prop_required_stats(),
+                                                 expected_matchups = NULL) {
   primary <- normalize_player_props_schema(primary_rows)
   supplemental <- normalize_player_props_schema(supplemental_rows)
   required_stats <- unique(tolower(as.character(required_stats %||% character())))
   required_stats <- required_stats[required_stats %in% c("points", "rebounds", "assists")]
-  if (nrow(primary) == 0 || nrow(supplemental) == 0 || length(required_stats) == 0) {
+  ## Sprint 25: allow supplement-only flow when expected_matchups covers games
+  ## not in primary (e.g., BettingPros returns zero rows for a game)
+  has_expected <- !is.null(expected_matchups) && length(expected_matchups) > 0
+  if ((nrow(primary) == 0 && !has_expected) || nrow(supplemental) == 0 || length(required_stats) == 0) {
     attr(primary, "supplement_rows_added") <- 0L
     attr(primary, "supplement_missing_after") <- 0L
     return(primary)
@@ -494,7 +498,18 @@ normalize_player_props_schema <- function(props, events = NULL) {
   coverage_before <- primary %>%
     filter(!is.na(.matchup_key), nzchar(.matchup_key), .stat_key %in% required_stats) %>%
     distinct(.matchup_key, .stat_key)
-  matchup_keys <- sort(unique(coverage_before$.matchup_key))
+  ## Sprint 25: include expected_matchups (from schedule) AND supplemental
+  ## matchup keys so games with zero primary rows still enter the supplement
+  ## universe (e.g., BettingPros returns nothing for NOP vs NY but RotoWire has rows)
+  supp_matchup_keys <- supplemental %>%
+    filter(!is.na(.matchup_key), nzchar(.matchup_key)) %>%
+    pull(.matchup_key) %>% unique()
+  matchup_keys <- sort(unique(c(
+    coverage_before$.matchup_key,
+    supp_matchup_keys,
+    if (has_expected) as.character(expected_matchups) else character()
+  )))
+  matchup_keys <- matchup_keys[!is.na(matchup_keys) & nzchar(matchup_keys)]
 
   missing_tbl <- bind_rows(lapply(matchup_keys, function(k) {
     present <- coverage_before$.stat_key[coverage_before$.matchup_key == k]
@@ -4126,9 +4141,16 @@ scrape_prop_lines <- function(book = "DraftKings",
         }
         if (is.null(supp_rows) || nrow(supp_rows) == 0) next
 
+        ## Sprint 25: pass expected matchup keys from schedule so games
+        ## with zero primary rows still get supplemented
+        expected_mk <- if (!is.null(api_events) && nrow(api_events) > 0 &&
+                           all(c("home_team", "away_team") %in% names(api_events))) {
+          .prop_matchup_key(api_events$home_team, api_events$away_team)
+        } else NULL
         merged <- .prop_supplement_missing_market_rows(
           primary_rows = result,
-          supplemental_rows = supp_rows
+          supplemental_rows = supp_rows,
+          expected_matchups = expected_mk
         )
         added_n <- suppressWarnings(as.integer(attr(merged, "supplement_rows_added") %||% 0L))
         missing_after <- suppressWarnings(as.integer(attr(merged, "supplement_missing_after") %||% NA_integer_))

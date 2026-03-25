@@ -248,14 +248,29 @@ audit_backtest_integrity <- function(backtest_df = NULL,
     push <- suppressWarnings(as.integer(resolved$actual_push))
 
     keep <- !is.na(expected) & !is.na(actual)
-    mismatch <- sum(keep & (actual != expected), na.rm = TRUE)
+    mismatch_mask <- keep & (actual != expected)
+    mismatch <- sum(mismatch_mask, na.rm = TRUE)
+    mismatch_detail_str <- ""
+    if (mismatch > 0) {
+      mm_idx <- which(mismatch_mask)
+      mm_show <- head(mm_idx, 10)
+      mm_examples <- vapply(mm_show, function(idx) {
+        pn <- if ("player_name" %in% names(bt)) as.character(bt$player_name[idx]) else "?"
+        st <- if ("stat" %in% names(bt)) as.character(bt$stat[idx]) else "?"
+        ln <- if ("line" %in% names(bt)) as.character(bt$line[idx]) else "?"
+        av <- if ("actual_value" %in% names(bt)) as.character(bt$actual_value[idx]) else "?"
+        sprintf("row %d %s %s line=%s actual=%s expected=%s stored=%s",
+                idx, pn, st, ln, av, expected[idx], actual[idx])
+      }, character(1))
+      mismatch_detail_str <- paste0(" Examples: ", paste(mm_examples, collapse = "; "))
+    }
     add_check(
       "label_alignment_rows",
       "critical",
       mismatch > 0,
       mismatch,
       sum(keep, na.rm = TRUE),
-      sprintf("Label alignment mismatch rows: %d.", mismatch)
+      paste0(sprintf("Label alignment mismatch rows: %d.", mismatch), mismatch_detail_str)
     )
 
     push_leak <- sum(push == 1L & !is.na(actual), na.rm = TRUE)
@@ -303,10 +318,12 @@ audit_backtest_integrity <- function(backtest_df = NULL,
     if (nrow(cand) > 0) {
       n_take <- min(nrow(cand), as.integer(sample_n))
       sample_rows <- cand[sample(seq_len(nrow(cand)), n_take), , drop = FALSE]
+      ## Sprint 25: expand fetch window ±1 day for UTC date rollover
+      ## (evening ET games have next-day UTC dates in hoopR logs)
       logs <- tryCatch(
         safe_load_player_logs(
-          start_date = min(sample_rows$game_date, na.rm = TRUE),
-          end_date = max(sample_rows$game_date, na.rm = TRUE),
+          start_date = min(sample_rows$game_date, na.rm = TRUE) - 1L,
+          end_date = max(sample_rows$game_date, na.rm = TRUE) + 1L,
           force_refresh = FALSE
         ),
         error = function(e) tibble()
@@ -349,19 +366,54 @@ audit_backtest_integrity <- function(backtest_df = NULL,
           sample_join$.actual_resolved[miss_id] <- fb$.actual_resolved
         }
 
+        ## Sprint 25: ±1 day rollover fallback for UTC date mismatches
+        ## (e.g., evening ET game on Jan 5 has Jan 6 UTC date in hoopR logs)
+        miss_id2 <- is.na(sample_join$.actual_resolved)
+        if (any(miss_id2)) {
+          rollover_actual <- actual_long %>%
+            dplyr::select(game_date, .name_norm, stat, .actual_resolved) %>%
+            distinct()
+          for (j in which(miss_id2)) {
+            row_date <- sample_join$game_date[j]
+            row_name <- sample_join$.name_norm[j]
+            row_stat <- sample_join$stat[j]
+            match <- rollover_actual %>%
+              filter(.name_norm == row_name, stat == row_stat,
+                     abs(as.integer(game_date - row_date)) <= 1L)
+            if (nrow(match) > 0) {
+              sample_join$.actual_resolved[j] <- match$.actual_resolved[1]
+            }
+          }
+        }
+
         n_comp <- sum(!is.na(sample_join$actual_value) & !is.na(sample_join$.actual_resolved), na.rm = TRUE)
-        n_mismatch <- sum(
-          !is.na(sample_join$actual_value) & !is.na(sample_join$.actual_resolved) &
-            abs(suppressWarnings(as.numeric(sample_join$actual_value)) - suppressWarnings(as.numeric(sample_join$.actual_resolved))) > 1e-6,
-          na.rm = TRUE
-        )
+        sample_mm_mask <- !is.na(sample_join$actual_value) & !is.na(sample_join$.actual_resolved) &
+          abs(suppressWarnings(as.numeric(sample_join$actual_value)) - suppressWarnings(as.numeric(sample_join$.actual_resolved))) > 1e-6
+        n_mismatch <- sum(sample_mm_mask, na.rm = TRUE)
+        sample_mm_detail <- ""
+        if (n_mismatch > 0) {
+          mm_rows <- sample_join[which(sample_mm_mask), , drop = FALSE]
+          mm_show <- head(mm_rows, 10)
+          mm_ex <- vapply(seq_len(nrow(mm_show)), function(k) {
+            pn <- if ("player_name" %in% names(mm_show)) as.character(mm_show$player_name[k]) else
+                  if (".name_norm" %in% names(mm_show)) as.character(mm_show$.name_norm[k]) else "?"
+            sprintf("%s %s line=%s stored=%s resolved=%s (date=%s)",
+                    pn,
+                    as.character(mm_show$stat[k]),
+                    as.character(mm_show$line[k]),
+                    as.character(mm_show$actual_value[k]),
+                    as.character(mm_show$.actual_resolved[k]),
+                    as.character(mm_show$game_date[k]))
+          }, character(1))
+          sample_mm_detail <- paste0(" Examples: ", paste(mm_ex, collapse = "; "))
+        }
         add_check(
           "label_alignment_sample50",
           "critical",
           n_mismatch > 0,
           n_mismatch,
           n_comp,
-          sprintf("Sample label-value alignment mismatch in %d/%d sampled rows.", n_mismatch, n_comp)
+          paste0(sprintf("Sample label-value alignment mismatch in %d/%d sampled rows.", n_mismatch, n_comp), sample_mm_detail)
         )
       } else {
         add_check(

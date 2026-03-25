@@ -2510,3 +2510,63 @@ test_that("Sprint 23: selective gating identity — assists+points bypassed, reb
   expect_true(all(is.finite(result) & result >= 0 & result <= 1),
               label = "all output probabilities are valid [0,1]")
 })
+
+## =============================================================================
+## Sprint 24: Shared helper parity tests
+## =============================================================================
+
+test_that(".compute_dynamic_shrinkage returns correct values for known n_games inputs", {
+  skip_if_not(exists(".compute_dynamic_shrinkage", mode = "function"))
+  skip_if_not(exists("SHRINKAGE", mode = "numeric"))
+
+  ## Case 1: static shrinkage (dynamic OFF)
+  old_dyn <- get0("USE_DYNAMIC_SHRINKAGE")
+  assign("USE_DYNAMIC_SHRINKAGE", FALSE, envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_dyn)) rm("USE_DYNAMIC_SHRINKAGE", envir = .GlobalEnv) else
+      assign("USE_DYNAMIC_SHRINKAGE", old_dyn, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  rates_mid <- data.frame(n_games = rep(40L, 5))
+  res <- .compute_dynamic_shrinkage(rates_mid)
+  expect_equal(res$effective, SHRINKAGE, tolerance = 1e-10,
+               label = "with dynamic OFF, returns static SHRINKAGE")
+  expect_equal(res$median_n_games, 40)
+
+  ## Case 2: dynamic ON, early season
+  assign("USE_DYNAMIC_SHRINKAGE", TRUE, envir = .GlobalEnv)
+  rates_early <- data.frame(n_games = rep(5L, 5))
+  res_early <- .compute_dynamic_shrinkage(rates_early)
+  expect_true(is.numeric(res_early$effective) && is.finite(res_early$effective))
+  expect_true(res_early$effective >= 0 && res_early$effective <= 1)
+
+  ## Case 3: dynamic ON, late season
+  rates_late <- data.frame(n_games = rep(70L, 5))
+  res_late <- .compute_dynamic_shrinkage(rates_late)
+  expect_true(is.numeric(res_late$effective) && is.finite(res_late$effective))
+  expect_true(res_late$effective >= 0 && res_late$effective <= 1)
+})
+
+test_that(".apply_slope_recal_guarded is a no-op when SLOPE_RECAL_ENABLE is FALSE", {
+  skip_if_not(exists(".apply_slope_recal_guarded", mode = "function"))
+
+  ## Ensure slope recal is disabled (current production config)
+  old_enable <- get0("SLOPE_RECAL_ENABLE")
+  assign("SLOPE_RECAL_ENABLE", FALSE, envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_enable)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv) else
+      assign("SLOPE_RECAL_ENABLE", old_enable, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  fixture <- data.frame(
+    prob_over_recal  = c(0.45, 0.55, 0.60),
+    prob_under_recal = c(0.55, 0.45, 0.40),
+    stat_type = c("points", "rebounds", "assists"),
+    stringsAsFactors = FALSE
+  )
+
+  result <- .apply_slope_recal_guarded(fixture, stat_col = "stat_type")
+  expect_equal(result$prob_over_recal, fixture$prob_over_recal, tolerance = 1e-10,
+               label = "with SLOPE_RECAL_ENABLE=FALSE, probabilities unchanged")
+  expect_equal(result$prob_under_recal, fixture$prob_under_recal, tolerance = 1e-10)
+})

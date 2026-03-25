@@ -19,22 +19,26 @@ suppressPackageStartupMessages({
   "https://www.balldontlie.io/api/v1"
 )
 
-.bdl_minutes_to_numeric <- function(min_str) {
-  if (is.null(min_str)) return(NA_real_)
-  x <- as.character(min_str)
-  out <- suppressWarnings(as.numeric(x))
-  needs_parse <- is.na(out) & grepl(":", x, fixed = TRUE)
-  if (any(needs_parse)) {
-    parsed <- vapply(strsplit(x[needs_parse], ":", fixed = TRUE), function(parts) {
-      if (length(parts) != 2) return(NA_real_)
-      m <- suppressWarnings(as.numeric(parts[1]))
-      s <- suppressWarnings(as.numeric(parts[2]))
-      if (is.na(m) || is.na(s)) return(NA_real_)
-      m + s / 60
-    }, numeric(1))
-    out[needs_parse] <- parsed
+## Alias to shared implementation in provider_interface.R (Sprint 24)
+.bdl_minutes_to_numeric <- if (exists(".provider_minutes_to_numeric", mode = "function")) {
+  .provider_minutes_to_numeric
+} else {
+  function(min_str) {
+    x <- as.character(min_str %||% NA_character_)
+    out <- suppressWarnings(as.numeric(x))
+    needs_parse <- is.na(out) & grepl(":", x, fixed = TRUE)
+    if (any(needs_parse, na.rm = TRUE)) {
+      parsed <- vapply(strsplit(x[needs_parse], ":", fixed = TRUE), function(parts) {
+        if (length(parts) != 2L) return(NA_real_)
+        m <- suppressWarnings(as.numeric(parts[1]))
+        s <- suppressWarnings(as.numeric(parts[2]))
+        if (is.na(m) || is.na(s)) return(NA_real_)
+        m + s / 60
+      }, numeric(1))
+      out[needs_parse] <- parsed
+    }
+    out
   }
-  out
 }
 
 .bdl_request <- function(path, query = list(), api_key = Sys.getenv("BALLDONTLIE_API_KEY", "")) {

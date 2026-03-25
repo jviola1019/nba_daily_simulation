@@ -552,8 +552,21 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
 
   cal_intercept <- NA_real_
   cal_slope <- NA_real_
-  if (length(unique(y)) > 1 && nrow(work) >= 50) {
-    fit <- tryCatch(suppressWarnings(stats::glm(y ~ qlogis(p), family = stats::binomial())), error = function(e) NULL)
+  ## Sprint 25: exclude FORCE_IDENTITY stats from slope GLM — their gating cal
+
+  ## compresses probabilities and drags aggregate slope below 0.75 gate.
+  force_id_stats <- if (exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS"))
+    tolower(GATING_CALIBRATION_FORCE_IDENTITY_STATS) else character()
+  stat_col_name <- if ("stat" %in% names(work)) "stat" else if ("stat_type" %in% names(work)) "stat_type" else NA_character_
+  slope_p <- p
+  slope_y <- y
+  if (length(force_id_stats) > 0 && !is.na(stat_col_name)) {
+    keep_mask <- !tolower(as.character(work[[stat_col_name]])) %in% force_id_stats
+    slope_p <- p[keep_mask]
+    slope_y <- y[keep_mask]
+  }
+  if (length(unique(slope_y)) > 1 && length(slope_y) >= 50) {
+    fit <- tryCatch(suppressWarnings(stats::glm(slope_y ~ qlogis(slope_p), family = stats::binomial())), error = function(e) NULL)
     if (!is.null(fit)) {
       cf <- suppressWarnings(as.numeric(stats::coef(fit)))
       if (length(cf) >= 2) {

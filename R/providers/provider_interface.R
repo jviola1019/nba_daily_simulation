@@ -44,10 +44,36 @@ if (!exists(".nba_provider_registry", inherits = FALSE)) {
   .nba_provider_registry$providers <- list()
 }
 
-.pick_col <- function(df, candidates) {
+## ---------------------------------------------------------------------------
+## Shared provider utilities (Sprint 24: consolidated from duplicate impls)
+## ---------------------------------------------------------------------------
+
+.pick_col <- function(df, candidates, default = NA) {
   hit <- intersect(candidates, names(df))
-  if (length(hit) == 0) return(rep(NA, nrow(df)))
+  if (length(hit) == 0) return(rep(default, nrow(df)))
   df[[hit[1]]]
+}
+
+.provider_minutes_to_numeric <- function(min_vec) {
+  x <- as.character(min_vec %||% NA_character_)
+  out <- suppressWarnings(as.numeric(x))
+  needs_parse <- is.na(out) & grepl(":", x, fixed = TRUE)
+  if (any(needs_parse, na.rm = TRUE)) {
+    parsed <- vapply(strsplit(x[needs_parse], ":", fixed = TRUE), function(parts) {
+      if (length(parts) != 2L) return(NA_real_)
+      mm <- suppressWarnings(as.numeric(parts[1]))
+      ss <- suppressWarnings(as.numeric(parts[2]))
+      if (is.na(mm) || is.na(ss)) return(NA_real_)
+      mm + ss / 60
+    }, numeric(1))
+    out[needs_parse] <- parsed
+  }
+  out
+}
+
+.provider_season_from_date <- function(date) {
+  date <- as.Date(date)
+  if (month(date) >= 10) year(date) + 1L else year(date)
 }
 
 standardize_player_logs <- function(df) {

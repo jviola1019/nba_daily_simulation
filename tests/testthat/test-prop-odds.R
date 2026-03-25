@@ -90,6 +90,46 @@ test_that(".prop_supplement_missing_market_rows is no-op when required stats are
   expect_equal(as.integer(attr(out, "supplement_missing_after")), 0L)
 })
 
+test_that(".prop_supplement_missing_market_rows adds rows for games only in supplemental when expected_matchups provided (Sprint 25)", {
+  skip_if_not(exists(".prop_supplement_missing_market_rows", mode = "function"))
+
+  ## Primary has rows for game 1 only; game 2 (NOP vs NYK) has zero primary rows
+  primary <- tibble::tibble(
+    event_id = "evt1", game_id = "g1",
+    home_team = "LAL", away_team = "BOS",
+    player_name = c("Player A", "Player A"),
+    stat_type = c("points", "rebounds"),
+    line = c(25.5, 8.5),
+    odds_over = c(-110, -115), odds_under = c(-110, -105),
+    bookmaker = "dk", source = "bettingpros_scrape",
+    commence_time_utc = "2026-03-24T00:00:00Z"
+  )
+
+  ## Supplemental has rows for BOTH games
+  supplemental <- tibble::tibble(
+    event_id = c("evt1", "evt2", "evt2"),
+    game_id = c("g1", "g2", "g2"),
+    home_team = c("LAL", "NYK", "NYK"),
+    away_team = c("BOS", "NOP", "NOP"),
+    player_name = c("Player A", "Player X", "Player X"),
+    stat_type = c("points", "points", "rebounds"),
+    line = c(25.5, 20.5, 7.5),
+    odds_over = c(-110, -110, -115), odds_under = c(-110, -110, -105),
+    bookmaker = "rw", source = "rotowire_scrape",
+    commence_time_utc = "2026-03-24T00:00:00Z"
+  )
+
+  ## Without expected_matchups — supplemental matchup keys are auto-included (Sprint 25)
+  out <- .prop_supplement_missing_market_rows(primary, supplemental)
+  expect_true(as.integer(attr(out, "supplement_rows_added")) >= 2L,
+              label = "Supplement rows for game 2 (NOP@NYK) must be added")
+
+  ## Verify NOP/NYK rows are present
+  nyk_rows <- out[grepl("NYK|NOP", out$home_team, ignore.case = TRUE) |
+                   grepl("NYK|NOP", out$away_team, ignore.case = TRUE), ]
+  expect_true(nrow(nyk_rows) >= 2L, label = "NOP@NYK matchup must have supplement rows")
+})
+
 test_that(".norm_prop_team_abbrev canonicalizes sportsbook alias abbreviations", {
   skip_if_not(exists(".norm_prop_team_abbrev", mode = "function"))
   expect_equal(

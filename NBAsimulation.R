@@ -1765,6 +1765,72 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
   clamp_probability(out)
 }
 
+## =============================================================================
+## Sprint 24: Shared helpers extracted from pregame + live probability pipelines
+## =============================================================================
+
+## Compute dynamic shrinkage based on median n_games across the slate.
+## Returns a single numeric shrinkage value.
+.compute_dynamic_shrinkage <- function(player_rates) {
+  median_n_games <- suppressWarnings(
+    median(as.integer(player_rates$n_games), na.rm = TRUE)
+  )
+  eff <- if (exists("SHRINKAGE_MARKET_ANCHORED") &&
+             all(player_rates$n_games == 0)) {
+    SHRINKAGE_MARKET_ANCHORED
+  } else if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE")) && is.finite(median_n_games)) {
+    base_s  <- if (exists("SHRINKAGE_BASE"))             SHRINKAGE_BASE             else SHRINKAGE
+    early_a <- if (exists("SHRINKAGE_EARLY_SEASON_ADJ")) SHRINKAGE_EARLY_SEASON_ADJ else 0
+    late_a  <- if (exists("SHRINKAGE_LATE_SEASON_ADJ"))  SHRINKAGE_LATE_SEASON_ADJ  else 0
+    e_cut   <- max(1L, as.integer(get0("SHRINKAGE_EARLY_GAMES_CUTOFF") %||% 20L))
+    l_cut   <- max(e_cut + 1L, as.integer(get0("SHRINKAGE_LATE_GAMES_CUTOFF") %||% 60L))
+    adj <- if (median_n_games < e_cut) {
+      early_a
+    } else if (median_n_games >= l_cut) {
+      late_a
+    } else {
+      t_frac <- (median_n_games - e_cut) / (l_cut - e_cut)
+      early_a * (1 - t_frac) + late_a * t_frac
+    }
+    .floor_s <- if (exists("SHRINKAGE_FLOOR") && is.numeric(SHRINKAGE_FLOOR)) SHRINKAGE_FLOOR else 0.0
+    max(.floor_s, min(1, base_s + adj))
+  } else {
+    SHRINKAGE
+  }
+  list(effective = eff, median_n_games = median_n_games)
+}
+
+## Apply slope recalibration with per-stat mean-shift safety guard.
+## Returns prop_df with updated prob_over_recal/prob_under_recal.
+.apply_slope_recal_guarded <- function(prop_df, stat_col = "stat_type") {
+  if (!isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE)) return(prop_df)
+  if (!exists(".apply_slope_recalibration", mode = "function")) return(prop_df)
+  if (nrow(prop_df) == 0) return(prop_df)
+  .sr_max_shift <- if (exists("SLOPE_RECAL_MAX_MEAN_SHIFT")) SLOPE_RECAL_MAX_MEAN_SHIFT else 0.03
+  .sr_before <- prop_df$prob_over_recal
+  prop_df <- prop_df %>%
+    mutate(.prob_over_sr = .apply_slope_recalibration(prob_over_recal, .data[[stat_col]]))
+  for (.sr_stat in unique(tolower(trimws(prop_df[[stat_col]])))) {
+    .sr_idx <- which(tolower(trimws(prop_df[[stat_col]])) == .sr_stat)
+    if (length(.sr_idx) == 0) next
+    .sr_delta <- abs(mean(prop_df$.prob_over_sr[.sr_idx], na.rm = TRUE) -
+                     mean(.sr_before[.sr_idx], na.rm = TRUE))
+    if (is.finite(.sr_delta) && .sr_delta > .sr_max_shift) {
+      if (exists("log_warn", mode = "function")) {
+        log_warn("Slope recal shifted %s mean by %.4f (> %.4f); reverting",
+                 .sr_stat, .sr_delta, .sr_max_shift)
+      }
+      prop_df$.prob_over_sr[.sr_idx] <- .sr_before[.sr_idx]
+    }
+  }
+  prop_df %>%
+    mutate(
+      prob_over_recal  = .prob_over_sr,
+      prob_under_recal = 1 - prob_over_recal
+    ) %>%
+    dplyr::select(-dplyr::any_of(".prob_over_sr"))
+}
+
 ## Remap prop event_ids to schedule game_ids using normalized team-name matching.
 ## Returns props with event_id/game_id overwritten to schedule IDs where teams match.
 .align_prop_ids_by_teams <- function(props, schedule) {
@@ -3017,11 +3083,15 @@ simulate_game_nb <- function(player_rates,
       ## Scale mu per-draw: mu_stat = rate_stat * simulated_minutes
       ## (base_mu already = rate * projected_minutes, so rescale)
       min_scale <- ifelse(proj_min > 0, sim_min / proj_min, 1.0)
-      min_scale <- pmax(pmin(min_scale, 1.5), 0.3)  # clamp to avoid extremes
+      .sc_ceil <- if (exists("SIM_MIN_SCALE_CEILING")) SIM_MIN_SCALE_CEILING else 1.5
+      .sc_flr  <- if (exists("SIM_MIN_SCALE_FLOOR"))   SIM_MIN_SCALE_FLOOR   else 0.3
+      min_scale <- pmax(pmin(min_scale, .sc_ceil), .sc_flr)
     } else {
       ## No minutes uncertainty; still apply pace factor
       min_scale <- pace_factor
-      min_scale <- pmax(pmin(min_scale, 1.5), 0.3)
+      .sc_ceil <- if (exists("SIM_MIN_SCALE_CEILING")) SIM_MIN_SCALE_CEILING else 1.5
+      .sc_flr  <- if (exists("SIM_MIN_SCALE_FLOOR"))   SIM_MIN_SCALE_FLOOR   else 0.3
+      min_scale <- pmax(pmin(min_scale, .sc_ceil), .sc_flr)
     }
 
     ## Simulate stats for each draw with per-draw mu scaling
@@ -3030,7 +3100,8 @@ simulate_game_nb <- function(player_rates,
     sim_mat <- matrix(NA_integer_, nrow = n_sim, ncol = length(base_mu))
     for (j in seq_along(base_mu)) {
       mu_j <- base_mu[j] * min_scale
-      mu_j <- pmax(mu_j, 1e-6)
+      .mu_flr <- if (exists("SIM_MU_FLOOR")) SIM_MU_FLOOR else 1e-6
+      mu_j <- pmax(mu_j, .mu_flr)
       if (is.na(base_mu[j]) || base_mu[j] <= 0) {
         sim_mat[, j] <- rep(0L, n_sim)
       } else if (is.na(theta[j]) || !is.finite(theta[j]) || theta[j] <= 0) {
@@ -3298,35 +3369,10 @@ simulate_game_nb <- function(player_rates,
         final_market_prob_under = market_anchor_under
       )
 
-    ## Determine effective shrinkage.
-    ## Priority: (1) market-anchored override when no independent model signal,
-    ##           (2) dynamic season-progression shrinkage if enabled,
-    ##           (3) static SHRINKAGE fallback.
-    median_n_games <- suppressWarnings(
-      median(as.integer(player_rates$n_games), na.rm = TRUE)
-    )
-    effective_shrinkage <- if (exists("SHRINKAGE_MARKET_ANCHORED") &&
-                               all(player_rates$n_games == 0)) {
-      SHRINKAGE_MARKET_ANCHORED
-    } else if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE")) && is.finite(median_n_games)) {
-      base_s  <- if (exists("SHRINKAGE_BASE"))           SHRINKAGE_BASE           else SHRINKAGE
-      early_a <- if (exists("SHRINKAGE_EARLY_SEASON_ADJ")) SHRINKAGE_EARLY_SEASON_ADJ else 0
-      late_a  <- if (exists("SHRINKAGE_LATE_SEASON_ADJ"))  SHRINKAGE_LATE_SEASON_ADJ  else 0
-      e_cut   <- max(1L, as.integer(get0("SHRINKAGE_EARLY_GAMES_CUTOFF") %||% 20L))
-      l_cut   <- max(e_cut + 1L, as.integer(get0("SHRINKAGE_LATE_GAMES_CUTOFF") %||% 60L))
-      adj <- if (median_n_games < e_cut) {
-        early_a
-      } else if (median_n_games >= l_cut) {
-        late_a
-      } else {
-        t_frac <- (median_n_games - e_cut) / (l_cut - e_cut)
-        early_a * (1 - t_frac) + late_a * t_frac
-      }
-      .floor_s <- if (exists("SHRINKAGE_FLOOR") && is.numeric(SHRINKAGE_FLOOR)) SHRINKAGE_FLOOR else 0.0
-      max(.floor_s, min(1, base_s + adj))
-    } else {
-      SHRINKAGE
-    }
+    ## Determine effective shrinkage (Sprint 24: shared helper)
+    .ds_result <- .compute_dynamic_shrinkage(player_rates)
+    effective_shrinkage <- .ds_result$effective
+    median_n_games <- .ds_result$median_n_games
     log_info("Shrinkage: median_n_games=%d effective=%.3f dynamic=%s",
              as.integer(median_n_games %||% NA_integer_),
              effective_shrinkage,
@@ -3411,35 +3457,8 @@ simulate_game_nb <- function(player_rates,
         prob_under_recal = blended_prob_under
       )
 
-    ## [H] Slope recalibration with per-stat mean-shift safety guard
-    if (isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE)) {
-      .sr_max_shift <- if (exists("SLOPE_RECAL_MAX_MEAN_SHIFT")) SLOPE_RECAL_MAX_MEAN_SHIFT else 0.03
-      .sr_before <- prop_probs$prob_over_recal
-      prop_probs <- prop_probs %>%
-        mutate(
-          .prob_over_sr = .apply_slope_recalibration(prob_over_recal, stat_type)
-        )
-      ## Per-stat guard: revert slope recal if mean shift exceeds threshold
-      for (.sr_stat in unique(tolower(trimws(prop_probs$stat_type)))) {
-        .sr_idx <- which(tolower(trimws(prop_probs$stat_type)) == .sr_stat)
-        if (length(.sr_idx) == 0) next
-        .sr_delta <- abs(mean(prop_probs$.prob_over_sr[.sr_idx], na.rm = TRUE) -
-                         mean(.sr_before[.sr_idx], na.rm = TRUE))
-        if (is.finite(.sr_delta) && .sr_delta > .sr_max_shift) {
-          if (exists("log_warn", mode = "function")) {
-            log_warn("Slope recal shifted %s mean by %.4f (> %.4f); reverting for this stat",
-                     .sr_stat, .sr_delta, .sr_max_shift)
-          }
-          prop_probs$.prob_over_sr[.sr_idx] <- .sr_before[.sr_idx]
-        }
-      }
-      prop_probs <- prop_probs %>%
-        mutate(
-          prob_over_recal = .prob_over_sr,
-          prob_under_recal = 1 - prob_over_recal
-        ) %>%
-        dplyr::select(-dplyr::any_of(".prob_over_sr"))
-    }
+    ## [H] Slope recalibration with per-stat mean-shift safety guard (Sprint 24: shared helper)
+    prop_probs <- .apply_slope_recal_guarded(prop_probs, stat_col = "stat_type")
 
     ## Sprint 20: Pending shrinkage removed (redundant with reduced prob-level shrinkage)
     prop_probs <- prop_probs %>%
@@ -4360,19 +4379,29 @@ simulate_live_game_state <- function(player_rates,
   base_ppm <- if (exists("LIVE_BASE_PPM")) LIVE_BASE_PPM else (230 / 48)
   pace_obs_weight <- pmax(pmin((elapsed_minutes - 6) / 30, 1), 0)
   anchored_combined_ppm <- base_ppm + pace_obs_weight * (observed_combined_ppm - base_ppm)
-  blowout_pressure <- pmin(pmax((abs(score_diff) - 10) / 20, 0), 1)
-  blowout_damp <- 1 - (0.08 * blowout_pressure * pmax(rem_frac, 0))
+  .bo_start <- if (exists("LIVE_BLOWOUT_START_MARGIN")) LIVE_BLOWOUT_START_MARGIN else 10
+  .bo_full  <- if (exists("LIVE_BLOWOUT_FULL_MARGIN"))  LIVE_BLOWOUT_FULL_MARGIN  else 20
+  .bo_damp  <- if (exists("LIVE_BLOWOUT_DAMP_FACTOR"))  LIVE_BLOWOUT_DAMP_FACTOR  else 0.08
+  blowout_pressure <- pmin(pmax((abs(score_diff) - .bo_start) / .bo_full, 0), 1)
+  blowout_damp <- 1 - (.bo_damp * blowout_pressure * pmax(rem_frac, 0))
   combined_ppm <- anchored_combined_ppm * blowout_damp
   pace_factor <- pmax(pmin(combined_ppm / base_ppm, 1.12), 0.88)
 
-  context_shift <- 0.02 + (0.03 * pmin(abs(score_diff) / 18, 1) * pmin(elapsed_frac / 0.75, 1))
+  .cs_base    <- if (exists("LIVE_CONTEXT_SHIFT_BASE"))        LIVE_CONTEXT_SHIFT_BASE        else 0.02
+  .cs_scale   <- if (exists("LIVE_CONTEXT_SHIFT_SCALE"))       LIVE_CONTEXT_SHIFT_SCALE       else 0.03
+  .cs_mcap    <- if (exists("LIVE_CONTEXT_SHIFT_MARGIN_CAP"))  LIVE_CONTEXT_SHIFT_MARGIN_CAP  else 18
+  .cs_ecap    <- if (exists("LIVE_CONTEXT_SHIFT_ELAPSED_CAP")) LIVE_CONTEXT_SHIFT_ELAPSED_CAP else 0.75
+  context_shift <- .cs_base + (.cs_scale * pmin(abs(score_diff) / .cs_mcap, 1) * pmin(elapsed_frac / .cs_ecap, 1))
   home_context <- if (score_diff < 0) (1 + context_shift) else if (score_diff > 0) (1 - context_shift) else 1.00
   away_context <- if (score_diff > 0) (1 + context_shift) else if (score_diff < 0) (1 - context_shift) else 1.00
 
   foul_home <- suppressWarnings(as.numeric(gs$team_fouls_home %||% NA_real_))
   foul_away <- suppressWarnings(as.numeric(gs$team_fouls_away %||% NA_real_))
-  foul_adj_home <- if (!is.na(foul_away) && period >= 4) 1 + pmin(pmax(foul_away - 4, 0) * 0.01, 0.06) else 1
-  foul_adj_away <- if (!is.na(foul_home) && period >= 4) 1 + pmin(pmax(foul_home - 4, 0) * 0.01, 0.06) else 1
+  .fa_thresh <- if (exists("LIVE_FOUL_ADJ_THRESHOLD")) LIVE_FOUL_ADJ_THRESHOLD else 4
+  .fa_per    <- if (exists("LIVE_FOUL_ADJ_PER_FOUL"))  LIVE_FOUL_ADJ_PER_FOUL  else 0.01
+  .fa_max    <- if (exists("LIVE_FOUL_ADJ_MAX"))        LIVE_FOUL_ADJ_MAX        else 0.06
+  foul_adj_home <- if (!is.na(foul_away) && period >= 4) 1 + pmin(pmax(foul_away - .fa_thresh, 0) * .fa_per, .fa_max) else 1
+  foul_adj_away <- if (!is.na(foul_home) && period >= 4) 1 + pmin(pmax(foul_home - .fa_thresh, 0) * .fa_per, .fa_max) else 1
 
   player_state_available <- !is.null(player_state) && nrow(as_tibble(player_state)) > 0
   player_state_rows <- if (isTRUE(player_state_available)) nrow(as_tibble(player_state)) else 0L
@@ -4401,7 +4430,7 @@ simulate_live_game_state <- function(player_rates,
       obs_rate_pts = ifelse(minutes_played > 0, current_points / minutes_played, pre_rate_pts),
       obs_rate_reb = ifelse(minutes_played > 0, current_rebounds / minutes_played, pre_rate_reb),
       obs_rate_ast = ifelse(minutes_played > 0, current_assists / minutes_played, pre_rate_ast),
-      obs_weight = pmin(0.75, minutes_played / (minutes_played + 16)),
+      obs_weight = pmin(0.75, minutes_played / (minutes_played + (if (exists("LIVE_OBS_WEIGHT_SCALING")) LIVE_OBS_WEIGHT_SCALING else 16))),
       rem_minutes = pmax(projected_minutes - minutes_played, 0),
       pre_mu_rem_pts = pmax(mu_pts * rem_frac, 0),
       pre_mu_rem_reb = pmax(mu_reb * rem_frac, 0),
@@ -4426,7 +4455,8 @@ simulate_live_game_state <- function(player_rates,
       mu_rem_ast = ifelse(inactive, 0, mu_rem_ast)
     )
 
-  pace_latent <- pmax(rnorm(n_sim, 1, 0.06), 0.75)
+  .pace_sd <- if (exists("LIVE_PACE_LATENT_SD")) LIVE_PACE_LATENT_SD else 0.06
+  pace_latent <- pmax(rnorm(n_sim, 1, .pace_sd), 0.75)
 
   sim_list <- vector("list", length = nrow(work))
   names(sim_list) <- work$player_id
@@ -4602,32 +4632,10 @@ simulate_live_game_state <- function(player_rates,
       )
     }
 
-    ## Live path: dynamic shrinkage (mirrors pregame path logic)
-    .live_median_n_games <- suppressWarnings(
-      median(as.integer(player_rates$n_games), na.rm = TRUE)
-    )
-    effective_shrinkage <- if (exists("SHRINKAGE_MARKET_ANCHORED") &&
-                               all(player_rates$n_games == 0)) {
-      SHRINKAGE_MARKET_ANCHORED
-    } else if (isTRUE(get0("USE_DYNAMIC_SHRINKAGE")) && is.finite(.live_median_n_games)) {
-      base_s  <- if (exists("SHRINKAGE_BASE"))           SHRINKAGE_BASE           else SHRINKAGE
-      early_a <- if (exists("SHRINKAGE_EARLY_SEASON_ADJ")) SHRINKAGE_EARLY_SEASON_ADJ else 0
-      late_a  <- if (exists("SHRINKAGE_LATE_SEASON_ADJ"))  SHRINKAGE_LATE_SEASON_ADJ  else 0
-      e_cut   <- max(1L, as.integer(get0("SHRINKAGE_EARLY_GAMES_CUTOFF") %||% 20L))
-      l_cut   <- max(e_cut + 1L, as.integer(get0("SHRINKAGE_LATE_GAMES_CUTOFF") %||% 60L))
-      adj <- if (.live_median_n_games < e_cut) {
-        early_a
-      } else if (.live_median_n_games >= l_cut) {
-        late_a
-      } else {
-        t_frac <- (.live_median_n_games - e_cut) / (l_cut - e_cut)
-        early_a * (1 - t_frac) + late_a * t_frac
-      }
-      .floor_s <- if (exists("SHRINKAGE_FLOOR") && is.numeric(SHRINKAGE_FLOOR)) SHRINKAGE_FLOOR else 0.0
-      max(.floor_s, min(1, base_s + adj))
-    } else {
-      SHRINKAGE
-    }
+    ## Live path: dynamic shrinkage (Sprint 24: shared helper)
+    .ds_result_live <- .compute_dynamic_shrinkage(player_rates)
+    effective_shrinkage <- .ds_result_live$effective
+    .live_median_n_games <- .ds_result_live$median_n_games
     log_info("Live shrinkage: median_n_games=%d effective=%.3f dynamic=%s",
              as.integer(.live_median_n_games %||% NA_integer_),
              effective_shrinkage,
@@ -4725,32 +4733,14 @@ simulate_live_game_state <- function(player_rates,
         live_type = "player_prop_live"
       )
 
-    ## Live path: post-gating slope recalibration with per-stat mean-shift guard
+    ## Live path: post-gating slope recalibration (Sprint 24: shared helper)
+    .sr_stat_col <- if ("stat" %in% names(live_prop_probs)) "stat" else "stat_type"
+    live_prop_probs <- .apply_slope_recal_guarded(live_prop_probs, stat_col = .sr_stat_col)
+    ## Recompute EV/staking if slope recal changed probabilities
     if (nrow(live_prop_probs) > 0 &&
-        isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE) &&
-        exists(".apply_slope_recalibration", mode = "function")) {
-      .sr_max_shift_live <- if (exists("SLOPE_RECAL_MAX_MEAN_SHIFT")) SLOPE_RECAL_MAX_MEAN_SHIFT else 0.03
-      .sr_before_live <- live_prop_probs$prob_over_recal
-      .sr_stat_col <- if ("stat" %in% names(live_prop_probs)) "stat" else "stat_type"
-      live_prop_probs <- live_prop_probs %>%
-        mutate(.prob_over_sr = .apply_slope_recalibration(prob_over_recal, .data[[.sr_stat_col]]))
-      for (.sr_stat in unique(tolower(trimws(live_prop_probs[[.sr_stat_col]])))) {
-        .sr_idx <- which(tolower(trimws(live_prop_probs[[.sr_stat_col]])) == .sr_stat)
-        if (length(.sr_idx) == 0) next
-        .sr_delta <- abs(mean(live_prop_probs$.prob_over_sr[.sr_idx], na.rm = TRUE) -
-                         mean(.sr_before_live[.sr_idx], na.rm = TRUE))
-        if (is.finite(.sr_delta) && .sr_delta > .sr_max_shift_live) {
-          if (exists("log_warn", mode = "function")) {
-            log_warn("Live slope recal shifted %s mean by %.4f (> %.4f); reverting",
-                     .sr_stat, .sr_delta, .sr_max_shift_live)
-          }
-          live_prop_probs$.prob_over_sr[.sr_idx] <- .sr_before_live[.sr_idx]
-        }
-      }
+        isTRUE(exists("SLOPE_RECAL_ENABLE") && SLOPE_RECAL_ENABLE)) {
       live_prop_probs <- live_prop_probs %>%
         mutate(
-          prob_over_recal  = .prob_over_sr,
-          prob_under_recal = 1 - prob_over_recal,
           ev_over    = expected_value_units(prob_over_recal,  over_odds),
           ev_under   = expected_value_units(prob_under_recal, under_odds),
           edge_over  = prob_over_recal  - market_prob_over,
@@ -4761,8 +4751,7 @@ simulate_live_game_state <- function(player_rates,
           stake_units_under = compute_stake_units(stake_under, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
           stake_usd_over  = compute_stake_usd(stake_units_over,  if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25),
           stake_usd_under = compute_stake_usd(stake_units_under, if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25)
-        ) %>%
-        dplyr::select(-dplyr::any_of(".prob_over_sr"))
+        )
     }
 
     ## Live prop snapshot logging (opt-in; off by default)
