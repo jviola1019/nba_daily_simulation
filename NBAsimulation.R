@@ -3054,6 +3054,12 @@ simulate_game_nb <- function(player_rates,
   ## --- B5: Minutes uncertainty ---
   use_min_uncertainty <- exists("simulate_minutes", mode = "function")
 
+  ## Hoist loop-invariant config lookups (read once, not per-player)
+  .cfg_sc_ceil <- if (exists("SIM_MIN_SCALE_CEILING")) SIM_MIN_SCALE_CEILING else 1.5
+  .cfg_sc_flr  <- if (exists("SIM_MIN_SCALE_FLOOR"))   SIM_MIN_SCALE_FLOOR   else 0.3
+  .cfg_mu_flr  <- if (exists("SIM_MU_FLOOR"))           SIM_MU_FLOOR           else 1e-6
+  .cfg_use_emp_sd <- isTRUE(exists("USE_EMPIRICAL_MINUTES_SD") && USE_EMPIRICAL_MINUTES_SD)
+
   ## Preallocate
   sim_list <- vector("list", length = nrow(player_rates))
   names(sim_list) <- player_rates$player_id
@@ -3068,7 +3074,7 @@ simulate_game_nb <- function(player_rates,
 
     if (use_min_uncertainty && proj_min > 0) {
       ## Simulate minutes: use empirical SD when available (Sprint 16)
-      .emp_sd <- if (isTRUE(exists("USE_EMPIRICAL_MINUTES_SD") && USE_EMPIRICAL_MINUTES_SD) &&
+      .emp_sd <- if (.cfg_use_emp_sd &&
                      "sd_min" %in% names(player_rates) &&
                      is.finite(player_rates$sd_min[i]) &&
                      player_rates$sd_min[i] > 0) {
@@ -3083,15 +3089,11 @@ simulate_game_nb <- function(player_rates,
       ## Scale mu per-draw: mu_stat = rate_stat * simulated_minutes
       ## (base_mu already = rate * projected_minutes, so rescale)
       min_scale <- ifelse(proj_min > 0, sim_min / proj_min, 1.0)
-      .sc_ceil <- if (exists("SIM_MIN_SCALE_CEILING")) SIM_MIN_SCALE_CEILING else 1.5
-      .sc_flr  <- if (exists("SIM_MIN_SCALE_FLOOR"))   SIM_MIN_SCALE_FLOOR   else 0.3
-      min_scale <- pmax(pmin(min_scale, .sc_ceil), .sc_flr)
+      min_scale <- pmax(pmin(min_scale, .cfg_sc_ceil), .cfg_sc_flr)
     } else {
       ## No minutes uncertainty; still apply pace factor
       min_scale <- pace_factor
-      .sc_ceil <- if (exists("SIM_MIN_SCALE_CEILING")) SIM_MIN_SCALE_CEILING else 1.5
-      .sc_flr  <- if (exists("SIM_MIN_SCALE_FLOOR"))   SIM_MIN_SCALE_FLOOR   else 0.3
-      min_scale <- pmax(pmin(min_scale, .sc_ceil), .sc_flr)
+      min_scale <- pmax(pmin(min_scale, .cfg_sc_ceil), .cfg_sc_flr)
     }
 
     ## Simulate stats for each draw with per-draw mu scaling
@@ -3100,8 +3102,7 @@ simulate_game_nb <- function(player_rates,
     sim_mat <- matrix(NA_integer_, nrow = n_sim, ncol = length(base_mu))
     for (j in seq_along(base_mu)) {
       mu_j <- base_mu[j] * min_scale
-      .mu_flr <- if (exists("SIM_MU_FLOOR")) SIM_MU_FLOOR else 1e-6
-      mu_j <- pmax(mu_j, .mu_flr)
+      mu_j <- pmax(mu_j, .cfg_mu_flr)
       if (is.na(base_mu[j]) || base_mu[j] <= 0) {
         sim_mat[, j] <- rep(0L, n_sim)
       } else if (is.na(theta[j]) || !is.finite(theta[j]) || theta[j] <= 0) {
@@ -3482,7 +3483,7 @@ simulate_game_nb <- function(player_rates,
 
     ## Unit-based staking columns
     u_size <- if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0
-    u_val  <- if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 10
+    u_val  <- if (exists("UNIT_VALUE_USD")) UNIT_VALUE_USD else 25
     prop_probs <- prop_probs %>%
       mutate(
         stake_units_over  = compute_stake_units(stake_over, u_size),

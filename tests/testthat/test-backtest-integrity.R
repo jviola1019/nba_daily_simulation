@@ -34,7 +34,7 @@ test_that("backtest integrity label alignment supports mixed player and team mar
 
 ## Sprint 26: UTC date rollover regression test — verifies ±1 day fallback
 ## resolves evening ET games that have next-day UTC dates in provider logs
-test_that("backtest integrity sample alignment resolves UTC date rollover via ±1 day fallback (Sprint 26)", {
+test_that("backtest integrity sample alignment resolves UTC date rollover via ±1 day fallback", {
   skip_if_not(exists("audit_backtest_integrity", mode = "function"))
 
   ## Simulate a backtest row dated 2026-01-05 (ET evening game)
@@ -73,7 +73,7 @@ test_that("backtest integrity sample alignment resolves UTC date rollover via ±
   expect_equal(as.integer(label_row$n_issue[[1]]), 0L)
 })
 
-test_that("backtest integrity label mismatch includes row-level diagnostic detail (Sprint 24)", {
+test_that("backtest integrity label mismatch includes row-level diagnostic detail", {
   if (!exists("audit_backtest_integrity", mode = "function")) {
     source(file.path(project_root, "R", "backtest_integrity.R"))
   }
@@ -113,7 +113,7 @@ test_that("backtest integrity label mismatch includes row-level diagnostic detai
 })
 
 ## Sprint 26: Walk-forward CV no-leakage test
-test_that("create_walkforward_splits produces folds where test dates are strictly after train dates (Sprint 26)", {
+test_that("create_walkforward_splits produces folds where test dates are strictly after train dates", {
   skip_if_not(exists("create_walkforward_splits", mode = "function"))
 
   ## 300 dates spanning 10 months
@@ -139,7 +139,7 @@ test_that("create_walkforward_splits produces folds where test dates are strictl
 })
 
 ## Sprint 26: Walk-forward with shuffled input preserves temporal ordering
-test_that("create_walkforward_splits handles shuffled date input correctly (Sprint 26)", {
+test_that("create_walkforward_splits handles shuffled date input correctly", {
   skip_if_not(exists("create_walkforward_splits", mode = "function"))
 
   dates <- seq(as.Date("2025-10-01"), by = "day", length.out = 300)

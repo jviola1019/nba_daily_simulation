@@ -2192,7 +2192,8 @@ validate_outputs <- function(props_df,
   }
   paste0(
     "<div id=\"colorbends-canvas\" style=\"position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1;pointer-events:none;\"></div>",
-    "<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>",
+    "<style>@media(prefers-reduced-motion:reduce){#colorbends-canvas{background:linear-gradient(135deg,", c3, " 0%,", c2, " 50%,", c1, " 100%);opacity:0.3;}}</style>",
+    "<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\" integrity=\"sha384-CI3ELBVUz9XQO+97x6nwMDPosPR5XvsxW2ua7N1Xeygeh1IxtgqtCkGfQY9WWdHu\" crossorigin=\"anonymous\"></script>",
     "<script>",
     "(function(){",
     "  if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;",

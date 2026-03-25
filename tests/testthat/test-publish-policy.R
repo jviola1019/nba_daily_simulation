@@ -1359,7 +1359,7 @@ test_that("Sprint 20: execution_gate_codes are extracted from bracketed reason p
 ## are excluded from the slope GLM so compressed probabilities don't drag slope.
 ## =============================================================================
 
-test_that(".pp_metric_summary excludes FORCE_IDENTITY stats from slope GLM (Sprint 26)", {
+test_that(".pp_metric_summary excludes FORCE_IDENTITY stats from slope GLM", {
   skip_if_not(exists(".pp_metric_summary", mode = "function"))
 
   old_force_id <- get0("GATING_CALIBRATION_FORCE_IDENTITY_STATS")
@@ -1411,7 +1411,7 @@ test_that(".pp_metric_summary excludes FORCE_IDENTITY stats from slope GLM (Spri
 ## Verify individual governance hard-fail and execution-gate conditions.
 ## =============================================================================
 
-test_that("State-A gate: out-of-bounds probability triggers structural failure (Sprint 26)", {
+test_that("State-A gate: out-of-bounds probability triggers structural failure", {
   skip_if_not(exists("evaluate_publish_policy", mode = "function"))
 
   old_req_bt <- get0("PUBLISH_REQUIRE_BACKTEST_CSV")
@@ -1463,7 +1463,7 @@ test_that("State-A gate: out-of-bounds probability triggers structural failure (
               label = sprintf("Out-of-bounds prob must not yield State A (got %s)", pol$state))
 })
 
-test_that("State-A gate: domain decoupling isolates team degrade from player props (Sprint 26)", {
+test_that("State-A gate: domain decoupling isolates team degrade from player props", {
   skip_if_not(exists("evaluate_publish_policy", mode = "function"))
 
   old_decouple <- get0("LIVE_POLICY_DECOUPLE_DOMAINS")

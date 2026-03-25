@@ -90,7 +90,7 @@ test_that(".prop_supplement_missing_market_rows is no-op when required stats are
   expect_equal(as.integer(attr(out, "supplement_missing_after")), 0L)
 })
 
-test_that(".prop_supplement_missing_market_rows adds rows for games only in supplemental when expected_matchups provided (Sprint 25)", {
+test_that(".prop_supplement_missing_market_rows adds rows for games only in supplemental when expected_matchups provided", {
   skip_if_not(exists(".prop_supplement_missing_market_rows", mode = "function"))
 
   ## Primary has rows for game 1 only; game 2 (NOP vs NYK) has zero primary rows
@@ -139,7 +139,7 @@ test_that(".prop_supplement_missing_market_rows adds rows for games only in supp
   expect_true(nrow(nyk_rows) >= 2L, label = "NOP@NYK matchup must have supplement rows")
 })
 
-test_that(".prop_supplement_missing_market_rows works with empty primary and expected_matchups (Sprint 26)", {
+test_that(".prop_supplement_missing_market_rows works with empty primary and expected_matchups", {
   skip_if_not(exists(".prop_supplement_missing_market_rows", mode = "function"))
   skip_if_not(exists(".prop_matchup_key", mode = "function"))
 

@@ -30,7 +30,9 @@ suppressPackageStartupMessages({
   out
 }
 
+## Delegate to canonical .pp_pick_prob_col (publish_policy.R, sourced first)
 .bti_pick_prob_col <- function(df) {
+  if (exists(".pp_pick_prob_col", mode = "function")) return(.pp_pick_prob_col(df))
   for (nm in c("prob_over_recal", "blended_prob_over", "prob_over_cal", "prob_over")) {
     if (nm %in% names(df)) return(nm)
   }
@@ -366,24 +368,25 @@ audit_backtest_integrity <- function(backtest_df = NULL,
           sample_join$.actual_resolved[miss_id] <- fb$.actual_resolved
         }
 
-        ## Sprint 25: ±1 day rollover fallback for UTC date mismatches
+        ## ±1 day rollover fallback for UTC date mismatches
         ## (e.g., evening ET game on Jan 5 has Jan 6 UTC date in hoopR logs)
         miss_id2 <- is.na(sample_join$.actual_resolved)
         if (any(miss_id2)) {
           rollover_actual <- actual_long %>%
             dplyr::select(game_date, .name_norm, stat, .actual_resolved) %>%
             distinct()
-          for (j in which(miss_id2)) {
-            row_date <- sample_join$game_date[j]
-            row_name <- sample_join$.name_norm[j]
-            row_stat <- sample_join$stat[j]
-            match <- rollover_actual %>%
-              filter(.name_norm == row_name, stat == row_stat,
-                     abs(as.integer(game_date - row_date)) <= 1L)
-            if (nrow(match) > 0) {
-              sample_join$.actual_resolved[j] <- match$.actual_resolved[1]
-            }
-          }
+          ## Vectorized: expand rollover_actual to ±1 day keys, then join once
+          rollover_minus1 <- rollover_actual %>% mutate(join_date = game_date - 1L)
+          rollover_plus1  <- rollover_actual %>% mutate(join_date = game_date + 1L)
+          rollover_expanded <- bind_rows(rollover_minus1, rollover_plus1) %>%
+            dplyr::select(join_date, .name_norm, stat, .actual_resolved) %>%
+            distinct(join_date, .name_norm, stat, .keep_all = TRUE)
+          miss_rows <- sample_join[miss_id2, , drop = FALSE]
+          fb2 <- miss_rows %>%
+            dplyr::select(game_date, .name_norm, stat) %>%
+            left_join(rollover_expanded,
+                      by = c("game_date" = "join_date", ".name_norm", "stat"))
+          sample_join$.actual_resolved[miss_id2] <- fb2$.actual_resolved
         }
 
         n_comp <- sum(!is.na(sample_join$actual_value) & !is.na(sample_join$.actual_resolved), na.rm = TRUE)

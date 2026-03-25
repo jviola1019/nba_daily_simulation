@@ -2057,10 +2057,10 @@ test_that("GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT routes isotonic for point
   expect_null(pref[["assists"]], label = "assists should use default method")
 })
 
-test_that("GATING_CALIBRATION_FORCE_IDENTITY_STATS: assists+points on identity, rebounds gated (Sprint 23)", {
+test_that("GATING_CALIBRATION_FORCE_IDENTITY_STATS: assists+points on identity, rebounds gated", {
   skip_if_not(exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS"))
   expect_true("assists" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-              label = "assists must remain on identity (Sprint 23)")
+              label = "assists must remain on identity")
   expect_true("points" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
               label = "points on identity (beta calibrator over-compresses, slope 0.094)")
   expect_false("rebounds" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
@@ -2577,7 +2577,7 @@ test_that(".apply_slope_recal_guarded is a no-op when SLOPE_RECAL_ENABLE is FALS
 ## without producing NaN, Inf, or values outside [1e-6, 1-1e-6].
 ## =============================================================================
 
-test_that("probability chain: boundary values survive shrinkage + identity gating + slope recal off (Sprint 26)", {
+test_that("probability chain: boundary values survive shrinkage + identity gating + slope recal off", {
   skip_if_not(exists("apply_gating_calibration_vector", mode = "function"))
   skip_if_not(exists(".apply_slope_recal_guarded", mode = "function"))
 
@@ -2625,7 +2625,7 @@ test_that("probability chain: boundary values survive shrinkage + identity gatin
               label = "qlogis on output probabilities must be finite (no boundary issues)")
 })
 
-test_that("probability chain: extreme values clamped before qlogis (Sprint 26)", {
+test_that("probability chain: extreme values clamped before qlogis", {
   ## Direct test that clamping prevents qlogis explosion
   extreme <- c(0, 1e-7, 1 - 1e-7, 1)
   clamped <- pmin(pmax(extreme, 1e-6), 1 - 1e-6)
