@@ -392,3 +392,53 @@ test_that("timing invariant: live parity <= recommendation age <= staleness TTL"
     info = sprintf("RECOMMENDATION_MAX_AGE_MINUTES (%s) must be <= ODDS_STALENESS_TTL_MINUTES (%s)",
                    rec_age, stale_ttl))
 })
+
+## =============================================================================
+## .is_american_odds_col expanded pattern tests
+## =============================================================================
+
+test_that(".is_american_odds_col matches primary and diagnostic column names", {
+  skip_if_not(exists(".is_american_odds_col", mode = "function"))
+  ## Primary columns (exact matches)
+  expect_true(.is_american_odds_col("odds"))
+  expect_true(.is_american_odds_col("odds_over"))
+  expect_true(.is_american_odds_col("odds_under"))
+  expect_true(.is_american_odds_col("over_odds"))
+  expect_true(.is_american_odds_col("under_odds"))
+  ## Diagnostic columns (pattern match)
+  expect_true(.is_american_odds_col("old_over_odds"))
+  expect_true(.is_american_odds_col("new_over_odds"))
+  expect_true(.is_american_odds_col("old_under_odds"))
+  expect_true(.is_american_odds_col("new_under_odds"))
+  expect_true(.is_american_odds_col("max_abs_odds_top_k"))
+  ## Delta columns should NOT match (numeric deltas, not odds values)
+  expect_false(.is_american_odds_col("delta_over_odds"))
+  expect_false(.is_american_odds_col("delta_under_odds"))
+  ## Non-odds columns
+  expect_false(.is_american_odds_col("player"))
+  expect_false(.is_american_odds_col("ev"))
+  expect_false(.is_american_odds_col("line"))
+  expect_false(.is_american_odds_col(""))
+})
+
+test_that(".format_american_odds_display adds + prefix to positive values", {
+  skip_if_not(exists(".format_american_odds_display", mode = "function"))
+  out <- .format_american_odds_display(c(150, -110, 100, NA_real_, 0, -200))
+  expect_equal(out[1], "+150")
+  expect_equal(out[2], "-110")
+  expect_equal(out[3], "+100")
+  expect_equal(out[4], "")
+  expect_equal(out[5], "0")
+  expect_equal(out[6], "-200")
+})
+
+test_that(".render_colorbends_html uses slow animation speed", {
+  skip_if_not(exists(".render_colorbends_html", mode = "function"))
+  html <- .render_colorbends_html("pregame", "A")
+  ## uSpeed should be 1.5 (slow, not 5.0)
+  expect_true(grepl("uSpeed:\\{value:1.5\\}", html),
+    info = "Silk shader uSpeed should be 1.5 for slow ambient motion")
+  ## uTime increment should be 0.008 (half of default 0.016)
+  expect_true(grepl("uTime\\.value\\+=0\\.008", html),
+    info = "Silk shader time increment should be 0.008 for smooth slow animation")
+})

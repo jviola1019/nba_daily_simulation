@@ -3,5 +3,20 @@
     "allow": [
       "Bash(grep -rn \"^\\\\.parse_clock_seconds\\\\s*<-\\\\s*function\" /c/Users/jviol/Downloads/nba/R/*.R /c/Users/jviol/Downloads/nba/*.R)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "command": "bash -c 'FILE=\"${CLAUDE_TOOL_ARG_FILE_PATH:-}\"; case \"$FILE\" in *.env|*.env.*) echo \"BLOCKED: .env files contain secrets and should not be edited by Claude\"; exit 1;; esac'"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "command": "bash -c 'FILE=\"${CLAUDE_TOOL_ARG_FILE_PATH:-}\"; case \"$FILE\" in *.R) cd /c/Users/jviol/Downloads/nba && NBA_TEST_FAST_ONLY=true Rscript -e \"testthat::test_dir(\\\"tests/testthat\\\", reporter=\\\"summary\\\")\" 2>&1 | tail -3;; esac'",
+        "timeout": 120000
+      }
+    ]
   }
 }

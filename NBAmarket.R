@@ -143,7 +143,12 @@ local({
 
 .is_american_odds_col <- function(col_name) {
   nm <- tolower(as.character(col_name %||% ""))
-  nm %in% c("odds", "odds_over", "odds_under", "over_odds", "under_odds")
+  ## Exact matches (primary prop tables)
+  if (nm %in% c("odds", "odds_over", "odds_under", "over_odds", "under_odds")) return(TRUE)
+  ## Diagnostic tables: old_over_odds, new_under_odds, max_abs_odds_top_k, etc.
+  ## Exclude delta_* columns (numeric differences, not American odds values)
+  if (grepl("^delta", nm)) return(FALSE)
+  grepl("(^|_)odds($|_)", nm, perl = TRUE)
 }
 
 .format_american_odds_display <- function(x) {
@@ -2208,10 +2213,10 @@ validate_outputs <- function(props_df,
   ## State-adaptive Silk shader color (ReactBits Silk convention: single uColor)
   silk_color <- switch(
     toupper(as.character(publish_state)),
-    "A" = if (identical(mode, "live")) "#9B5B7A" else "#7B7481",
-    "B" = "#8B6914",
-    "C" = "#8B1A1A",
-    "#7B7481"
+    "A" = if (identical(mode, "live")) "#8A6B9F" else "#5B6B8A",
+    "B" = "#9B7B2A",
+    "C" = "#9B2A2A",
+    "#5B6B8A"
   )
   ## CSS fallback gradient colors (mode-based for reduced-motion)
   if (identical(mode, "live")) {
@@ -2241,10 +2246,10 @@ validate_outputs <- function(props_df,
     "  var uniforms={",
     "    uTime:{value:0.0},",
     "    uColor:{value:silkColor},",
-    "    uSpeed:{value:5.0},",
+    "    uSpeed:{value:1.5},",
     "    uScale:{value:1.0},",
     "    uRotation:{value:0.0},",
-    "    uNoiseIntensity:{value:1.5}",
+    "    uNoiseIntensity:{value:1.2}",
     "  };",
     ## Vertex shader
     "  var vertexShader='varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}';",
@@ -2290,7 +2295,7 @@ validate_outputs <- function(props_df,
     "  window.addEventListener('resize',function(){renderer.setSize(window.innerWidth,window.innerHeight);});",
     "  function animate(){",
     "    requestAnimationFrame(animate);",
-    "    uniforms.uTime.value+=0.016;",
+    "    uniforms.uTime.value+=0.008;",
     "    renderer.render(scene,camera);",
     "  }",
     "  animate();",

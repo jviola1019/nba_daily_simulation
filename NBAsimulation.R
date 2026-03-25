@@ -6579,6 +6579,10 @@ score_games_today <- function(date = Sys.Date(),
     } else {
       tibble()
     }
+    if (nrow(game_team_markets) == 0) {
+      message(sprintf("[team_markets] No team market lines for %s vs %s (sources tried: %s)",
+                      away, home, paste(if (exists("GAME_LINE_SOURCES")) GAME_LINE_SOURCES else "espn_summary", collapse = ", ")))
+    }
     game_result$team_market_probs <- score_team_markets(
       game_result = game_result,
       game_players = game_players,
