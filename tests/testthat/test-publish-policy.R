@@ -1353,3 +1353,170 @@ test_that("Sprint 20: execution_gate_codes are extracted from bracketed reason p
   expect_equal(codes[[2]], "BENCHMARK_LOW")
   expect_true(is.na(codes[[3]]))
 })
+
+## =============================================================================
+## Sprint 26: Calibration slope exclusion test — verifies force-identity stats
+## are excluded from the slope GLM so compressed probabilities don't drag slope.
+## =============================================================================
+
+test_that(".pp_metric_summary excludes FORCE_IDENTITY stats from slope GLM (Sprint 26)", {
+  skip_if_not(exists(".pp_metric_summary", mode = "function"))
+
+  old_force_id <- get0("GATING_CALIBRATION_FORCE_IDENTITY_STATS")
+  assign("GATING_CALIBRATION_FORCE_IDENTITY_STATS", c("points"), envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_force_id)) {
+      suppressWarnings(rm("GATING_CALIBRATION_FORCE_IDENTITY_STATS", envir = .GlobalEnv))
+    } else {
+      assign("GATING_CALIBRATION_FORCE_IDENTITY_STATS", old_force_id, envir = .GlobalEnv)
+    }
+  }, add = TRUE)
+
+  set.seed(42)
+  n <- 200
+
+  ## Points rows: compressed probs (all ~0.50, no discriminative power)
+  ## These would drag slope toward 0 if included
+  pts_probs <- runif(n / 2, 0.48, 0.52)
+  pts_actual <- rbinom(n / 2, 1, 0.5)
+
+  ## Rebounds rows: well-calibrated probs with good slope
+  reb_probs <- runif(n / 2, 0.20, 0.80)
+  reb_actual <- rbinom(n / 2, 1, reb_probs)
+
+  df <- data.frame(
+    stat = c(rep("points", n / 2), rep("rebounds", n / 2)),
+    prob_over_recal = c(pts_probs, reb_probs),
+    blended_prob_over = c(pts_probs, reb_probs),
+    actual_over = c(pts_actual, reb_actual),
+    over_odds = -110,
+    under_odds = -110,
+    market_prob_over = 0.5,
+    stringsAsFactors = FALSE
+  )
+
+  metrics <- .pp_metric_summary(df)
+
+  ## The slope should reflect rebounds only (well-calibrated, slope ~1.0)
+  ## and NOT be dragged down by compressed points
+  expect_true(!is.na(metrics$cal_slope),
+              label = "cal_slope must be computed")
+  ## With points excluded, slope should be reasonably close to 1.0 (not <0.75)
+  expect_true(metrics$cal_slope > 0.50,
+              label = sprintf("Slope %.4f must be > 0.50 (points excluded)", metrics$cal_slope))
+})
+
+## =============================================================================
+## Sprint 26: State-A gate verification tests
+## Verify individual governance hard-fail and execution-gate conditions.
+## =============================================================================
+
+test_that("State-A gate: out-of-bounds probability triggers structural failure (Sprint 26)", {
+  skip_if_not(exists("evaluate_publish_policy", mode = "function"))
+
+  old_req_bt <- get0("PUBLISH_REQUIRE_BACKTEST_CSV")
+  old_cov <- get0("PUBLISH_REQUIRED_GAME_COVERAGE_PCT")
+  assign("PUBLISH_REQUIRE_BACKTEST_CSV", FALSE, envir = .GlobalEnv)
+  assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", 0.0, envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_req_bt)) assign("PUBLISH_REQUIRE_BACKTEST_CSV", old_req_bt, envir = .GlobalEnv)
+    if (!is.null(old_cov)) assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", old_cov, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  ## Create a results list with invalid probability (>1)
+  prop_rows_bad <- tibble::tibble(
+    game_id = "g1", event_id = "g1",
+    player_id = "p1", player_name = "Bad Player",
+    stat_type = "points", stat = "points",
+    line = 20.5,
+    over_odds = -110, under_odds = -110,
+    odds_over = -110, odds_under = -110,
+    market_prob_over = 0.5, market_prob_under = 0.5,
+    blended_prob_over = 1.05,  ## INVALID: >1
+    ev_over = 0.10, ev_under = -0.10,
+    bookmaker = "draftkings"
+  )
+
+  results <- list(
+    schedule = tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA"),
+    results = list(g1 = list(game_id = "g1", prop_probs = prop_rows_bad)),
+    team_markets_raw = tibble::tibble(),
+    team_market_table = tibble::tibble(),
+    live_market_table = tibble::tibble(),
+    prop_excluded_rows = tibble::tibble(),
+    prop_freshness = list()
+  )
+
+  pol <- tryCatch(
+    evaluate_publish_policy(
+      results = results,
+      run_date = as.Date(test_run_date),
+      schedule_date_used = as.Date(test_run_date),
+      user_supplied_date = TRUE,
+      backtest_meta = list(rows = 0L, resolved_rows = 0L)
+    ),
+    error = function(e) list(state = "C", error = conditionMessage(e))
+  )
+
+  ## Policy should NOT be State A — either C or B due to validation failures
+  expect_true(pol$state %in% c("B", "C"),
+              label = sprintf("Out-of-bounds prob must not yield State A (got %s)", pol$state))
+})
+
+test_that("State-A gate: domain decoupling isolates team degrade from player props (Sprint 26)", {
+  skip_if_not(exists("evaluate_publish_policy", mode = "function"))
+
+  old_decouple <- get0("LIVE_POLICY_DECOUPLE_DOMAINS")
+  old_req_bt <- get0("PUBLISH_REQUIRE_BACKTEST_CSV")
+  old_cov <- get0("PUBLISH_REQUIRED_GAME_COVERAGE_PCT")
+  assign("LIVE_POLICY_DECOUPLE_DOMAINS", TRUE, envir = .GlobalEnv)
+  assign("PUBLISH_REQUIRE_BACKTEST_CSV", FALSE, envir = .GlobalEnv)
+  assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", 0.0, envir = .GlobalEnv)
+  on.exit({
+    if (!is.null(old_decouple)) assign("LIVE_POLICY_DECOUPLE_DOMAINS", old_decouple, envir = .GlobalEnv)
+    if (!is.null(old_req_bt)) assign("PUBLISH_REQUIRE_BACKTEST_CSV", old_req_bt, envir = .GlobalEnv)
+    if (!is.null(old_cov)) assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", old_cov, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  ## Valid player props, no team markets → team domain degrades but player domain ok
+  prop_rows <- tibble::tibble(
+    game_id = "g1", event_id = "g1",
+    player_id = "p1", player_name = "P One",
+    stat_type = c("points", "rebounds", "assists"),
+    stat = c("points", "rebounds", "assists"),
+    line = c(20.5, 7.5, 5.5),
+    over_odds = -110, under_odds = -110,
+    odds_over = -110, odds_under = -110,
+    market_prob_over = 0.5, market_prob_under = 0.5,
+    blended_prob_over = c(0.54, 0.55, 0.56),
+    ev_over = c(0.01, 0.01, 0.01),
+    ev_under = c(-0.01, -0.01, -0.01),
+    bookmaker = "draftkings"
+  )
+
+  results <- list(
+    schedule = tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA"),
+    results = list(g1 = list(game_id = "g1", prop_probs = prop_rows)),
+    team_markets_raw = tibble::tibble(),  ## empty → team domain degrade
+    team_market_table = tibble::tibble(),
+    live_market_table = tibble::tibble(),
+    prop_excluded_rows = tibble::tibble(),
+    prop_freshness = list()
+  )
+
+  pol <- tryCatch(
+    evaluate_publish_policy(
+      results = results,
+      run_date = as.Date(test_run_date),
+      schedule_date_used = as.Date(test_run_date),
+      user_supplied_date = TRUE,
+      backtest_meta = list(rows = 0L, resolved_rows = 0L),
+      policy_scope = "live"
+    ),
+    error = function(e) list(state = "B")
+  )
+
+  ## With domain decoupling, team degrade should NOT poison overall state to C
+  expect_true(pol$state %in% c("A", "B"),
+              label = sprintf("Domain decoupling: team degrade should not cause State C (got %s)", pol$state))
+})

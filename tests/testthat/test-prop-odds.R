@@ -124,10 +124,65 @@ test_that(".prop_supplement_missing_market_rows adds rows for games only in supp
   expect_true(as.integer(attr(out, "supplement_rows_added")) >= 2L,
               label = "Supplement rows for game 2 (NOP@NYK) must be added")
 
+  ## Sprint 26: verify supplement-only rows carry their own event_id/game_id
+  ## (matchup_map has no primary entry for NOP@NYK, so coalesce falls through to supplemental)
+  supp_game2 <- out %>% dplyr::filter(grepl("NYK|NOP", home_team, ignore.case = TRUE) |
+                                        grepl("NYK|NOP", away_team, ignore.case = TRUE))
+  if (nrow(supp_game2) > 0) {
+    expect_true(all(!is.na(supp_game2$event_id) & nzchar(supp_game2$event_id)),
+                label = "Supplement-only rows must carry event_id from supplemental source")
+  }
+
   ## Verify NOP/NYK rows are present
   nyk_rows <- out[grepl("NYK|NOP", out$home_team, ignore.case = TRUE) |
                    grepl("NYK|NOP", out$away_team, ignore.case = TRUE), ]
   expect_true(nrow(nyk_rows) >= 2L, label = "NOP@NYK matchup must have supplement rows")
+})
+
+test_that(".prop_supplement_missing_market_rows works with empty primary and expected_matchups (Sprint 26)", {
+  skip_if_not(exists(".prop_supplement_missing_market_rows", mode = "function"))
+  skip_if_not(exists(".prop_matchup_key", mode = "function"))
+
+  ## Primary has ZERO rows — simulates BettingPros returning nothing for entire slate
+  primary <- tibble::tibble(
+    event_id = character(), game_id = character(),
+    player_name = character(), player_id = character(),
+    stat_type = character(), line = numeric(),
+    odds_over = numeric(), odds_under = numeric(),
+    home_team = character(), away_team = character(),
+    commence_time_utc = character(), bookmaker = character(),
+    source = character()
+  )
+
+  ## Supplemental has rows for one game
+  supplemental <- tibble::tibble(
+    event_id = rep("evt_supp", 3),
+    game_id = rep("gid_supp", 3),
+    player_name = c("Player A", "Player B", "Player C"),
+    player_id = c("pa", "pb", "pc"),
+    stat_type = c("points", "rebounds", "assists"),
+    line = c(20.5, 7.5, 5.5),
+    odds_over = c(-110, -115, -120),
+    odds_under = c(-110, -105, +100),
+    home_team = "NOP", away_team = "NYK",
+    commence_time_utc = "2026-03-24T00:00:00Z",
+    bookmaker = "rotowire_scrape",
+    source = "rotowire_scrape"
+  )
+
+  expected_mk <- .prop_matchup_key("NOP", "NYK")
+
+  out <- .prop_supplement_missing_market_rows(
+    primary, supplemental, expected_matchups = expected_mk
+  )
+  added <- as.integer(attr(out, "supplement_rows_added") %||% 0L)
+
+  expect_true(added >= 3L,
+              label = sprintf("Empty primary + expected_matchups: expected >=3 rows added, got %d", added))
+  expect_true(nrow(out) >= 3L)
+  ## Verify supplemental metadata preserved
+  expect_true(all(out$event_id == "evt_supp"),
+              label = "Supplement rows must carry their own event_id when primary is empty")
 })
 
 test_that(".norm_prop_team_abbrev canonicalizes sportsbook alias abbreviations", {

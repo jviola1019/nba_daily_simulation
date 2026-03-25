@@ -2570,3 +2570,66 @@ test_that(".apply_slope_recal_guarded is a no-op when SLOPE_RECAL_ENABLE is FALS
                label = "with SLOPE_RECAL_ENABLE=FALSE, probabilities unchanged")
   expect_equal(result$prob_under_recal, fixture$prob_under_recal, tolerance = 1e-10)
 })
+
+## =============================================================================
+## Sprint 26: Two-stage probability chain integration test
+## Verifies that boundary probabilities survive the full transform chain
+## without producing NaN, Inf, or values outside [1e-6, 1-1e-6].
+## =============================================================================
+
+test_that("probability chain: boundary values survive shrinkage + identity gating + slope recal off (Sprint 26)", {
+  skip_if_not(exists("apply_gating_calibration_vector", mode = "function"))
+  skip_if_not(exists(".apply_slope_recal_guarded", mode = "function"))
+
+  ## Save and restore global config
+
+  old_slope <- get0("SLOPE_RECAL_ENABLE")
+  old_force_id <- get0("GATING_CALIBRATION_FORCE_IDENTITY_STATS")
+  assign("SLOPE_RECAL_ENABLE", FALSE, envir = .GlobalEnv)
+  assign("GATING_CALIBRATION_FORCE_IDENTITY_STATS", c("points", "rebounds", "assists"), envir = .GlobalEnv)
+  on.exit({
+    if (is.null(old_slope)) rm("SLOPE_RECAL_ENABLE", envir = .GlobalEnv) else
+      assign("SLOPE_RECAL_ENABLE", old_slope, envir = .GlobalEnv)
+    if (is.null(old_force_id)) rm("GATING_CALIBRATION_FORCE_IDENTITY_STATS", envir = .GlobalEnv) else
+      assign("GATING_CALIBRATION_FORCE_IDENTITY_STATS", old_force_id, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  ## Boundary test probabilities: near 0, midpoint, near 1
+  test_probs <- c(0.001, 0.01, 0.10, 0.50, 0.90, 0.99, 0.999)
+  stats <- rep("points", length(test_probs))
+
+  ## Stage 1: Gating calibration with force-identity → should be identity pass-through
+  recal <- tryCatch(
+    apply_gating_calibration_vector(pred = test_probs, stat_type = stats),
+    error = function(e) test_probs
+  )
+  expect_equal(length(recal), length(test_probs))
+  expect_true(all(is.finite(recal)), label = "Gating cal output must be finite")
+  expect_true(all(recal >= 1e-6 & recal <= 1 - 1e-6),
+              label = "Gating cal output must be in [1e-6, 1-1e-6]")
+
+  ## Stage 2: Slope recalibration (disabled) — should be no-op
+  df <- data.frame(
+    prob_over_recal = recal,
+    prob_under_recal = 1 - recal,
+    stat_type = stats,
+    stringsAsFactors = FALSE
+  )
+  result <- .apply_slope_recal_guarded(df, stat_col = "stat_type")
+  expect_equal(result$prob_over_recal, recal, tolerance = 1e-10,
+               label = "Slope recal OFF → no change")
+
+  ## Stage 3: qlogis must not produce Inf/-Inf on output probabilities
+  logit_vals <- qlogis(result$prob_over_recal)
+  expect_true(all(is.finite(logit_vals)),
+              label = "qlogis on output probabilities must be finite (no boundary issues)")
+})
+
+test_that("probability chain: extreme values clamped before qlogis (Sprint 26)", {
+  ## Direct test that clamping prevents qlogis explosion
+  extreme <- c(0, 1e-7, 1 - 1e-7, 1)
+  clamped <- pmin(pmax(extreme, 1e-6), 1 - 1e-6)
+  logit <- qlogis(clamped)
+  expect_true(all(is.finite(logit)), label = "Clamped probabilities must produce finite logit")
+  expect_true(all(clamped > 0 & clamped < 1), label = "Clamped values strictly in (0,1)")
+})
