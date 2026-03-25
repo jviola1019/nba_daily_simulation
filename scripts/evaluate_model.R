@@ -666,7 +666,11 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
   }
 
   if (nrow(bt) == 0L) {
-    return(write_eval_artifacts_empty(sprintf("No resolved backtest rows available for domain=%s in [%s,%s].", domain, as.character(start_date), as.character(end_date))))
+    reason <- sprintf("No resolved backtest rows available for domain=%s in [%s,%s].", domain, as.character(start_date), as.character(end_date))
+    if (identical(domain, "team_markets")) {
+      reason <- paste0(reason, " Root cause: ESPN pickcenter source may return empty data and ODDS_API_KEY is not configured.")
+    }
+    return(write_eval_artifacts_empty(reason))
   }
   splits <- build_splits(bt, cv = cv)
   leakage_ok <- TRUE
@@ -695,6 +699,25 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
       binomial_p_value = b$p_value
     )
   }))
+
+  ## Per-stat calibration slope breakdown (model only)
+  per_stat_cal <- if ("stat" %in% names(bt) && length(unique(bt$stat)) > 1L) {
+    bind_rows(lapply(unique(bt$stat), function(st) {
+      sub <- bt[bt$stat == st & !is.na(bt$p_model_cal) & !is.na(bt$actual_over), , drop = FALSE]
+      if (nrow(sub) < 20L) return(NULL)
+      cal_st <- tryCatch(calibration_fit(sub$p_model_cal, sub$actual_over),
+                         error = function(e) list(slope = NA_real_, intercept = NA_real_))
+      tibble(
+        section = "per_stat_calibration",
+        entity = st,
+        metric = c("calibration_slope", "calibration_intercept", "n"),
+        value = c(cal_st$slope, cal_st$intercept, nrow(sub)),
+        detail = c(NA_character_, NA_character_, NA_character_)
+      )
+    }))
+  } else {
+    tibble(section = character(), entity = character(), metric = character(), value = numeric(), detail = character())
+  }
 
   method_edges <- lapply(names(methods), function(m) {
     p <- clamp_prob(bt[[methods[[m]]]])
@@ -933,7 +956,8 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     sample_warn,
     integrity_checks,
     anova_diag %>% transmute(section = "anova_diagnostics", entity = "structure", metric = metric, value = value, detail = detail),
-    tibble(section = "clv", entity = "overall", metric = "clv_delta", value = clv_val, detail = clv_detail)
+    tibble(section = "clv", entity = "overall", metric = "clv_delta", value = clv_val, detail = clv_detail),
+    per_stat_cal
   )
   summary$domain <- domain
 

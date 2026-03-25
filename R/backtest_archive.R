@@ -369,10 +369,13 @@ suppressPackageStartupMessages({
   if (is.null(snap) || length(snap) == 0) return(tibble())
 
   rows <- list()
+  n_games <- length(snap)
+  n_with_tm <- 0L
   for (g in snap) {
     if (!is.list(g) || length(g) == 0) next
     tm <- g[["team_market_probs"]] %||% g[["team_markets"]] %||% g[["team_market_table"]] %||% NULL
     if (is.null(tm) || !is.data.frame(tm) || nrow(tm) == 0) next
+    n_with_tm <- n_with_tm + 1L
 
     if (!all(c("market_type", "side") %in% names(tm))) next
     odds_col <- .bt_pick_first_col(tm, c("odds"))
@@ -432,7 +435,11 @@ suppressPackageStartupMessages({
     )
   }
 
-  if (length(rows) == 0) return(tibble())
+  if (length(rows) == 0) {
+    message(sprintf("[backtest] team_markets: snapshot %s has %d games, %d with team_market_probs — 0 extractable rows",
+                    basename(file_path), n_games, n_with_tm))
+    return(tibble())
+  }
   combined <- bind_rows(rows)
 
   if ("line_timestamp_utc" %in% names(combined)) {

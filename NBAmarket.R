@@ -1719,6 +1719,20 @@ validate_outputs <- function(props_df,
   }
   df <- .flatten_list_columns(df)
   cols <- names(df)
+  ## Analytical columns: calibration, diagnostics, internals — hidden in Simple view
+  .analytical_col_patterns <- c(
+    "prob_over$", "prob_over_cal$", "blended_prob", "raw_model_prob",
+    "market_prob", "no_vig_prob", "cal_slope", "cal_intercept",
+    "calibration", "brier", "logloss", "ece$", "auc$",
+    "theta", "mu_raw", "sd_raw", "n_games", "minutes_model",
+    "shrinkage", "form_factor", "recency_weight", "opponent_adj",
+    "is_stale", "stale", "source$", "bookmaker$",
+    "line_timestamp", "last_update", "commence_time",
+    "snapshot_file", "projection_domain"
+  )
+  .is_analytical_col <- function(nm) {
+    any(vapply(.analytical_col_patterns, function(pat) grepl(pat, nm, ignore.case = TRUE), logical(1)))
+  }
   if (is.null(cols)) cols <- rep("", ncol(df))
   cols <- as.character(cols)
   bad_cols <- is.na(cols) | !nzchar(trimws(cols)) | toupper(trimws(cols)) %in% c("NA", "NULL")
@@ -1772,13 +1786,17 @@ validate_outputs <- function(props_df,
     paste(cls, collapse = " ")
   }, character(1))
 
+  col_analytical <- vapply(cols, .is_analytical_col, logical(1))
+
   thead <- paste0(
     "<thead><tr>",
     paste0(
       vapply(seq_along(cols), function(i) {
         display <- .display_name_for_col(cols[[i]])
+        cls <- if (isTRUE(col_analytical[[i]])) " class=\"col-analytical\"" else ""
         sprintf(
-          "<th data-type=\"%s\" onclick=\"sortTableByColumn('%s', %d)\">%s</th>",
+          "<th%s data-type=\"%s\" onclick=\"sortTableByColumn('%s', %d)\">%s</th>",
+          cls,
           types[[i]],
           table_id,
           i - 1,
@@ -1793,6 +1811,7 @@ validate_outputs <- function(props_df,
   body_rows <- vapply(seq_len(nrow(df)), function(r) {
     cells <- vapply(seq_along(cols), function(i) {
       v <- df[[i]][r]
+      td_cls <- if (isTRUE(col_analytical[[i]])) " class=\"col-analytical\"" else ""
       if (is.numeric(df[[i]])) {
         raw <- ifelse(is.na(v), "NA", as.character(v))
         if (.is_american_odds_col(cols[[i]])) {
@@ -1805,12 +1824,12 @@ validate_outputs <- function(props_df,
           display <- ifelse(is.na(v), "&#8212;", format(round(as.numeric(v), 6), nsmall = 0, trim = TRUE, scientific = FALSE))
           display_escaped <- ifelse(is.na(v), display, .escape_html(display))
         }
-        sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), display_escaped)
+        sprintf("<td%s data-sort=\"%s\">%s</td>", td_cls, .escape_html(raw), display_escaped)
       } else {
         raw <- as.character(v %||% "")
         if (is.na(raw)) raw <- ""
         raw <- .sanitize_display_text(raw)
-        sprintf("<td data-sort=\"%s\">%s</td>", .escape_html(raw), .truncate_with_tooltip(raw))
+        sprintf("<td%s data-sort=\"%s\">%s</td>", td_cls, .escape_html(raw), .truncate_with_tooltip(raw))
       }
     }, character(1))
     cls <- trimws(as.character(row_class[[r]] %||% ""))
@@ -2183,21 +2202,32 @@ validate_outputs <- function(props_df,
 ## Sprint 25: Three.js ColorBends animated gradient background (ported from NFL)
 ## Provides a subtle WebGL Perlin-noise animated backdrop with NBA color palette.
 ## Respects prefers-reduced-motion for accessibility.
-.render_colorbends_html <- function(mode = c("pregame", "live")) {
+.render_colorbends_html <- function(mode = c("pregame", "live"),
+                                    publish_state = "A") {
   mode <- match.arg(mode)
+  ## State-adaptive Silk shader color (ReactBits Silk convention: single uColor)
+  silk_color <- switch(
+    toupper(as.character(publish_state)),
+    "A" = if (identical(mode, "live")) "#9B5B7A" else "#7B7481",
+    "B" = "#8B6914",
+    "C" = "#8B1A1A",
+    "#7B7481"
+  )
+  ## CSS fallback gradient colors (mode-based for reduced-motion)
   if (identical(mode, "live")) {
-    c1 <- "#ff5f57"; c2 <- "#d93025"; c3 <- "#4a1a2e"  # live: warm red palette
+    c1 <- "#ff5f57"; c2 <- "#d93025"; c3 <- "#4a1a2e"
   } else {
-    c1 <- "#00c8ff"; c2 <- "#8d7bff"; c3 <- "#1e3456"  # pregame: cyan/purple/navy
+    c1 <- "#00c8ff"; c2 <- "#8d7bff"; c3 <- "#1e3456"
   }
   paste0(
     "<div id=\"colorbends-canvas\" style=\"position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1;pointer-events:none;\"></div>",
     "<style>@media(prefers-reduced-motion:reduce){#colorbends-canvas{background:linear-gradient(135deg,", c3, " 0%,", c2, " 50%,", c1, " 100%);opacity:0.3;}}</style>",
     "<script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\" integrity=\"sha384-CI3ELBVUz9XQO+97x6nwMDPosPR5XvsxW2ua7N1Xeygeh1IxtgqtCkGfQY9WWdHu\" crossorigin=\"anonymous\"></script>",
     "<script>",
+    ## --- ReactBits Silk shader (exact port from reactbits.dev/backgrounds/Silk) ---
     "(function(){",
     "  if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;",
-    "  if(!window.THREE){return;}",
+    "  if(!window.THREE)return;",
     "  var container=document.getElementById('colorbends-canvas');",
     "  if(!container)return;",
     "  var scene=new THREE.Scene();",
@@ -2206,42 +2236,61 @@ validate_outputs <- function(props_df,
     "  renderer.setSize(window.innerWidth,window.innerHeight);",
     "  renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));",
     "  container.appendChild(renderer.domElement);",
+    ## Silk uniforms: uTime, uColor, uSpeed, uScale, uRotation, uNoiseIntensity
+    "  var silkColor=new THREE.Color('", silk_color, "');",
     "  var uniforms={",
-    "    time:{value:0},",
-    "    resolution:{value:new THREE.Vector2(window.innerWidth,window.innerHeight)},",
-    "    color1:{value:new THREE.Color('", c1, "')},",
-    "    color2:{value:new THREE.Color('", c2, "')},",
-    "    color3:{value:new THREE.Color('", c3, "')},",
-    "    mouse:{value:new THREE.Vector2(0.5,0.5)}",
+    "    uTime:{value:0.0},",
+    "    uColor:{value:silkColor},",
+    "    uSpeed:{value:5.0},",
+    "    uScale:{value:1.0},",
+    "    uRotation:{value:0.0},",
+    "    uNoiseIntensity:{value:1.5}",
     "  };",
-    "  var vertexShader='varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position,1.0);}';",
-    "  var fragmentShader='",
-    "    uniform float time;uniform vec2 resolution;uniform vec3 color1;uniform vec3 color2;uniform vec3 color3;uniform vec2 mouse;varying vec2 vUv;",
-    "    float noise(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}",
-    "    float smoothNoise(vec2 p){vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.0-2.0*f);float a=noise(i);float b=noise(i+vec2(1.0,0.0));float c=noise(i+vec2(0.0,1.0));float d=noise(i+vec2(1.0,1.0));return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);}",
-    "    float fbm(vec2 p){float v=0.0;float a=0.5;for(int i=0;i<4;i++){v+=a*smoothNoise(p);p*=2.0;a*=0.5;}return v;}",
-    "    void main(){",
-    "      vec2 uv=vUv;vec2 q=uv;",
-    "      q.x+=0.1*sin(time*0.3+uv.y*3.0);q.y+=0.1*cos(time*0.2+uv.x*4.0);",
-    "      float n1=fbm(q*2.0+time*0.1);float n2=fbm(q*3.0-time*0.15);float n3=fbm(q*1.5+time*0.08);",
-    "      vec3 c1=mix(color1,color2,n1);vec3 c2=mix(c1,color3,n2*0.6);",
-    "      float dist=length(uv-mouse)*1.5;float glow=exp(-dist*3.0)*0.15;",
-    "      vec3 finalColor=c2*(0.3+n3*0.2)+vec3(glow)*color1;",
-    "      finalColor*=0.3;",
-    "      gl_FragColor=vec4(finalColor,0.6);",
-    "    }';",
+    ## Vertex shader
+    "  var vertexShader='varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}';",
+    ## Fragment shader — exact ReactBits Silk implementation
+    "  var fragmentShader=[",
+    "    'uniform float uTime;',",
+    "    'uniform vec3 uColor;',",
+    "    'uniform float uSpeed;',",
+    "    'uniform float uScale;',",
+    "    'uniform float uRotation;',",
+    "    'uniform float uNoiseIntensity;',",
+    "    'varying vec2 vUv;',",
+    "    'const float e=2.71828182845904523536;',",
+    "    'float noise(vec2 texCoord){',",
+    "    '  float G=e;',",
+    "    '  vec2 r=(G*sin(G*texCoord));',",
+    "    '  return fract(r.x*r.y*(1.0+texCoord.x));',",
+    "    '}',",
+    "    'vec2 rotateUvs(vec2 uv,float angle){',",
+    "    '  float c=cos(angle);',",
+    "    '  float s=sin(angle);',",
+    "    '  mat2 rot=mat2(c,-s,s,c);',",
+    "    '  return rot*uv;',",
+    "    '}',",
+    "    'void main(){',",
+    "    '  float rnd=noise(gl_FragCoord.xy);',",
+    "    '  vec2 uv=rotateUvs(vUv*uScale,uRotation);',",
+    "    '  vec2 tex=uv*uScale;',",
+    "    '  float tOffset=uSpeed*uTime;',",
+    "    '  tex.y+=0.03*sin(8.0*tex.x-tOffset);',",
+    "    '  float pattern=0.6+0.4*sin(5.0*(tex.x+tex.y+',",
+    "    '    cos(3.0*tex.x+5.0*tex.y)+0.02*tOffset)+',",
+    "    '    sin(20.0*(tex.x+tex.y-0.1*tOffset)));',",
+    "    '  vec4 col=vec4(uColor,1.0)*vec4(pattern)-rnd/15.0*uNoiseIntensity;',",
+    "    '  col.a=0.6;',",
+    "    '  gl_FragColor=col;',",
+    "    '}'",
+    "  ].join('\\n');",
     "  var geometry=new THREE.PlaneGeometry(2,2);",
     "  var material=new THREE.ShaderMaterial({uniforms:uniforms,vertexShader:vertexShader,fragmentShader:fragmentShader,transparent:true});",
     "  var mesh=new THREE.Mesh(geometry,material);",
     "  scene.add(mesh);",
-    "  var mouseX=0.5,mouseY=0.5;",
-    "  document.addEventListener('mousemove',function(e){mouseX=e.clientX/window.innerWidth;mouseY=1.0-e.clientY/window.innerHeight;});",
-    "  window.addEventListener('resize',function(){renderer.setSize(window.innerWidth,window.innerHeight);uniforms.resolution.value.set(window.innerWidth,window.innerHeight);});",
+    "  window.addEventListener('resize',function(){renderer.setSize(window.innerWidth,window.innerHeight);});",
     "  function animate(){",
     "    requestAnimationFrame(animate);",
-    "    uniforms.time.value+=0.01;",
-    "    uniforms.mouse.value.x+=(mouseX-uniforms.mouse.value.x)*0.05;",
-    "    uniforms.mouse.value.y+=(mouseY-uniforms.mouse.value.y)*0.05;",
+    "    uniforms.uTime.value+=0.016;",
     "    renderer.render(scene,camera);",
     "  }",
     "  animate();",
@@ -2359,6 +2408,10 @@ validate_outputs <- function(props_df,
     ".state-badge.state-A{background:color-mix(in srgb, var(--ok) 20%, transparent);color:var(--ok);border:1px solid color-mix(in srgb, var(--ok) 46%, transparent);}",
     ".state-badge.state-B{background:color-mix(in srgb, var(--warn) 20%, transparent);color:var(--warn);border:1px solid color-mix(in srgb, var(--warn) 50%, transparent);}",
     ".state-badge.state-C{background:color-mix(in srgb, var(--bad) 20%, transparent);color:var(--bad);border:1px solid color-mix(in srgb, var(--bad) 50%, transparent);}",
+    "body.view-simple .col-analytical{display:none;}",
+    ".view-toggle{padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:rgba(0,0,0,.18);color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;cursor:pointer;transition:border-color .2s, color .2s;}",
+    ".view-toggle:hover{border-color:var(--accent);color:var(--text);}",
+    ".view-toggle.active{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb, var(--accent) 10%, transparent);}",
     ".chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;}",
     ".chip.ok{color:var(--ok);border-color:color-mix(in srgb, var(--ok) 45%, var(--line));}",
     ".chip.warn{color:var(--warn);border-color:color-mix(in srgb, var(--warn) 45%, var(--line));}",
@@ -2907,7 +2960,7 @@ render_live_latest_html <- function(results,
     sprintf("<meta http-equiv='refresh' content='%d'/>", as.integer(refresh_seconds)),
     "<title>NBA Live In-Game</title>",
     "<style>", .render_site_css("live"), "</style></head><body class='mode-live'>",
-    .render_colorbends_html("live"),
+    .render_colorbends_html("live", publish_state = publish_state),
     "<div class='wrap'>",
     "<div class='hero'><div>",
     "<h1><span class='live-dot'></span>NBA Live In-Game</h1>",
@@ -2950,6 +3003,7 @@ render_live_latest_html <- function(results,
     "<script>",
     "function filterScopedRows(tableId,q){var t=document.getElementById(tableId);if(!t)return;var rows=t.querySelectorAll('tbody tr');q=(q||'').toLowerCase();rows.forEach(function(r){var txt=(r.innerText||'').toLowerCase();r.style.display=(txt.indexOf(q)>=0)?'':'none';});}",
     "function sortTableByColumn(tableId,col){var t=document.getElementById(tableId);if(!t)return;var tb=t.tBodies&&t.tBodies[0];if(!tb)return;var rows=Array.prototype.slice.call(tb.rows||[]);var ths=t.querySelectorAll('thead th');var th=ths[col];var type=(th&&th.getAttribute('data-type'))||'str';var next=(th&&th.getAttribute('data-sort-dir')==='asc')?'desc':'asc';if(th){ths.forEach(function(x){x.removeAttribute('data-sort-dir');x.style.fontStyle='normal';});th.style.fontStyle=(next==='asc')?'italic':'normal';th.setAttribute('data-sort-dir',next);}rows.sort(function(a,b){var ca=a.cells[col],cb=b.cells[col];var va=(ca&&ca.getAttribute('data-sort'))||'';var vb=(cb&&cb.getAttribute('data-sort'))||'';if(type==='num'){var na=parseFloat(va),nb=parseFloat(vb);var aB=isNaN(na),bB=isNaN(nb);if(aB&&bB) return 0;if(aB) return 1;if(bB) return -1;return next==='asc'?(na-nb):(nb-na);}va=(va||'').toLowerCase();vb=(vb||'').toLowerCase();if(va<vb)return next==='asc'?-1:1;if(va>vb)return next==='asc'?1:-1;return 0;});rows.forEach(function(r){tb.appendChild(r);});}",
+    "(function(){var KEY='nba_view_mode';var saved=null;try{saved=localStorage.getItem(KEY);}catch(e){}if(saved==='analytical'){document.body.classList.remove('view-simple');}else{document.body.classList.add('view-simple');}window.toggleViewMode=function(){var s=document.body.classList.toggle('view-simple');document.querySelectorAll('.view-toggle').forEach(function(b){b.textContent=s?'Analytical':'Simple';if(s){b.classList.remove('active');}else{b.classList.add('active');}});try{localStorage.setItem(KEY,s?'simple':'analytical');}catch(e){}};document.addEventListener('DOMContentLoaded',function(){var s=document.body.classList.contains('view-simple');document.querySelectorAll('.view-toggle').forEach(function(b){b.textContent=s?'Analytical':'Simple';if(!s){b.classList.add('active');}});});})();",
     "</script></body></html>"
   )
 
@@ -4025,7 +4079,7 @@ render_nba_latest_html <- function(results,
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>",
     "<title>NBA Latest Monte Carlo</title>",
     "<style>", .render_site_css("pregame"), .render_phase3_css(), "</style></head><body class=\"mode-pregame auto-theme\">",
-    .render_colorbends_html("pregame"),
+    .render_colorbends_html("pregame", publish_state = publish_state),
     "<div class=\"shell\">",
     "<section class=\"header\">",
     "<div class=\"hero\"><div>",
@@ -4103,13 +4157,13 @@ render_nba_latest_html <- function(results,
     },
     "<div class=\"panel-head\"><div class=\"panel-title\">Best Recommendations</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search recommendations\" oninput=\"filterScopedRows('best-recs-table', this.value)\"></div>",
     .render_df_table_html(.strip_id_cols(best_recs), "best-recs-table", "Governed +EV Recommendations"),
-    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Player Props Table</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search player props\" oninput=\"filterScopedRows('player-props-table', this.value)\"></div>",
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Player Props Table</div><button class=\"view-toggle\" onclick=\"toggleViewMode(this)\">Analytical</button><input class=\"panel-search\" type=\"text\" placeholder=\"Search player props\" oninput=\"filterScopedRows('player-props-table', this.value)\"></div>",
     .render_df_table_html(player_table_display, "player-props-table", "Player Prop Markets"),
     "</section>",
 
     "<section id=\"team-markets\" class=\"panel\">",
     if (nzchar(live_excluded_note)) live_excluded_note else "",
-    "<div class=\"panel-head\"><div class=\"panel-title\">Team Markets</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search team markets\" oninput=\"filterScopedRows('team-markets-table', this.value)\"></div>",
+    "<div class=\"panel-head\"><div class=\"panel-title\">Team Markets</div><button class=\"view-toggle\" onclick=\"toggleViewMode(this)\">Analytical</button><input class=\"panel-search\" type=\"text\" placeholder=\"Search team markets\" oninput=\"filterScopedRows('team-markets-table', this.value)\"></div>",
     .render_df_table_html(team_table_display, "team-markets-table", "Spread / Total / Moneyline / Team Totals"),
     if (nrow(team_minutes_norm_tbl) > 0) {
       paste0(
@@ -4272,6 +4326,30 @@ render_nba_latest_html <- function(results,
     "var sa=va.toString().toLowerCase();var sb=vb.toString().toLowerCase();",
     "if(sa<sb) return next==='asc'?-1:1;if(sa>sb) return next==='asc'?1:-1;return 0;",
     "});rows.forEach(function(r){tbody.appendChild(r);});}",
+    ## Simple/Analytical view toggle with localStorage persistence
+    "(function(){",
+    "  var KEY='nba_view_mode';",
+    "  var saved=null;try{saved=localStorage.getItem(KEY);}catch(e){}",
+    "  if(saved==='analytical'){document.body.classList.remove('view-simple');}",
+    "  else{document.body.classList.add('view-simple');}",
+    "  window.toggleViewMode=function(btn){",
+    "    var isSimple=document.body.classList.toggle('view-simple');",
+    "    var btns=document.querySelectorAll('.view-toggle');",
+    "    btns.forEach(function(b){",
+    "      b.textContent=isSimple?'Analytical':'Simple';",
+    "      if(isSimple){b.classList.remove('active');}else{b.classList.add('active');}",
+    "    });",
+    "    try{localStorage.setItem(KEY,isSimple?'simple':'analytical');}catch(e){}",
+    "  };",
+    "  document.addEventListener('DOMContentLoaded',function(){",
+    "    var isSimple=document.body.classList.contains('view-simple');",
+    "    var btns=document.querySelectorAll('.view-toggle');",
+    "    btns.forEach(function(b){",
+    "      b.textContent=isSimple?'Analytical':'Simple';",
+    "      if(!isSimple){b.classList.add('active');}",
+    "    });",
+    "  });",
+    "})();",
     "document.addEventListener('DOMContentLoaded',function(){var h=(window.location&&window.location.hash)?window.location.hash.replace(/^#/,''):'';if(h){activatePanelById(h);}});",
     "</script></body></html>"
   )

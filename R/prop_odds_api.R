@@ -1788,7 +1788,10 @@ espn_load_team_markets_summary <- function(date = Sys.Date(), event_ids = NULL, 
   )
   scoreboard <- .espn_fetch_json(scoreboard_url)
   events <- scoreboard$events %||% list()
-  if (!is.list(events) || length(events) == 0) return(tibble())
+  if (!is.list(events) || length(events) == 0) {
+    message(sprintf("[team_markets] ESPN scoreboard returned 0 events for %s", date))
+    return(tibble())
+  }
 
   abbrev_fn <- if (exists("nba_team_to_abbrev", mode = "function")) nba_team_to_abbrev else identity
   .team_key <- function(home, away) {
@@ -1817,7 +1820,10 @@ espn_load_team_markets_summary <- function(date = Sys.Date(), event_ids = NULL, 
 
   scoreboard_tbl <- scoreboard_tbl %>%
     filter(!is.na(event_id), nzchar(event_id), !is.na(.team_key), nzchar(.team_key))
-  if (nrow(scoreboard_tbl) == 0) return(tibble())
+  if (nrow(scoreboard_tbl) == 0) {
+    message(sprintf("[team_markets] ESPN scoreboard: %d events parsed, 0 valid rows after filter for %s", length(events), date))
+    return(tibble())
+  }
 
   if (!is.null(schedule) && is.data.frame(schedule) && nrow(schedule) > 0 &&
       all(c("home_team", "away_team") %in% names(schedule))) {
@@ -1927,7 +1933,10 @@ espn_load_team_markets_summary <- function(date = Sys.Date(), event_ids = NULL, 
   }
 
   out <- if (length(rows) > 0) bind_rows(rows) else tibble()
-  if (nrow(out) == 0) return(out)
+  if (nrow(out) == 0) {
+    message(sprintf("[team_markets] ESPN summary: %d events queried, 0 market rows extracted for %s (pickcenter may be empty)", nrow(scoreboard_tbl), date))
+    return(out)
+  }
   out %>%
     distinct(
       event_id, game_id, market_type, side, line, odds,
