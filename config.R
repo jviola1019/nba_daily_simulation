@@ -154,7 +154,7 @@ GATING_CALIBRATION_MIN_LOGLOSS_IMPROVEMENT_BY_STAT <- list(
 ## at apply time when the calibrator's BSS is negligible and compression
 ## destroys edge.  Points removed Sprint 17 (analytical CDF fixes raw probs;
 ## isotonic preferred to avoid Beta over-compression).
-GATING_CALIBRATION_FORCE_IDENTITY_STATS <- c("assists", "points")  # Sprint 23: selective gating
+GATING_CALIBRATION_FORCE_IDENTITY_STATS <- c("assists", "points", "rebounds", "h2h", "spreads", "totals")  # Sprint 30: all stats incl. team markets (no calibrators for team mkts)
 ## Sprint 23: Assists stays on identity (market edge intact without calibration).
 ## Points reverted to identity (beta calibrator slope 0.094 = over-compression).
 ## Rebounds gating RE-ENABLED (isotonic BSS 0.017; Brier -0.0021 vs market).
@@ -261,9 +261,9 @@ SHRINKAGE_FLOOR <- 0.25
 ## mu_blended = (1 - MU_MARKET_SHRINKAGE) * mu_model + MU_MARKET_SHRINKAGE * prop_line
 MU_MARKET_SHRINKAGE <- 0.50         # Sprint 21: was 0.40; pull mu further toward market
 MU_MARKET_SHRINKAGE_BY_STAT <- list(
-  points   = 0.60,   # Sprint 23 Candidate B: was 0.55; pull mu further toward market for points
+  points   = 0.50,   # Sprint 29: was 0.60; reduce compression — model rate improving, slope 0.16 too compressed
   rebounds = 0.57,    # Sprint 23 Candidate B: was 0.50; pull mu further toward market for rebounds
-  assists  = 0.50     # Sprint 21: unchanged
+  assists  = 0.60     # Sprint 30: was 0.50; model under-predicts assists (raw 42.7% vs actual 48.1%)
 )
 MU_MARKET_SHRINKAGE_MIN_N_GAMES <- 8L  # Sprint 23 Candidate B: was 10; apply earlier
 

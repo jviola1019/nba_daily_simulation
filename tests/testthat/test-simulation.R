@@ -2057,14 +2057,16 @@ test_that("GATING_CALIBRATION_PREFERRED_METHOD_BY_STAT routes isotonic for point
   expect_null(pref[["assists"]], label = "assists should use default method")
 })
 
-test_that("GATING_CALIBRATION_FORCE_IDENTITY_STATS: assists+points on identity, rebounds gated", {
+test_that("GATING_CALIBRATION_FORCE_IDENTITY_STATS: all stats + team markets on identity", {
   skip_if_not(exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS"))
-  expect_true("assists" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-              label = "assists must remain on identity")
-  expect_true("points" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-              label = "points on identity (beta calibrator over-compresses, slope 0.094)")
-  expect_false("rebounds" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-               label = "rebounds re-enabled for gating calibration (isotonic BSS 0.017)")
+  for (st in c("assists", "points", "rebounds")) {
+    expect_true(st %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+                label = sprintf("%s must be in identity override", st))
+  }
+  for (st in c("h2h", "spreads", "totals")) {
+    expect_true(st %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+                label = sprintf("%s (team market, no calibrator) must be in identity override", st))
+  }
 })
 
 test_that("SHRINKAGE_STAT_OFFSET for points is 0.0 (Sprint 20: mu shrinkage fully absorbs correction)", {
@@ -2339,14 +2341,12 @@ test_that("Sprint 21: slope recal disabled pending refit", {
                label = "slope recal must be disabled pending pipeline refit")
 })
 
-test_that("Sprint 23: gating cal identity override for assists and points", {
+test_that("Sprint 30: gating cal identity override for all stats + team markets", {
   skip_if_not(exists("GATING_CALIBRATION_FORCE_IDENTITY_STATS"))
-  expect_true("assists" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-              label = "assists must be in identity override")
-  expect_true("points" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-              label = "points must be in identity override (beta over-compresses)")
-  expect_false("rebounds" %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
-               label = "rebounds should NOT be in identity (isotonic calibration active)")
+  for (st in c("assists", "points", "rebounds", "h2h", "spreads", "totals")) {
+    expect_true(st %in% GATING_CALIBRATION_FORCE_IDENTITY_STATS,
+                label = sprintf("%s must be in identity override", st))
+  }
 })
 
 test_that("Sprint 21: dead config variables removed", {
@@ -2375,8 +2375,8 @@ test_that("Sprint 21: mu market shrinkage increased", {
                label = "points mu shrinkage in [0.50, 0.60]")
   expect_equal(MU_MARKET_SHRINKAGE_BY_STAT$rebounds, 0.50, tolerance = 0.08,
                label = "rebounds mu shrinkage in [0.43, 0.57]")
-  expect_equal(MU_MARKET_SHRINKAGE_BY_STAT$assists, 0.50, tolerance = 0.01,
-               label = "assists mu shrinkage = 0.50")
+  expect_equal(MU_MARKET_SHRINKAGE_BY_STAT$assists, 0.60, tolerance = 0.01,
+               label = "assists mu shrinkage = 0.60 (Sprint 30: under-skew fix)")
 })
 
 # ── Sprint 23: Raw-Model Remediation Tests ─────────────────────────────────────

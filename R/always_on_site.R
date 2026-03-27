@@ -1283,13 +1283,16 @@ nba_update_once <- function(output_dir = "output",
                             tz = Sys.getenv("TZ", unset = "America/Chicago"),
                             keep_history = NULL,
                             history_retention = NULL) {
-  target_date <- as.Date(run_date)
-  if (is.na(target_date)) {
+  ## Guard: as.Date(NULL) returns Date(0) which crashes is.na() in if()
+  target_date <- if (is.null(run_date) || length(run_date) == 0L) {
     if (exists("get_active_slate_date_et", mode = "function")) {
-      target_date <- tryCatch(get_active_slate_date_et(), error = function(e) as.Date(Sys.time(), tz = tz))
+      tryCatch(get_active_slate_date_et(), error = function(e) as.Date(Sys.time(), tz = tz))
     } else {
-      target_date <- as.Date(Sys.time(), tz = tz)
+      as.Date(Sys.time(), tz = tz)
     }
+  } else {
+    d <- tryCatch(as.Date(run_date), error = function(e) NA)
+    if (length(d) == 0L || isTRUE(is.na(d))) as.Date(Sys.time(), tz = tz) else d
   }
 
   injury_refresh <- nba_maybe_force_injury_refresh(

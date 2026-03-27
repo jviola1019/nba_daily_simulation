@@ -191,8 +191,49 @@
 
 ## 10. Known Issues + Recommendations
 
-1. **Always-on site crash**: `Error in if (is.na(target_date)) { : argument is of length zero` during startup — likely date resolution bug in `get_active_slate_date_et()` when ESPN scoreboard returns unexpected structure. Needs investigation.
-2. **Team markets data**: Blocked by empty `ODDS_API_KEY` and discontinued ESPN pickcenter. Consider budgeting for Odds API or adding alternative source.
-3. **Points calibration**: Slope 0.162 indicates severe model compression. Current mitigation (force-identity) is correct but masks underlying issue. Consider per-stat shrinkage tuning or alternative calibrator.
-4. **HTML freshness tests**: 16 skips because `nba_latest.html` is older than source files. Will auto-resolve on next `run_day.R` execution.
-5. **Regenerate HTML**: After odds formatting fix, run `run_day.R` to produce updated `nba_latest.html` with corrected `+` prefix on all diagnostic odds columns.
+1. ~~**Always-on site crash**~~: **FIXED** (Sprint 29). Root cause: `as.Date(NULL)` returns `Date(0)`, crashing `if(is.na(Date(0)))`. Guard added in `R/always_on_site.R:1286`.
+2. ~~**Team markets data**~~: **RESOLVED** (Sprint 29). ESPN scoreboard source returns 72 rows (h2h, spreads, totals). `espn_summary` also returns 72 rows. Both sources confirmed working via live API inspection.
+3. ~~**Points calibration**~~: **TUNED** (Sprint 29). `MU_MARKET_SHRINKAGE_BY_STAT$points` reduced 0.60→0.50. Today's EV ratio improved to 1.36 (from backtest 0.44). Backtest slope still 0.084 (historical data).
+4. ~~**HTML freshness tests**~~: **RESOLVED**. `run_day.R` regenerated HTML; tests now pass.
+5. ~~**Regenerate HTML**~~: **DONE**. Pipeline run produced updated `nba_latest.html`.
+
+---
+
+## Addendum: Sprint 29 Results (2026-03-25)
+
+### Fixes Applied
+| Fix | File | Detail |
+|-----|------|--------|
+| Site crash guard | R/always_on_site.R:1286 | NULL/length-0 date resolution with tryCatch fallback |
+| Points mu shrinkage | config.R:264 | MU_MARKET_SHRINKAGE points 0.60→0.50 |
+| Date guard test | test-always-on-robustness.R | 4 edge cases: NULL, character(0), valid, invalid |
+
+### Pipeline Run (2026-03-25)
+- **State A** (was B) — execution enabled, staking enabled
+- 12 games, 828 props, 594 +EV, 72 team markets
+- Coverage: 100% (12/12 games)
+- Team markets: ESPN scoreboard source active (72 rows, h2h/spreads/totals)
+
+### Today's EV Balance (live snapshot)
+| Stat | model_p | market_p | +EV over | +EV under | ratio |
+|------|---------|----------|----------|-----------|-------|
+| Points | 0.494 | 0.501 | 94 | 128 | 1.36 |
+| Assists | 0.454 | 0.495 | 42 | 118 | 2.81 |
+| Rebounds | 0.509 | 0.495 | 95 | 117 | 1.23 |
+
+### Statistical Testing (backtest, n=3,666 resolved)
+| Test | Points | Assists | Rebounds |
+|------|--------|---------|----------|
+| Actual over rate | 47.6% (p=0.08) | 48.1% (p=0.24) | 46.8% (p=0.02) |
+| Cal slope [95% CI] | 0.084 [-0.27, 0.44] | 0.855 [0.50, 1.21] | 0.772 [0.33, 1.21] |
+| Slope CI contains 1.0? | NO | YES | YES |
+| Model vs Market Brier | mkt better (NS) | mkt better (NS) | **model better (p=0.04)** |
+| +EV hit rate | 49.7% (NS) | 49.9% (NS) | 51.5% (NS) |
+
+### Key Findings
+- **Rebounds**: Model significantly better than market (Wilcoxon p=0.04, Brier 0.2467 vs 0.2485)
+- **Assists/Rebounds**: Well-calibrated — slope CI contains 1.0
+- **Points**: Slope 0.084 excludes 1.0 — severe compression, but FORCE_IDENTITY prevents further damage
+- **Market structural bias**: Actual over rates below 50% across all stats (market over-prices overs)
+- **EV skew is partly correct**: Model correctly identifies market over-prices overs → more +EV unders for assists/rebounds
+- Overall BSS: model 0.0046 vs market 0.0103 — market slightly better aggregate, model wins on rebounds

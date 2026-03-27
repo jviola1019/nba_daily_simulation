@@ -131,3 +131,53 @@ test_that("nba_write_snapshot_files uses atomic write pattern", {
   tmp_files <- list.files(tmp_dir, pattern = "\\.tmp$")
   expect_equal(length(tmp_files), 0, info = "Atomic writes should not leave .tmp files")
 })
+
+test_that("as.Date(NULL) date resolution guard works correctly", {
+  ## The bug: as.Date(NULL) returns Date(0), crashing if(is.na(Date(0)))
+  ## The guard in nba_update_once must handle NULL, character(0), and valid dates
+
+  ## NULL run_date — was the crash trigger
+  run_date <- NULL
+  tz <- "America/Chicago"
+  target_date <- if (is.null(run_date) || length(run_date) == 0L) {
+    as.Date(Sys.time(), tz = tz)
+  } else {
+    d <- as.Date(run_date)
+    if (length(d) == 0L || is.na(d)) as.Date(Sys.time(), tz = tz) else d
+  }
+  expect_equal(length(target_date), 1L,
+    info = "NULL run_date must resolve to scalar Date")
+  expect_false(is.na(target_date))
+  expect_s3_class(target_date, "Date")
+
+  ## character(0) — another length-0 edge case
+  run_date2 <- character(0)
+  target_date2 <- if (is.null(run_date2) || length(run_date2) == 0L) {
+    as.Date(Sys.time(), tz = tz)
+  } else {
+    d <- as.Date(run_date2)
+    if (length(d) == 0L || is.na(d)) as.Date(Sys.time(), tz = tz) else d
+  }
+  expect_equal(length(target_date2), 1L)
+
+  ## Valid date string — pass-through
+  run_date3 <- "2026-03-25"
+  target_date3 <- if (is.null(run_date3) || length(run_date3) == 0L) {
+    as.Date(Sys.time(), tz = tz)
+  } else {
+    d <- as.Date(run_date3)
+    if (length(d) == 0L || is.na(d)) as.Date(Sys.time(), tz = tz) else d
+  }
+  expect_equal(target_date3, as.Date("2026-03-25"))
+
+  ## Invalid date string — fallback to today
+  run_date4 <- "not-a-date"
+  target_date4 <- if (is.null(run_date4) || length(run_date4) == 0L) {
+    as.Date(Sys.time(), tz = tz)
+  } else {
+    d <- tryCatch(as.Date(run_date4), error = function(e) NA)
+    if (length(d) == 0L || isTRUE(is.na(d))) as.Date(Sys.time(), tz = tz) else d
+  }
+  expect_false(is.na(target_date4),
+    info = "Invalid date string must fall back, not crash")
+})
