@@ -388,6 +388,10 @@ nba_player_rows_long <- function(player_tbl) {
   if (!"prob_over_recal" %in% names(pt)) pt$prob_over_recal <- NA_real_
   if (!"prob_under_recal" %in% names(pt)) pt$prob_under_recal <- NA_real_
   if (!"injury_status" %in% names(pt)) pt$injury_status <- "Active"
+  if (!"stake_units_over" %in% names(pt)) pt$stake_units_over <- NA_real_
+  if (!"stake_usd_over" %in% names(pt)) pt$stake_usd_over <- NA_real_
+  if (!"stake_units_under" %in% names(pt)) pt$stake_units_under <- NA_real_
+  if (!"stake_usd_under" %in% names(pt)) pt$stake_usd_under <- NA_real_
 
   over <- pt %>%
     transmute(
@@ -402,6 +406,8 @@ nba_player_rows_long <- function(player_tbl) {
       model_prob = suppressWarnings(as.numeric(dplyr::coalesce(prob_over_recal, blended_prob_over, prob_over_cal, prob_over))),
       ev = suppressWarnings(as.numeric(ev_over %||% NA_real_)),
       edge = suppressWarnings(as.numeric(dplyr::coalesce(prob_over_recal, blended_prob_over, prob_over_cal, prob_over) - (market_prob_over %||% NA_real_))),
+      stake_units = suppressWarnings(as.numeric(stake_units_over)),
+      stake_usd = suppressWarnings(as.numeric(stake_usd_over)),
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
       is_stale = as.logical(is_stale),
@@ -423,6 +429,8 @@ nba_player_rows_long <- function(player_tbl) {
       model_prob = suppressWarnings(as.numeric(dplyr::coalesce(prob_under_recal, blended_prob_under, prob_under))),
       ev = suppressWarnings(as.numeric(ev_under %||% NA_real_)),
       edge = suppressWarnings(as.numeric(dplyr::coalesce(prob_under_recal, blended_prob_under, prob_under) - (market_prob_under %||% NA_real_))),
+      stake_units = suppressWarnings(as.numeric(stake_units_under)),
+      stake_usd = suppressWarnings(as.numeric(stake_usd_under)),
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
       is_stale = as.logical(is_stale),
@@ -469,6 +477,8 @@ nba_team_rows <- function(team_tbl) {
   if (!"no_vig_prob" %in% names(tt)) tt$no_vig_prob <- NA_real_
   if (!"final_market_prob" %in% names(tt)) tt$final_market_prob <- NA_real_
   if (!"vig_unknown" %in% names(tt)) tt$vig_unknown <- NA
+  if (!"stake_units" %in% names(tt)) tt$stake_units <- NA_real_
+  if (!"stake_usd" %in% names(tt)) tt$stake_usd <- NA_real_
 
   tt %>%
     transmute(
@@ -486,6 +496,8 @@ nba_team_rows <- function(team_tbl) {
       blended_prob = suppressWarnings(as.numeric(blended_prob)),
       ev = suppressWarnings(as.numeric(ev)),
       edge = suppressWarnings(as.numeric(edge)),
+      stake_units = suppressWarnings(as.numeric(stake_units)),
+      stake_usd = suppressWarnings(as.numeric(stake_usd)),
       vig_unknown = as.logical(vig_unknown),
       bookmaker = as.character(bookmaker),
       last_update_utc = as.character(last_update_utc),
