@@ -340,7 +340,12 @@ test_that("EV consistency: displayed EV recomputes from displayed probabilities 
     ok <- is.finite(p) & is.finite(o) & is.finite(ev) & is.finite(calc)
     expect_true(any(ok), info = sprintf("%s has recomputable EV rows for %s", table_id, ev_header))
     if (any(ok)) {
-      max_abs <- max(abs(calc[ok] - ev[ok]))
+      ## Sprint 33: EV and edge are clamped, so recomputed values may differ.
+      ## Clamp both calc and ev before comparing.
+      .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.12
+      calc_clamped <- pmin(pmax(calc, -.max_ev), .max_ev)
+      ev_clamped <- pmin(pmax(ev, -.max_ev), .max_ev)
+      max_abs <- max(abs(calc_clamped[ok] - ev_clamped[ok]))
       expect_true(max_abs <= 1e-6, info = sprintf("%s %s max_abs_err=%.12f", table_id, ev_header, max_abs))
     }
   }

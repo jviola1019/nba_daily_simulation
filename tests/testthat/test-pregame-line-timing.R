@@ -81,7 +81,13 @@ test_that("pregame line repricer is deterministic and EV math stays coherent", {
   expect_equal(as.integer(out1$unmatched), 0L)
   expect_equal(as.numeric(out1$props$line[[1]]), 21.5, tolerance = 1e-10)
   expect_equal(as.numeric(out1$props$prob_over[[1]]), mean(sims[, 1] > 21.5), tolerance = 1e-10)
-  expect_equal(as.numeric(out1$props$ev_over[[1]]), expected_value_units(out1$props$prob_over_recal[[1]], out1$props$over_odds[[1]]), tolerance = 1e-6)
-  expect_equal(as.numeric(out1$props$ev_under[[1]]), expected_value_units(out1$props$prob_under_recal[[1]], out1$props$under_odds[[1]]), tolerance = 1e-6)
+  ## Sprint 33: EV is clamped at MAX_DISPLAY_EV after repricing
+  .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.12
+  expect_equal(as.numeric(out1$props$ev_over[[1]]),
+    pmin(pmax(expected_value_units(out1$props$prob_over_recal[[1]], out1$props$over_odds[[1]]), -.max_ev), .max_ev),
+    tolerance = 1e-6)
+  expect_equal(as.numeric(out1$props$ev_under[[1]]),
+    pmin(pmax(expected_value_units(out1$props$prob_under_recal[[1]], out1$props$under_odds[[1]]), -.max_ev), .max_ev),
+    tolerance = 1e-6)
   expect_equal(out1$props, out2$props)
 })

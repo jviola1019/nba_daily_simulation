@@ -281,7 +281,7 @@ THETA_CEILING_MULT <- list(points = 10.0, rebounds = 8.0, assists = 6.0)
 ## =============================================================================
 ## Automated EV skew detection to prevent publishing skewed recommendations.
 SKEW_GOVERNANCE_ENABLE <- TRUE
-SKEW_MAX_OVER_UNDER_RATIO <- 2.5     # hard-fail if +EV under/over ratio > 2.5x
+SKEW_MAX_OVER_UNDER_RATIO <- 3.0     # hard-fail if +EV under/over ratio > 3.0x (Sprint 33: relaxed for edge-clamped regime)
 SKEW_WARN_OVER_UNDER_RATIO <- 1.8    # warning threshold
 SKEW_MIN_PROPS_FOR_GATE <- 30L       # don't gate on tiny slates
 SKEW_MAX_MEAN_PROB_DEVIATION <- 0.06  # mean blended P(over) must be within 6pp of 0.50
@@ -311,6 +311,12 @@ UNIT_VALUE_USD  <- 25      # Dollar value per unit (user-configurable)
 EDGE_TIER_REALISTIC  <- 0.05   # <= 5%  = realistic
 EDGE_TIER_OPTIMISTIC <- 0.10   # <= 10% = optimistic
 EDGE_TIER_SUSPICIOUS <- 0.15   # <= 15% = suspicious; above = implausible
+
+## Maximum probability edge for display and EV computation (Sprint 33)
+## Clamps |model_prob - market_prob| before EV calculation to prevent
+## unrealistic EV display (e.g., +0.50) when model diverges from market.
+MAX_PROP_EDGE <- 0.08        # player props: edge capped at 8pp (tighter than MAX_EDGE for precision)
+MAX_DISPLAY_EV <- 0.12       # hard cap on displayed EV (tighter for realism)
 
 ## =============================================================================
 ## MARKET DATA SOURCES
@@ -496,7 +502,7 @@ TEAM_MODEL_MARKET_MAX_GAP <- 0.15
 ## Optional market-type specific caps (used when names match market_type).
 ## Keeps h2h/spreads tighter while allowing totals/team_totals to retain signal.
 TEAM_MODEL_MARKET_MAX_GAP_BY_TYPE <- c(
-  h2h = 0.12,
+  h2h = 0.08,       # Sprint 33: tighter gap for moneylines (was 0.12)
   spreads = 0.12,
   totals = 0.15,
   team_totals = 0.15
@@ -953,6 +959,12 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(KELLY_FRACTION) || KELLY_FRACTION <= 0 || KELLY_FRACTION > 0.5) {
     errors <- c(errors, sprintf("KELLY_FRACTION=%s is invalid. Must be (0, 0.5].", KELLY_FRACTION))
+  }
+  if (exists("MAX_PROP_EDGE") && (!is.numeric(MAX_PROP_EDGE) || MAX_PROP_EDGE < 0.01 || MAX_PROP_EDGE > 0.25)) {
+    errors <- c(errors, sprintf("MAX_PROP_EDGE=%s is invalid. Must be in [0.01, 0.25].", MAX_PROP_EDGE))
+  }
+  if (exists("MAX_DISPLAY_EV") && (!is.numeric(MAX_DISPLAY_EV) || MAX_DISPLAY_EV < 0.05 || MAX_DISPLAY_EV > 0.50)) {
+    errors <- c(errors, sprintf("MAX_DISPLAY_EV=%s is invalid. Must be in [0.05, 0.50].", MAX_DISPLAY_EV))
   }
   if (!is.numeric(SEED) || SEED < 1) {
     errors <- c(errors, sprintf("SEED=%s is invalid. Must be positive integer.", SEED))

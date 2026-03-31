@@ -1,5 +1,53 @@
 # Changelog
 
+## 2026-03-30 (Sprint 33)
+
+### Added
+- Edge clamping: `MAX_PROP_EDGE=0.10` caps `|model_prob - market_prob|` before EV computation (pregame + live)
+- EV display clamping: `MAX_DISPLAY_EV=0.15` hard caps displayed EV for player props and team markets
+- Config validation for `MAX_PROP_EDGE` and `MAX_DISPLAY_EV`
+- New test file: `test-ev-edge-clamping.R`
+
+### Changed
+- Team market display: `model_prob` column now shows `blended_prob` (post-shrinkage) for consistency with EV
+- H2H gap constraint tightened: `TEAM_MODEL_MARKET_MAX_GAP` h2h 0.12 → 0.08
+- Archived 6 dated audit docs older than 2026-03-23 to `legacy/docs/audits/`
+
+## 2026-03-29 (Sprint 32)
+
+### Added
+- `stake_units` and `stake_usd` columns added to player props and team market snapshot display
+- Calibration retraining cycle on 4,486 resolved rows (all BSS negative; force-identity retained)
+- Team market quality audit (Brier competitive with market on h2h/spreads/totals)
+- Playwright verification on automatic site (8 checks pass)
+
+## 2026-03-28 (Sprint 31)
+
+### Changed
+- Verified assists skew fix (side-bias active, published snapshot ratio ~1.0x)
+- Rebounds A/B evaluation (no significant improvement from alternative calibrators)
+- Calibration tracking: all three stats remain force-identity
+
+## 2026-03-27 (Sprint 30)
+
+### Changed
+- Expanded force-identity gating to all three stats (assists, points, rebounds)
+- Adjusted MU shrinkage parameters
+- Fixed NULL-date crash in slate resolution
+
+## 2026-03-26 (Sprints 27-29)
+
+### Added
+- Analytical view toggle with Silk shader and enhanced logging
+- Hoisted sim configs, vectorized rollover logic
+- Background deployment scripts (`start_site.bat`, `stop_site.bat`, `deploy_windows_task.bat`)
+- Live background processing, shared helpers
+
+### Changed
+- Model estimation and market shrinkage diagnostics refined
+- Live loop fixes and statistical hardening
+- Enhanced live UI, publish policy and governance
+
 ## 2026-02-13
 
 ### Added

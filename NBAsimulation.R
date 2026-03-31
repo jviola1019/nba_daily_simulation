@@ -3468,11 +3468,23 @@ simulate_game_nb <- function(player_rates,
         research_pending_shrinkage_target = effective_shrinkage
       )
 
-    ## EV and staking
+    ## [Sprint 33] Edge clamp: cap model prob so |model - market| <= MAX_PROP_EDGE
+    .max_pe <- if (exists("MAX_PROP_EDGE")) MAX_PROP_EDGE else 0.10
     prop_probs <- prop_probs %>%
       mutate(
-        ev_over  = expected_value_units(prob_over_recal, over_odds),
-        ev_under = expected_value_units(prob_under_recal, under_odds),
+        prob_over_recal = pmin(pmax(prob_over_recal,
+                                    market_prob_over - .max_pe),
+                               market_prob_over + .max_pe),
+        prob_over_recal = clamp_probability(prob_over_recal),
+        prob_under_recal = 1 - prob_over_recal
+      )
+
+    ## EV and staking
+    .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.15
+    prop_probs <- prop_probs %>%
+      mutate(
+        ev_over  = pmin(pmax(expected_value_units(prob_over_recal, over_odds), -.max_ev), .max_ev),
+        ev_under = pmin(pmax(expected_value_units(prob_under_recal, under_odds), -.max_ev), .max_ev),
         edge_over_class  = classify_edge_magnitude(ev_over),
         edge_under_class = classify_edge_magnitude(ev_under),
         stake_over  = conservative_kelly_stake(prob_over_recal, over_odds,
@@ -3770,6 +3782,9 @@ score_team_markets <- function(game_result,
     if (any(hit)) shrink_lookup[hit] <- sm[idx[hit]]
   }
 
+  ## [Sprint 33] EV clamp for team markets
+  .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.15
+
   out <- tm %>%
     mutate(
       raw_model_prob = clamp_probability(model_prob),
@@ -3786,7 +3801,7 @@ score_team_markets <- function(game_result,
       ),
       team_market_max_gap_applied = suppressWarnings(as.numeric(gap_lookup)),
       team_market_shrinkage_applied = suppressWarnings(as.numeric(shrink_lookup)),
-      ev = expected_value_units(blended_prob, odds),
+      ev = pmin(pmax(expected_value_units(blended_prob, odds), -.max_ev), .max_ev),
       edge = blended_prob - market_prob,
       stake = conservative_kelly_stake(blended_prob, odds, KELLY_FRACTION, MAX_EDGE, MAX_STAKE),
       stake_units = compute_stake_units(stake, if (exists("UNIT_SIZE")) UNIT_SIZE else 1.0),
@@ -4713,12 +4728,18 @@ simulate_live_game_state <- function(player_rates,
       )
 
     ## Final: set recal = blended (post-side-bias), compute EV/staking
+    ## [Sprint 33] Edge clamp for live path
+    .max_pe <- if (exists("MAX_PROP_EDGE")) MAX_PROP_EDGE else 0.10
+    .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.15
     live_prop_probs <- live_prop_probs %>%
       mutate(
         prob_over_recal = blended_prob_over,
         prob_under_recal = blended_prob_under,
-        ev_over    = expected_value_units(prob_over_recal,  over_odds),
-        ev_under   = expected_value_units(prob_under_recal, under_odds),
+        prob_over_recal = pmin(pmax(prob_over_recal, market_prob_over - .max_pe), market_prob_over + .max_pe),
+        prob_over_recal = clamp_probability(prob_over_recal),
+        prob_under_recal = 1 - prob_over_recal,
+        ev_over    = pmin(pmax(expected_value_units(prob_over_recal,  over_odds), -.max_ev), .max_ev),
+        ev_under   = pmin(pmax(expected_value_units(prob_under_recal, under_odds), -.max_ev), .max_ev),
         edge_over  = prob_over_recal  - market_prob_over,
         edge_under = prob_under_recal - market_prob_under,
         stake_over  = conservative_kelly_stake(prob_over_recal,  over_odds,  KELLY_FRACTION, MAX_EDGE, MAX_STAKE),

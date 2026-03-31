@@ -461,9 +461,25 @@ runtime_stage_table <- function(timer) {
       work$research_pending_shrinkage_target <- pending_target
     }
 
+    ## [Sprint 33] Edge clamp after repricing
+    .max_pe <- if (exists("MAX_PROP_EDGE")) MAX_PROP_EDGE else 0.10
+    if ("market_prob_over" %in% names(work)) {
+      work$prob_over_recal <- pmin(pmax(work$prob_over_recal,
+        work$market_prob_over - .max_pe), work$market_prob_over + .max_pe)
+      if (exists("clamp_probability", mode = "function")) {
+        work$prob_over_recal <- clamp_probability(work$prob_over_recal)
+      }
+      work$prob_under_recal <- 1 - work$prob_over_recal
+    }
+
+    .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.15
     if (exists("expected_value_units", mode = "function")) {
-      work$ev_over <- expected_value_units(work$prob_over_recal, work$over_odds)
-      work$ev_under <- expected_value_units(work$prob_under_recal, work$under_odds)
+      work$ev_over <- pmin(pmax(
+        expected_value_units(work$prob_over_recal, work$over_odds),
+        -.max_ev), .max_ev)
+      work$ev_under <- pmin(pmax(
+        expected_value_units(work$prob_under_recal, work$under_odds),
+        -.max_ev), .max_ev)
     }
     if (exists("classify_edge_magnitude", mode = "function")) {
       work$edge_over_class <- classify_edge_magnitude(work$ev_over)

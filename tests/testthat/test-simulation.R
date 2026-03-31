@@ -1466,9 +1466,18 @@ test_that("live path prob_over_recal falls back to blended_prob_over when calibr
 
   expect_true("prob_over_recal" %in% names(lpp),
     info = "prob_over_recal should always exist (falls back to blended)")
-  expect_equal(lpp$prob_over_recal, lpp$blended_prob_over,
-    info = "Without gating calibration, prob_over_recal should equal blended_prob_over",
-    tolerance = 1e-9)
+  ## Sprint 33: edge clamping may shift prob_over_recal away from blended_prob_over
+  ## but it must remain within MAX_PROP_EDGE of market_prob_over
+  .max_pe <- if (exists("MAX_PROP_EDGE")) MAX_PROP_EDGE else 0.10
+  if ("market_prob_over" %in% names(lpp)) {
+    edge_gap <- abs(lpp$prob_over_recal - lpp$market_prob_over)
+    expect_true(all(edge_gap <= .max_pe + 1e-9),
+      info = "prob_over_recal must be within MAX_PROP_EDGE of market_prob_over")
+  } else {
+    expect_equal(lpp$prob_over_recal, lpp$blended_prob_over,
+      info = "Without market_prob_over, prob_over_recal should equal blended_prob_over",
+      tolerance = 1e-9)
+  }
 })
 
 ## =============================================================================

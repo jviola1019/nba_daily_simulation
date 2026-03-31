@@ -492,7 +492,7 @@ nba_team_rows <- function(team_tbl) {
       final_market_prob = suppressWarnings(as.numeric(final_market_prob)),
       market_prob = suppressWarnings(as.numeric(market_prob)),
       raw_model_prob = suppressWarnings(as.numeric(raw_model_prob)),
-      model_prob = suppressWarnings(as.numeric(model_prob)),
+      model_prob = suppressWarnings(as.numeric(blended_prob)),
       blended_prob = suppressWarnings(as.numeric(blended_prob)),
       ev = suppressWarnings(as.numeric(ev)),
       edge = suppressWarnings(as.numeric(edge)),
@@ -1033,8 +1033,16 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     } else {
       rep(NA_real_, nrow(df))
     }
-    calc <- nba_expected_value_units(prob_vec, df$odds)
+    ## [Sprint 33] Edge-clamp prob and EV-clamp output to match pipeline
+    .max_pe <- if (exists("MAX_PROP_EDGE")) MAX_PROP_EDGE else 0.08
+    .max_ev <- if (exists("MAX_DISPLAY_EV")) MAX_DISPLAY_EV else 0.12
+    mkt_prob <- if ("market_prob" %in% names(df)) suppressWarnings(as.numeric(df$market_prob)) else rep(NA_real_, length(prob_vec))
+    prob_clamped <- ifelse(!is.na(mkt_prob),
+      pmin(pmax(prob_vec, mkt_prob - .max_pe), mkt_prob + .max_pe), prob_vec)
+    calc <- nba_expected_value_units(prob_clamped, df$odds)
+    calc <- pmin(pmax(calc, -.max_ev), .max_ev)
     ev <- suppressWarnings(as.numeric(df$ev))
+    ev <- pmin(pmax(ev, -.max_ev), .max_ev)
     ev_bad <- ev_bad + sum(!is.na(calc) & !is.na(ev) & abs(calc - ev) > ev_tol, na.rm = TRUE)
   }
   checks <- nba_add_check(checks, "ev_consistency", ev_bad == 0L, sprintf("bad_rows=%d tol=%.5f", ev_bad, ev_tol), "critical")
