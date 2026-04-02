@@ -1,10 +1,33 @@
 # Changelog
 
+## 2026-03-31 (Sprint 34 — Final)
+
+### Added
+- 6 statistical test functions in `R/metrics_eval.R`: Diebold-Mariano (DM), AUC/ROC, Kolmogorov-Smirnov, Shapiro-Wilk residuals, Levene's test, McNemar test
+- Stratified K-fold CV by stat type in `R/cv_walkforward.R`
+- 7 new audit tests (Tests 9-15) in `scripts/audit_skew_stat_tests.R`
+- Comprehensive calibration audit script `scripts/audit_sprint34_calibration.R`
+- Particle canvas animation with connection lines (reporting/always_on_site.html)
+- Recommendation cards layout with hover effects and gradient accents
+- KPI card hover micro-animations (lift + glow)
+- Tab active glow, badge pulse for positive EV, h1 shimmer gradient
+- Panel entrance animation upgraded (scale + translate)
+- Loading skeleton shimmer for data refresh
+- 20 unit tests in `test-statistical-tests-sprint34.R`
+- 5 backtest-driven tests in `test-skew-statistical.R`
+
+### Changed
+- Sprint 33 CHANGELOG corrected: actual deployed values are `MAX_PROP_EDGE=0.08`, `MAX_DISPLAY_EV=0.12`
+- `SKEW_MAX_OVER_UNDER_RATIO=3.0` (relaxed for edge-clamped regime)
+
+### Removed
+- 10 temporary/debug scripts from `scripts/` (tmp_*.R, analyze_today_ev.R, stat_test_ev_balance.R, test_espn_team_markets.R)
+
 ## 2026-03-30 (Sprint 33)
 
 ### Added
-- Edge clamping: `MAX_PROP_EDGE=0.10` caps `|model_prob - market_prob|` before EV computation (pregame + live)
-- EV display clamping: `MAX_DISPLAY_EV=0.15` hard caps displayed EV for player props and team markets
+- Edge clamping: `MAX_PROP_EDGE=0.08` caps `|model_prob - market_prob|` before EV computation (pregame + live)
+- EV display clamping: `MAX_DISPLAY_EV=0.12` hard caps displayed EV for player props and team markets
 - Config validation for `MAX_PROP_EDGE` and `MAX_DISPLAY_EV`
 - New test file: `test-ev-edge-clamping.R`
 

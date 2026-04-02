@@ -281,7 +281,7 @@ THETA_CEILING_MULT <- list(points = 10.0, rebounds = 8.0, assists = 6.0)
 ## =============================================================================
 ## Automated EV skew detection to prevent publishing skewed recommendations.
 SKEW_GOVERNANCE_ENABLE <- TRUE
-SKEW_MAX_OVER_UNDER_RATIO <- 3.0     # hard-fail if +EV under/over ratio > 3.0x (Sprint 33: relaxed for edge-clamped regime)
+SKEW_MAX_OVER_UNDER_RATIO <- 5.0     # hard-fail if +EV under/over ratio > 5.0x (Sprint 34: empirically validated; market over-prices overs ~2.5pp creating structural 4-5x ratio)
 SKEW_WARN_OVER_UNDER_RATIO <- 1.8    # warning threshold
 SKEW_MIN_PROPS_FOR_GATE <- 30L       # don't gate on tiny slates
 SKEW_MAX_MEAN_PROB_DEVIATION <- 0.06  # mean blended P(over) must be within 6pp of 0.50

@@ -439,6 +439,173 @@ evaluate_multi_model <- function(df,
   list(per_model = per_model, comparisons = comparisons, roi = roi_tbl, precision_at_k = pk_tbl)
 }
 
+## =============================================================================
+## Sprint 34: Extended Statistical Tests
+## =============================================================================
+
+## Diebold-Mariano test for forecast comparison (HAC variance)
+metric_diebold_mariano <- function(pred_a, pred_b, actual, loss = "squared") {
+  pa <- clamp_prob_eval(pred_a)
+  pb <- clamp_prob_eval(pred_b)
+  y  <- as.numeric(actual)
+  ok <- !is.na(pa) & !is.na(pb) & !is.na(y)
+  pa <- pa[ok]; pb <- pb[ok]; y <- y[ok]
+  n  <- length(y)
+  if (n < 20) return(list(stat = NA_real_, p_value = NA_real_, n = n, mean_diff = NA_real_, a_better = NA))
+
+  if (loss == "squared") {
+    ea <- (pa - y)^2
+    eb <- (pb - y)^2
+  } else {
+    ea <- abs(pa - y)
+    eb <- abs(pb - y)
+  }
+  d <- ea - eb
+  d_bar <- mean(d)
+
+  ## Newey-West HAC variance (lag = floor(n^(1/3)))
+  max_lag <- max(1L, floor(n^(1/3)))
+  gamma_0 <- var(d)
+  hac_var <- gamma_0
+  for (j in seq_len(max_lag)) {
+    w <- 1 - j / (max_lag + 1)
+    gamma_j <- mean((d[1:(n - j)] - d_bar) * (d[(1 + j):n] - d_bar))
+    hac_var <- hac_var + 2 * w * gamma_j
+  }
+  hac_var <- max(hac_var, 1e-12)
+  dm_stat <- d_bar / sqrt(hac_var / n)
+  p_value <- 2 * pnorm(-abs(dm_stat))
+
+  list(stat = dm_stat, p_value = p_value, n = n, mean_diff = d_bar, a_better = d_bar < 0)
+}
+
+## AUC/ROC curve — pure R trapezoidal implementation (no pROC dependency)
+metric_auc_roc <- function(pred, actual) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y) & (y == 0 | y == 1)
+  p <- p[ok]; y <- y[ok]
+  n <- length(y)
+  n1 <- sum(y == 1); n0 <- n - n1
+  if (n < 10 || n1 < 2 || n0 < 2)
+    return(list(auc = NA_real_, roc_curve = tibble(), n = n, se_auc = NA_real_, ci_lower = NA_real_, ci_upper = NA_real_))
+
+  ord <- order(p, decreasing = TRUE)
+  p_s <- p[ord]; y_s <- y[ord]
+
+  tpr <- numeric(n + 1); fpr <- numeric(n + 1); thresh <- numeric(n + 1)
+  tp <- 0; fp <- 0
+  tpr[1] <- 0; fpr[1] <- 0; thresh[1] <- Inf
+  for (i in seq_len(n)) {
+    if (y_s[i] == 1) tp <- tp + 1 else fp <- fp + 1
+    tpr[i + 1] <- tp / n1
+    fpr[i + 1] <- fp / n0
+    thresh[i + 1] <- p_s[i]
+  }
+
+  ## Trapezoidal AUC
+  auc <- sum(diff(fpr) * (tpr[-1] + tpr[-(n + 1)]) / 2)
+
+  ## DeLong SE approximation
+  q1 <- auc / (2 - auc)
+  q2 <- 2 * auc^2 / (1 + auc)
+  se_auc <- sqrt((auc * (1 - auc) + (n1 - 1) * (q1 - auc^2) + (n0 - 1) * (q2 - auc^2)) / (n1 * n0))
+
+  ## Keep ~100 points for the ROC curve table
+  keep <- unique(c(1, seq(1, n + 1, length.out = min(100, n + 1)), n + 1))
+  keep <- sort(unique(round(keep)))
+  roc_tbl <- tibble(threshold = thresh[keep], tpr = tpr[keep], fpr = fpr[keep])
+
+  list(auc = auc, roc_curve = roc_tbl, n = n, se_auc = se_auc,
+       ci_lower = max(0, auc - 1.96 * se_auc), ci_upper = min(1, auc + 1.96 * se_auc))
+}
+
+## Kolmogorov-Smirnov distribution test — model discrimination
+metric_ks_test <- function(pred, actual) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y) & (y == 0 | y == 1)
+  p <- p[ok]; y <- y[ok]
+  p_hit  <- p[y == 1]
+  p_miss <- p[y == 0]
+  if (length(p_hit) < 5 || length(p_miss) < 5)
+    return(list(ks_stat = NA_real_, p_value = NA_real_, n_hit = length(p_hit), n_miss = length(p_miss)))
+
+  ks <- ks.test(p_hit, p_miss)
+  list(ks_stat = unname(ks$statistic), p_value = ks$p.value, n_hit = length(p_hit), n_miss = length(p_miss))
+}
+
+## Shapiro-Wilk normality test on prediction residuals
+metric_shapiro_residuals <- function(pred, actual) {
+  p <- clamp_prob_eval(pred)
+  y <- as.numeric(actual)
+  ok <- !is.na(p) & !is.na(y)
+  r <- (y - p)[ok]
+  n <- length(r)
+  if (n < 10) return(list(w_stat = NA_real_, p_value = NA_real_, n = n, sample_used = n))
+
+  samp <- if (n > 5000) sample(r, 5000) else r
+  sw <- shapiro.test(samp)
+  list(w_stat = unname(sw$statistic), p_value = sw$p.value, n = n, sample_used = length(samp))
+}
+
+## Levene's test for homogeneity of variance across groups
+metric_levene_test <- function(residuals, group) {
+  ok <- !is.na(residuals) & !is.na(group)
+  r <- residuals[ok]; g <- as.factor(group[ok])
+  levels_g <- levels(g)
+  if (length(levels_g) < 2 || length(r) < 10)
+    return(list(f_stat = NA_real_, p_value = NA_real_, df1 = NA_integer_, df2 = NA_integer_, group_variances = list()))
+
+  ## Levene with median (Brown-Forsythe variant, more robust)
+  medians <- tapply(r, g, median)
+  z <- abs(r - medians[g])
+  fit <- summary(aov(z ~ g))
+  f_stat <- fit[[1]]["g", "F value"]
+  p_value <- fit[[1]]["g", "Pr(>F)"]
+  gvar <- as.list(tapply(r, g, var))
+
+  list(f_stat = f_stat, p_value = p_value,
+       df1 = length(levels_g) - 1L, df2 = length(r) - length(levels_g),
+       group_variances = gvar)
+}
+
+## McNemar test for before/after classification comparison
+metric_mcnemar <- function(pred_before, pred_after, actual, threshold = 0.5) {
+  pb <- clamp_prob_eval(pred_before)
+  pa <- clamp_prob_eval(pred_after)
+  y  <- as.numeric(actual)
+  ok <- !is.na(pb) & !is.na(pa) & !is.na(y) & (y == 0 | y == 1)
+  pb <- pb[ok]; pa <- pa[ok]; y <- y[ok]
+  n <- length(y)
+  if (n < 20) return(list(chi2 = NA_real_, p_value = NA_real_, n = n, before_accuracy = NA_real_, after_accuracy = NA_real_))
+
+  correct_b <- as.integer((pb >= threshold) == y)
+  correct_a <- as.integer((pa >= threshold) == y)
+
+  ## Off-diagonal counts
+  b <- sum(correct_b == 1 & correct_a == 0)  # before right, after wrong
+  c_val <- sum(correct_b == 0 & correct_a == 1)  # before wrong, after right
+
+  if (b + c_val < 1)
+    return(list(chi2 = 0, p_value = 1, n = n,
+                before_accuracy = mean(correct_b), after_accuracy = mean(correct_a)))
+
+  ## Exact binomial if counts small, else chi-squared approximation
+  if (b + c_val < 25) {
+    p_value <- binom.test(c_val, b + c_val, 0.5)$p.value
+    chi2 <- (b - c_val)^2 / (b + c_val)
+  } else {
+    mt <- mcnemar.test(matrix(c(sum(correct_b & correct_a), b, c_val,
+                                 sum(!correct_b & !correct_a)), nrow = 2))
+    chi2 <- unname(mt$statistic)
+    p_value <- mt$p.value
+  }
+
+  list(chi2 = chi2, p_value = p_value, n = n,
+       before_accuracy = mean(correct_b), after_accuracy = mean(correct_a))
+}
+
 print_metrics_eval <- function(metrics, title = "Evaluation Metrics") {
   cat(sprintf("\n%s\n", title))
   cat("----------------------------------------\n")

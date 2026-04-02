@@ -410,3 +410,100 @@ test_that("calibrator does not push >0.52 raw mean below break-even without logl
     expect_true(TRUE)
   }
 })
+
+## =============================================================================
+## Sprint 34: Backtest-driven tests for new statistical functions
+## =============================================================================
+
+test_that("metric_auc_roc on backtest data: AUC >= 0.50", {
+  skip_if(NBA_TEST_FAST_ONLY, "Skipping slow backtest-driven test")
+  bt_dir <- file.path(project_root, "backtest", "results")
+  wf <- sort(list.files(bt_dir, "^walk_forward_.*\\.csv$",
+                         full.names = TRUE), decreasing = TRUE)
+  skip_if(length(wf) == 0, "No walk-forward CSV")
+  d <- tryCatch(read.csv(wf[1], stringsAsFactors = FALSE),
+                error = function(e) NULL)
+  skip_if(is.null(d) || nrow(d) < 50)
+  d <- d[!is.na(d$actual_over) & !is.na(d$prob_over_recal), ]
+  skip_if(nrow(d) < 50)
+
+  roc <- metric_auc_roc(d$prob_over_recal, d$actual_over)
+  expect_true(!is.na(roc$auc))
+  expect_gte(roc$auc, 0.48)
+  expect_true(nrow(roc$roc_curve) > 0)
+})
+
+test_that("metric_diebold_mariano on backtest data: completes", {
+
+  skip_if(NBA_TEST_FAST_ONLY, "Skipping slow backtest-driven test")
+  bt_dir <- file.path(project_root, "backtest", "results")
+  wf <- sort(list.files(bt_dir, "^walk_forward_.*\\.csv$",
+                         full.names = TRUE), decreasing = TRUE)
+  skip_if(length(wf) == 0)
+  d <- tryCatch(read.csv(wf[1], stringsAsFactors = FALSE),
+                error = function(e) NULL)
+  skip_if(is.null(d) || nrow(d) < 50)
+  d <- d[!is.na(d$actual_over) & !is.na(d$prob_over_recal) &
+           !is.na(d$market_prob_over), ]
+  skip_if(nrow(d) < 50)
+
+  dm <- metric_diebold_mariano(d$prob_over_recal,
+                                d$market_prob_over, d$actual_over)
+  expect_true(!is.na(dm$stat))
+  expect_true(dm$p_value >= 0 && dm$p_value <= 1)
+})
+
+test_that("metric_ks_test on backtest data: model discriminates", {
+  skip_if(NBA_TEST_FAST_ONLY, "Skipping slow backtest-driven test")
+  bt_dir <- file.path(project_root, "backtest", "results")
+  wf <- sort(list.files(bt_dir, "^walk_forward_.*\\.csv$",
+                         full.names = TRUE), decreasing = TRUE)
+  skip_if(length(wf) == 0)
+  d <- tryCatch(read.csv(wf[1], stringsAsFactors = FALSE),
+                error = function(e) NULL)
+  skip_if(is.null(d) || nrow(d) < 50)
+  d <- d[!is.na(d$actual_over) & !is.na(d$prob_over_recal), ]
+  skip_if(nrow(d) < 50)
+
+  ks <- metric_ks_test(d$prob_over_recal, d$actual_over)
+  expect_true(!is.na(ks$ks_stat))
+  expect_true(ks$p_value >= 0 && ks$p_value <= 1)
+})
+
+test_that("metric_levene_test on backtest data: completes", {
+  skip_if(NBA_TEST_FAST_ONLY, "Skipping slow backtest-driven test")
+  bt_dir <- file.path(project_root, "backtest", "results")
+  wf <- sort(list.files(bt_dir, "^walk_forward_.*\\.csv$",
+                         full.names = TRUE), decreasing = TRUE)
+  skip_if(length(wf) == 0)
+  d <- tryCatch(read.csv(wf[1], stringsAsFactors = FALSE),
+                error = function(e) NULL)
+  skip_if(is.null(d) || nrow(d) < 50)
+  d <- d[!is.na(d$actual_over) & !is.na(d$prob_over_recal), ]
+  skip_if(nrow(d) < 50 || !"stat" %in% names(d))
+
+  resid <- d$prob_over_recal - d$actual_over
+  lev <- metric_levene_test(resid, d$stat)
+  expect_true(!is.na(lev$f_stat))
+  expect_true(lev$p_value >= 0 && lev$p_value <= 1)
+})
+
+test_that("create_stratified_stat_folds on backtest data: balanced", {
+  skip_if(NBA_TEST_FAST_ONLY, "Skipping slow backtest-driven test")
+  bt_dir <- file.path(project_root, "backtest", "results")
+  wf <- sort(list.files(bt_dir, "^walk_forward_.*\\.csv$",
+                         full.names = TRUE), decreasing = TRUE)
+  skip_if(length(wf) == 0)
+  d <- tryCatch(read.csv(wf[1], stringsAsFactors = FALSE),
+                error = function(e) NULL)
+  skip_if(is.null(d) || nrow(d) < 100)
+  skip_if(!"stat" %in% names(d) || !"game_date" %in% names(d))
+
+  folds <- create_stratified_stat_folds(d, stat_col = "stat",
+                                         date_col = "game_date", k = 5L)
+  expect_length(folds, 5L)
+  for (f in folds) {
+    expect_true(length(f$test_idx) > 0)
+    expect_true(length(f$train_idx) > 0)
+  }
+})

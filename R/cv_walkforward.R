@@ -88,3 +88,36 @@ evaluate_method_on_splits <- function(df,
     n = n_total
   )
 }
+
+## Sprint 34: Stratified K-fold CV by stat type
+## Ensures each fold has balanced representation of all stat types
+create_stratified_stat_folds <- function(df, stat_col = "stat", date_col = "date", k = 5L) {
+  if (!stat_col %in% names(df)) {
+    warning(sprintf("Column '%s' not found, falling back to blocked folds", stat_col))
+    if (date_col %in% names(df)) return(create_blocked_folds(df[[date_col]], k = k))
+    return(create_blocked_folds(seq_len(nrow(df)), k = k))
+  }
+
+  n <- nrow(df)
+  if (n < k * 2) return(list())
+
+  stat_groups <- split(seq_len(n), df[[stat_col]])
+
+  ## Within each stat group, assign chronological blocked folds
+  fold_assign <- integer(n)
+  for (sg in stat_groups) {
+    if (date_col %in% names(df)) {
+      sg <- sg[order(as.Date(df[[date_col]][sg]))]
+    }
+    ng <- length(sg)
+    fold_assign[sg] <- rep(seq_len(k), each = ceiling(ng / k))[seq_len(ng)]
+  }
+
+  folds <- vector("list", k)
+  for (i in seq_len(k)) {
+    test_idx <- which(fold_assign == i)
+    train_idx <- which(fold_assign != i)
+    folds[[i]] <- list(train_idx = train_idx, test_idx = test_idx)
+  }
+  folds
+}

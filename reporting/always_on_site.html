@@ -88,7 +88,7 @@
       padding: 12px;
       transition: border-color 0.2s;
     }
-    .kpi:hover { border-color: var(--accent); }
+    /* hover defined in Sprint 34 block below */
     .kpi .k {
       font-size: 11px;
       color: var(--muted);
@@ -136,7 +136,6 @@
       animation: fadeIn 0.25s ease;
     }
     .panel.active { display: block; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
     .row {
       display: flex;
       flex-wrap: wrap;
@@ -204,7 +203,7 @@
     th.sorted .sort-arrow { opacity: 1; color: var(--accent); }
     td.num, th.num { text-align: right; }
     tr { transition: background 0.12s; }
-    tr:hover { background: rgba(0, 200, 255, 0.04); }
+    /* tr:hover defined in Sprint 34 block below */
     tr.ev-pos { border-left: 3px solid var(--ok); }
     tr.ev-neg { border-left: 3px solid transparent; }
     .empty {
@@ -307,16 +306,102 @@
       0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,230,118,0.4); }
       50% { opacity: 0.5; box-shadow: 0 0 0 6px rgba(0,230,118,0); }
     }
+    /* Sprint 34: Particle canvas */
+    #particles {
+      position: fixed; inset: 0; z-index: 0;
+      pointer-events: none;
+    }
+    /* Sprint 34: Micro-animations */
+    @keyframes evGlow {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(0,230,118,0.15); }
+      50% { box-shadow: 0 0 8px 2px rgba(0,230,118,0.25); }
+    }
+    @keyframes shimmer {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    @keyframes skeletonShimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .badge.ok { animation: evGlow 2.5s ease infinite; }
+    h1 { background-size: 200% 200%; animation: shimmer 8s ease infinite; }
+    .kpi {
+      transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.2s;
+    }
+    .kpi:hover {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(0,200,255,0.1);
+    }
+    .tab.active {
+      box-shadow: 0 2px 8px rgba(0,200,255,0.3);
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.998); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    tr:hover { background: rgba(0,200,255,0.06); }
+    /* Sprint 34: Recommendation cards */
+    .rec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .rec-card {
+      background: linear-gradient(135deg, var(--panel), var(--panel-alt));
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
+      transition: all 0.3s ease;
+      position: relative;
+      overflow: hidden;
+    }
+    .rec-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--accent), var(--ok));
+    }
+    .rec-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-3px);
+      box-shadow: 0 12px 32px rgba(0,200,255,0.12);
+    }
+    .rec-card .rc-player { font-size: 1.05em; font-weight: 600; color: var(--ink); margin-bottom: 4px; }
+    .rec-card .rc-detail { color: var(--muted); font-size: 0.82em; margin-bottom: 8px; }
+    .rec-card .rc-bottom { display: flex; justify-content: space-between; align-items: center; }
+    .rec-card .rc-ev { font-size: 1.25em; font-weight: 700; }
+    .rec-card .rc-ev.positive { color: var(--ok); }
+    .rec-card .rc-ev.negative { color: var(--bad); }
+    .rec-card .rc-odds { color: var(--muted); font-size: 0.85em; }
+    .rec-card .rc-edge { font-size: 0.75em; padding: 2px 8px; border-radius: 999px; background: rgba(0,200,255,0.1); color: var(--accent); }
+    /* Sprint 34: Loading skeleton */
+    .skeleton {
+      background: linear-gradient(90deg, var(--panel) 25%, var(--panel-alt) 50%, var(--panel) 75%);
+      background-size: 200% 100%;
+      animation: skeletonShimmer 1.5s infinite;
+      border-radius: 12px;
+      min-height: 120px;
+    }
     @media (max-width: 960px) {
       .kpis { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
       .bar-row { grid-template-columns: 1fr; gap: 6px; }
+      .rec-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
+  <canvas id="particles"></canvas>
   <div class="shell">
     <section class="head">
-      <h1>NBA Monte Carlo</h1>
+      <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
+        <h1>NBA Monte Carlo</h1>
+        <span style="color:var(--muted);font-size:12px;letter-spacing:0.5px;font-weight:500;margin-bottom:1px;">PLAYER PROPS &amp; TEAM MARKETS</span>
+      </div>
       <div class="meta-line" id="metaLine">Connecting to live data...</div>
       <div class="kpis">
         <div class="kpi"><div class="k">Publish</div><div class="v" id="kPublish">-</div></div>
@@ -353,6 +438,7 @@
         <select id="bookRecs"><option value="">All books</option></select>
       </div>
       <div id="recsGate" class="empty"></div>
+      <div id="recsCards"></div>
       <div id="recsChart" class="bar-chart"></div>
       <div id="tblRecs"></div>
       <div class="row-count" id="countRecs"></div>
@@ -418,15 +504,57 @@
     </section>
 
     <section id="pMethod" class="panel">
-      <div class="row">
-        <div class="title">Methodology</div>
-      </div>
-      <div class="empty" style="line-height:1.8;">
-        <strong>Pipeline:</strong> Market ingestion &rarr; devigging &rarr; Gaussian copula Monte Carlo simulation &rarr; gating calibration &rarr; governed publish.<br>
-        <strong>QA gates:</strong> Probability bounds, odds sign integrity, EV recomputation tolerance, freshness coherence, domain isolation.<br>
-        <strong>Rollover:</strong> America/Chicago timezone; active slate does not roll until prior-day games are final.<br>
-        <strong>Execution:</strong> Recommendations appear only when publish policy allows and QA passes.<br>
-        <strong>Live mode:</strong> In-progress games scored with 2,000 simulations at 30-second intervals using live boxscore data.
+      <div class="row"><div class="title">Methodology</div></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:4px;">
+
+        <div style="background:var(--panel-alt);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden;">
+          <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--accent),#8dd8ff)"></div>
+          <div style="color:var(--accent);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Simulation Engine</div>
+          <div style="font-size:13px;line-height:1.7;color:var(--ink);">
+            Gaussian copula Monte Carlo — 10,000 simulations per player-stat pair. Negative Binomial marginal distributions with MLE-estimated dispersion (&theta;). Player correlations shrunk via Ledoit-Wolf estimator.
+          </div>
+        </div>
+
+        <div style="background:var(--panel-alt);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden;">
+          <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--ok),#00c8ff)"></div>
+          <div style="color:var(--ok);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Market Integration</div>
+          <div style="font-size:13px;line-height:1.7;color:var(--ink);">
+            Devigged lines from DraftKings, BettingPros, and ESPN. Dynamic shrinkage: &lambda;=0.75 early season &rarr; 0.55 late season. SHRINKAGE_STAT_OFFSET adjusts per stat (points trusts market more).
+          </div>
+        </div>
+
+        <div style="background:var(--panel-alt);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden;">
+          <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#8d7bff,var(--accent))"></div>
+          <div style="color:#8d7bff;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Calibration Pipeline</div>
+          <div style="font-size:13px;line-height:1.7;color:var(--ink);">
+            Gating calibration selects best of isotonic, Platt scaling, or GAM spline via 5-fold CV Brier score. Force-identity override when BSS &lt; 0.008. Slope recalibration disabled (amplifies under-skew).
+          </div>
+        </div>
+
+        <div style="background:var(--panel-alt);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden;">
+          <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--warn),#ff8c00)"></div>
+          <div style="color:var(--warn);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">QA Governance</div>
+          <div style="font-size:13px;line-height:1.7;color:var(--ink);">
+            Hard-fail on: P &notin; [0,1], unsigned positive odds, EV recompute mismatch, stale freshness incoherence, team-domain isolation breach. Failing gates serve last-known-good snapshot only.
+          </div>
+        </div>
+
+        <div style="background:var(--panel-alt);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden;">
+          <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--bad),#ff8888)"></div>
+          <div style="color:var(--bad);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Edge &amp; EV Controls</div>
+          <div style="font-size:13px;line-height:1.7;color:var(--ink);">
+            MAX_PROP_EDGE=0.08 caps |model&minus;market| before EV. MAX_DISPLAY_EV=0.12 hard-caps output. Kelly fraction=1/8. Max stake=2% bankroll. EV under-skew is market-structural (over-prices overs ~2.5pp).
+          </div>
+        </div>
+
+        <div style="background:var(--panel-alt);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden;">
+          <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#00c8ff,var(--ok))"></div>
+          <div style="color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Statistical Validation</div>
+          <div style="font-size:13px;line-height:1.7;color:var(--ink);">
+            15 statistical tests: chi-square, Wilcoxon, ANOVA+Tukey, DM test, AUC/ROC, KS, Shapiro-Wilk, Levene, McNemar, stratified 5-fold CV. Backtest: 4,500+ resolved rows, 88-day span.
+          </div>
+        </div>
+
       </div>
     </section>
   </div>
@@ -612,6 +740,30 @@
         recsCols.push({ key: "edge_tier", label: "Edge Tier" });
       }
       document.getElementById("tblRecs").innerHTML = buildTable(rows, recsCols, "recs", "countRecs");
+
+      /* Sprint 34: Recommendation cards above the table */
+      const cardContainer = document.getElementById("recsCards");
+      if (cardContainer) {
+        if (rows.length > 0 && rows.length <= 15) {
+          const top = [...rows].filter(r => Number.isFinite(Number(r.ev))).sort((a,b) => Number(b.ev) - Number(a.ev)).slice(0, 12);
+          cardContainer.innerHTML = `<div class="rec-grid">${top.map(r => {
+            const ev = Number(r.ev) || 0;
+            const evCls = ev > 0 ? "positive" : "negative";
+            const edgeVal = fmtNum(r.edge, 3);
+            return `<div class="rec-card">
+              <div class="rc-player">${esc(r.selection || r.player_name || "")}</div>
+              <div class="rc-detail">${esc(r.stat_type || "")} ${esc(r.side || "")} ${esc(r.line || "")} &middot; ${esc(r.market_type || "prop")}</div>
+              <div class="rc-bottom">
+                <span class="rc-ev ${evCls}">${ev > 0 ? "+" : ""}${fmtNum(ev, 3)} EV</span>
+                <span class="rc-odds">${esc(r.odds_display || "")}</span>
+                <span class="rc-edge">${edgeVal} edge</span>
+              </div>
+            </div>`;
+          }).join("")}</div>`;
+        } else {
+          cardContainer.innerHTML = "";
+        }
+      }
 
       const chartBox = document.getElementById("recsChart");
       if (rows.length === 0) {
@@ -893,6 +1045,61 @@
 
     bindRerenderTriggers();
     refreshAll();
+
+    /* Sprint 34: Particle canvas animation */
+    (function initParticles() {
+      const canvas = document.getElementById("particles");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (prefersReduced) return;
+
+      let W, H;
+      function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+      resize();
+      window.addEventListener("resize", resize);
+
+      const N = 50;
+      const particles = [];
+      for (let i = 0; i < N; i++) {
+        particles.push({
+          x: Math.random() * W, y: Math.random() * H,
+          vx: (Math.random() - 0.5) * 0.4,
+          vy: (Math.random() - 0.5) * 0.4,
+          r: 1 + Math.random() * 2,
+          color: i % 5 === 0 ? "rgba(0,230,118,0.12)" : "rgba(0,200,255,0.12)"
+        });
+      }
+      function draw() {
+        ctx.clearRect(0, 0, W, H);
+        for (let i = 0; i < N; i++) {
+          const p = particles[i];
+          p.x += p.vx; p.y += p.vy;
+          if (p.x < 0) p.x = W; if (p.x > W) p.x = 0;
+          if (p.y < 0) p.y = H; if (p.y > H) p.y = 0;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          for (let j = i + 1; j < N; j++) {
+            const q = particles[j];
+            const dx = p.x - q.x, dy = p.y - q.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 120) {
+              ctx.beginPath();
+              ctx.moveTo(p.x, p.y);
+              ctx.lineTo(q.x, q.y);
+              ctx.strokeStyle = "rgba(0,200,255," + (0.04 * (1 - dist / 120)).toFixed(3) + ")";
+              ctx.lineWidth = 0.5;
+              ctx.stroke();
+            }
+          }
+        }
+        requestAnimationFrame(draw);
+      }
+      draw();
+    })();
   </script>
 </body>
 </html>

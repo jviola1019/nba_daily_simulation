@@ -2,15 +2,12 @@
 ## =============================================================================
 ## Skew Statistical Tests Audit
 ## =============================================================================
-## Performs 5 statistical tests on the walk-forward backtest data to verify
+## Performs 15 statistical tests on the walk-forward backtest data to verify
 ## whether the model's EV under-skew is market-structural or a model defect.
 ##
-## Tests:
-##   1. Chi-square / Fisher exact (per stat) — actual over rate vs 50%
-##   2. Time-aware blocked k-fold CV (5-fold) — model vs market Brier
-##   3. Per-stat one-way ANOVA on Brier residuals
-##   4. A/B bootstrap (10,000 resamples) — model vs market delta
-##   5. EV-weighted skew decomposition by decile
+## Tests 1-8: Original (chi-square, k-fold, ANOVA, bootstrap, decile, etc.)
+## Tests 9-15 (Sprint 34): DM, AUC/ROC, KS, Shapiro-Wilk, Levene, McNemar,
+##   Stratified K-fold CV
 ##
 ## Inputs:
 ##   backtest/results/walk_forward_2026-01-04_2026-03-01.csv
@@ -692,6 +689,160 @@ tryCatch({
   } else {
     al("*GLM fit failed. Insufficient covariate variation.*")
     pass_fail[["Test 8"]] <- "SKIPPED — GLM fit failed"
+  }
+  al("")
+  cat("\n")
+
+  ## ==========================================================================
+  ## Sprint 34: Extended Statistical Tests (Tests 9-15)
+  ## ==========================================================================
+
+  cat("\n--- Test 9: Diebold-Mariano (model vs market) ---\n")
+  al("### Test 9: Diebold-Mariano Forecast Comparison")
+  al("")
+  if (exists("metric_diebold_mariano", mode = "function") && nrow(df) >= 50) {
+    dm <- metric_diebold_mariano(df$prob_over_recal, df$market_prob_over, df$actual_over)
+    al("- DM statistic: ", formatC(dm$stat, digits = 4, format = "f"))
+    al("- p-value: ", formatC(dm$p_value, digits = 6, format = "f"))
+    al("- Mean loss diff: ", formatC(dm$mean_diff, digits = 6, format = "f"))
+    al("- Model better: ", dm$a_better)
+    pass_fail[["Test 9 DM"]] <- if (dm$p_value < 0.05 && dm$a_better) {
+      "SIGNIFICANT — model beats market"
+    } else if (dm$p_value < 0.05) {
+      "SIGNIFICANT — market beats model"
+    } else {
+      paste0("NOT SIGNIFICANT (p=", formatC(dm$p_value, digits = 4, format = "f"), ")")
+    }
+  } else {
+    al("*Skipped: metric_diebold_mariano not available or n < 50*")
+    pass_fail[["Test 9 DM"]] <- "SKIPPED"
+  }
+  al("")
+
+  cat("\n--- Test 10: AUC/ROC ---\n")
+  al("### Test 10: AUC/ROC Discrimination")
+  al("")
+  if (exists("metric_auc_roc", mode = "function") && nrow(df) >= 50) {
+    roc <- metric_auc_roc(df$prob_over_recal, df$actual_over)
+    al("- AUC: ", formatC(roc$auc, digits = 4, format = "f"))
+    al("- SE: ", formatC(roc$se_auc, digits = 4, format = "f"))
+    al("- 95% CI: [", formatC(roc$ci_lower, digits = 4, format = "f"), ", ",
+       formatC(roc$ci_upper, digits = 4, format = "f"), "]")
+    roc_mkt <- metric_auc_roc(df$market_prob_over, df$actual_over)
+    al("- Market AUC: ", formatC(roc_mkt$auc, digits = 4, format = "f"))
+    pass_fail[["Test 10 AUC"]] <- paste0("Model=", formatC(roc$auc, digits = 4, format = "f"),
+                                          " Market=", formatC(roc_mkt$auc, digits = 4, format = "f"))
+  } else {
+    al("*Skipped*")
+    pass_fail[["Test 10 AUC"]] <- "SKIPPED"
+  }
+  al("")
+
+  cat("\n--- Test 11: Kolmogorov-Smirnov ---\n")
+  al("### Test 11: Kolmogorov-Smirnov Discrimination Test")
+  al("")
+  if (exists("metric_ks_test", mode = "function") && nrow(df) >= 50) {
+    ks <- metric_ks_test(df$prob_over_recal, df$actual_over)
+    al("- KS statistic: ", formatC(ks$ks_stat, digits = 4, format = "f"))
+    al("- p-value: ", formatC(ks$p_value, digits = 6, format = "f"))
+    al("- n_hit=", ks$n_hit, " n_miss=", ks$n_miss)
+    pass_fail[["Test 11 KS"]] <- if (ks$p_value < 0.05) {
+      paste0("SIGNIFICANT (D=", formatC(ks$ks_stat, digits = 4, format = "f"), ") — model discriminates")
+    } else {
+      paste0("NOT SIGNIFICANT (p=", formatC(ks$p_value, digits = 4, format = "f"), ")")
+    }
+  } else {
+    al("*Skipped*")
+    pass_fail[["Test 11 KS"]] <- "SKIPPED"
+  }
+  al("")
+
+  cat("\n--- Test 12: Shapiro-Wilk Residuals ---\n")
+  al("### Test 12: Shapiro-Wilk Residual Normality")
+  al("")
+  if (exists("metric_shapiro_residuals", mode = "function") && nrow(df) >= 50) {
+    sw <- metric_shapiro_residuals(df$prob_over_recal, df$actual_over)
+    al("- W statistic: ", formatC(sw$w_stat, digits = 4, format = "f"))
+    al("- p-value: ", formatC(sw$p_value, digits = 6, format = "f"))
+    al("- n=", sw$n, " sample_used=", sw$sample_used)
+    pass_fail[["Test 12 Shapiro"]] <- paste0("W=", formatC(sw$w_stat, digits = 4, format = "f"),
+                                              " p=", formatC(sw$p_value, digits = 4, format = "f"))
+  } else {
+    al("*Skipped*")
+    pass_fail[["Test 12 Shapiro"]] <- "SKIPPED"
+  }
+  al("")
+
+  cat("\n--- Test 13: Levene's Test ---\n")
+  al("### Test 13: Levene's Test (Variance Homogeneity Across Stats)")
+  al("")
+  if (exists("metric_levene_test", mode = "function") && nrow(df) >= 50 &&
+      "stat" %in% names(df)) {
+    resid <- df$prob_over_recal - df$actual_over
+    lev <- metric_levene_test(resid, df$stat)
+    al("- F statistic: ", formatC(lev$f_stat, digits = 4, format = "f"))
+    al("- p-value: ", formatC(lev$p_value, digits = 6, format = "f"))
+    al("- df1=", lev$df1, " df2=", lev$df2)
+    for (gn in names(lev$group_variances)) {
+      al("  - ", gn, " variance: ", formatC(lev$group_variances[[gn]], digits = 6, format = "f"))
+    }
+    pass_fail[["Test 13 Levene"]] <- if (lev$p_value < 0.05) {
+      "SIGNIFICANT — heterogeneous variance"
+    } else {
+      "NOT SIGNIFICANT — homogeneous variance"
+    }
+  } else {
+    al("*Skipped*")
+    pass_fail[["Test 13 Levene"]] <- "SKIPPED"
+  }
+  al("")
+
+  cat("\n--- Test 14: McNemar (raw vs calibrated) ---\n")
+  al("### Test 14: McNemar Test (Raw vs Calibrated Model)")
+  al("")
+  if (exists("metric_mcnemar", mode = "function") && nrow(df) >= 50 &&
+      all(c("prob_over", "prob_over_recal") %in% names(df))) {
+    mc <- metric_mcnemar(df$prob_over, df$prob_over_recal, df$actual_over)
+    al("- Chi-squared: ", formatC(mc$chi2, digits = 4, format = "f"))
+    al("- p-value: ", formatC(mc$p_value, digits = 6, format = "f"))
+    al("- Before accuracy: ", formatC(mc$before_accuracy, digits = 4, format = "f"))
+    al("- After accuracy: ", formatC(mc$after_accuracy, digits = 4, format = "f"))
+    pass_fail[["Test 14 McNemar"]] <- if (mc$p_value < 0.05) {
+      paste0("SIGNIFICANT (after=", formatC(mc$after_accuracy, digits = 3, format = "f"), ")")
+    } else {
+      "NOT SIGNIFICANT — calibration neutral"
+    }
+  } else {
+    al("*Skipped: columns prob_over/prob_over_recal not available*")
+    pass_fail[["Test 14 McNemar"]] <- "SKIPPED"
+  }
+  al("")
+
+  cat("\n--- Test 15: Stratified K-fold CV ---\n")
+  al("### Test 15: Stratified 5-Fold CV (Model vs Market Brier)")
+  al("")
+  if (exists("create_stratified_stat_folds", mode = "function") && nrow(df) >= 100) {
+    folds <- create_stratified_stat_folds(df, stat_col = "stat",
+                                           date_col = "game_date", k = 5L)
+    fold_results <- numeric(length(folds))
+    for (fi in seq_along(folds)) {
+      test_idx <- folds[[fi]]$test_idx
+      test_bt <- df[test_idx, ]
+      model_brier <- mean((test_bt$prob_over_recal - test_bt$actual_over)^2, na.rm = TRUE)
+      market_brier <- mean((test_bt$market_prob_over - test_bt$actual_over)^2, na.rm = TRUE)
+      fold_results[fi] <- model_brier - market_brier
+      al("- Fold ", fi, ": model-market Brier diff = ",
+         formatC(fold_results[fi], digits = 6, format = "f"),
+         " (n=", length(test_idx), ")")
+    }
+    avg_diff <- mean(fold_results)
+    al("- **Average diff**: ", formatC(avg_diff, digits = 6, format = "f"))
+    al("- Model better in ", sum(fold_results < 0), "/", length(folds), " folds")
+    pass_fail[["Test 15 Strat-CV"]] <- paste0("Avg diff=", formatC(avg_diff, digits = 6, format = "f"),
+                                               " (", sum(fold_results < 0), "/", length(folds), " folds model wins)")
+  } else {
+    al("*Skipped*")
+    pass_fail[["Test 15 Strat-CV"]] <- "SKIPPED"
   }
   al("")
   cat("\n")
