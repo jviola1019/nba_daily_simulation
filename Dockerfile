@@ -48,13 +48,14 @@ RUN mkdir -p data/cache data/snapshots output run_logs \
              calibration/calibration_models/gating
 
 ## Install R package dependencies explicitly — hard-fails build if any package is missing.
-## install_deps.R uses install_if_missing() which swallows errors silently; this does not.
+## Full list derived from grep of all library()/require()/requireNamespace() calls in R/ and scripts/.
 RUN Rscript -e " \
   pkgs <- c( \
-    'dplyr','tidyr','purrr','tibble','lubridate', \
-    'MASS','mvtnorm','Matrix', \
-    'jsonlite','httr','httr2', \
-    'gt','testthat','remotes','rvest','xml2' \
+    'dplyr','tidyr','purrr','tibble','lubridate','readr', \
+    'MASS','mvtnorm','Matrix','mgcv', \
+    'jsonlite','httr','httr2','xml2','rvest', \
+    'httpuv','later','digest', \
+    'gt','testthat','remotes' \
   ); \
   install.packages(pkgs); \
   missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly=TRUE)]; \
