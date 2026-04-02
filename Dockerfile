@@ -47,8 +47,29 @@ COPY . .
 RUN mkdir -p data/cache data/snapshots output run_logs \
              calibration/calibration_models/gating
 
-## Install R package dependencies
-RUN Rscript R/install_deps.R
+## Install R package dependencies explicitly — hard-fails build if any package is missing.
+## install_deps.R uses install_if_missing() which swallows errors silently; this does not.
+RUN Rscript -e " \
+  pkgs <- c( \
+    'dplyr','tidyr','purrr','tibble','lubridate', \
+    'MASS','mvtnorm','Matrix', \
+    'jsonlite','httr','httr2', \
+    'gt','testthat','remotes','rvest','xml2' \
+  ); \
+  install.packages(pkgs); \
+  missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly=TRUE)]; \
+  if (length(missing) > 0) stop('Failed to install: ', paste(missing, collapse=', ')) \
+"
+
+## hoopR install (best-effort; falls back to BallDontLie/cache if unavailable)
+RUN Rscript -e " \
+  tryCatch({ \
+    install.packages('hoopR'); \
+    if (!requireNamespace('hoopR', quietly=TRUE)) { \
+      remotes::install_github('sportsdataverse/hoopR', upgrade='never') \
+    } \
+  }, error = function(e) message('hoopR unavailable, will use fallback provider: ', e\$message)) \
+"
 
 ## Site listens on 8080; bind to 0.0.0.0 for external access in container
 EXPOSE 8080
