@@ -1,0 +1,55 @@
+## =============================================================================
+## NBA Monte Carlo Site — Docker Image
+## =============================================================================
+## Builds a self-contained image that runs the always-on simulation site.
+##
+## Build:
+##   docker build -t nba-site .
+##
+## Run (requires ODDS_API_KEY in .env):
+##   docker run -p 8080:8080 --env-file .env nba-site
+##
+## Cloud (Railway / Render / Fly.io):
+##   Push this image or point to this Dockerfile directly.
+##   Set environment variables for API keys in the platform dashboard.
+##
+## Health check endpoint: GET /health
+## =============================================================================
+
+FROM rocker/r-ver:4.4.0
+
+## System libraries needed by R packages (curl, xml2, openssl, png/jpeg for gt)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libcurl4-openssl-dev \
+    libssl-dev \
+    libxml2-dev \
+    libfontconfig1-dev \
+    libharfbuzz-dev \
+    libfribidi-dev \
+    libfreetype6-dev \
+    libpng-dev \
+    libtiff5-dev \
+    libjpeg-dev \
+    curl \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+## Copy project files
+COPY . .
+
+## Create runtime directories (cache, output, logs)
+RUN mkdir -p data/cache data/snapshots output run_logs \
+             calibration/calibration_models/gating
+
+## Install R package dependencies
+RUN Rscript R/install_deps.R
+
+## Site listens on 8080; bind to 0.0.0.0 for external access in container
+EXPOSE 8080
+
+## Health check — /health returns {"ok":true} when site is serving snapshots
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s \
+  CMD curl -sf http://localhost:8080/health || exit 1
+
+CMD ["Rscript", "scripts/run_always_on_site.R", "--host=0.0.0.0", "--port=8080"]
