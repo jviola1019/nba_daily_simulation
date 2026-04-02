@@ -18,6 +18,11 @@
 
 FROM rocker/r-ver:4.4.0
 
+## Use Posit Package Manager binary mirror — pre-compiled packages, no source compilation.
+## Cuts install time from ~15min to ~2min, avoiding Railway's 10-min build timeout.
+RUN echo 'options(repos = c(CRAN = "https://packagemanager.posit.co/cran/__linux__/jammy/latest"))' \
+    >> /usr/local/lib/R/etc/Rprofile.site
+
 ## System libraries needed by R packages (curl, xml2, openssl, png/jpeg for gt)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libcurl4-openssl-dev \
