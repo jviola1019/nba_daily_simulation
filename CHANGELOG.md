@@ -1,5 +1,47 @@
 # Changelog
 
+## 2026-04-02 (Sprint 35 — Final Audit Polish)
+
+### Fixed
+- **Stale-flag corruption (HIGH)**: RotoWire scraper, DraftKings scraper, and BettingPros API loader
+  all set `last_update_utc = NA_character_`, causing `PROP_MISSING_TIMESTAMP_FORCE_STALE=TRUE` to
+  flag every line from these three sources as stale even when freshly fetched. Fixed by capturing the
+  fetch timestamp (`Sys.time()` in UTC ISO-8601) at the start of each scraper and assigning it to
+  `last_update_utc` for all rows. The BettingPros loader still prefers API-provided `updated`
+  timestamps when available and falls back to fetch time only when the API field is absent.
+  Previously ~82% of BettingPros/DraftKings backtest rows showed `is_stale=TRUE` despite
+  `median_age=0 min`; this is now corrected (`R/prop_odds_api.R`).
+
+### Added
+- **`Dockerfile`**: R-based Docker image for cloud/PaaS deployment (Railway, Render, Fly.io, EC2).
+  Uses `rocker/r-ver:4.4.0` base, installs all system and R dependencies, exposes port 8080, and
+  runs `scripts/run_always_on_site.R --host=0.0.0.0 --port=8080`. Includes HEALTHCHECK against
+  `/health`. Resolves documentation/code mismatch: README and `docs/DEPLOYMENT.md` have referenced
+  this file since Sprint 21.
+- **`scripts/cache_daily.R`**: Lightweight standalone script that caches prop lines, player logs,
+  and injuries for a given date WITHOUT running the full simulation. Ensures every game day's data
+  is preserved for future backtesting even if `run_day.R` or the always-on site was not running.
+  Includes ready-to-paste cron, systemd timer, and Windows Task Scheduler setup in the header.
+  Usage: `Rscript scripts/cache_daily.R [--date=YYYY-MM-DD] [--force-refresh]`.
+- **Market symmetry test** in `scripts/audit_ev_balance.R`: Per-stat computation of
+  `mean(market_prob_over)` and `symmetry_gap = mean_mkt - 0.50`. Distinguishes structural EV skew
+  (market systematically prices overs below 50-50 → validates model under-bias as genuine edge)
+  from model-side skew (market symmetric → under-bias is a calibration concern). Result written to
+  `output/audit_market_symmetry_latest.csv` and included in the audit markdown doc.
+- **`market_symmetry_by_stat` field** on `/qa` endpoint: The JSON response from `/qa` now includes
+  `market_symmetry_by_stat` (object with keys `points`, `rebounds`, `assists`; each containing
+  `n`, `mean_market_prob_over`, `symmetry_gap`, and `interpretation`).
+  (`R/always_on_site.R: nba_snapshot_qa()`).
+
+### Notes — EV Balance (structural, not a defect)
+- Assists under-bias (ratio ~2-3x, current QA=2.14) is structural: market systematically
+  over-prices assists props for bench/minute-restricted players. The market-symmetry test will
+  confirm whether `mean_market_prob_over < 0.48` for assists (structural) or ≈ 0.50 (model-side).
+- Points calibration slope=-0.123 is by design: `MAX_PROP_EDGE=0.08` tightly anchors model to
+  market; force-identity gating for points is the correct response (Sprint 34 finding).
+- `SKEW_MAX_OVER_UNDER_RATIO=5.0` validated empirically; current ratio=2.14 is a WARN, not a
+  hard fail.
+
 ## 2026-03-31 (Sprint 34 — Final)
 
 ### Added

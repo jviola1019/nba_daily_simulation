@@ -194,12 +194,40 @@ team_df <- team_rows %>%
     .groups = "drop"
   )
 
+## ---- 5. Market symmetry test -------------------------------------------------
+## Tests whether market implied probabilities are centred at 0.50 per stat.
+## This distinguishes structural from model-side EV skew:
+##   symmetry_gap < -0.02 → market prices overs as less likely (structural under-bias)
+##   symmetry_gap ≈  0    → market is symmetric; model under-bias is calibration issue
+##   symmetry_gap > +0.02 → market prices overs as more likely (structural over-bias)
+mkt_sym <- props %>%
+  group_by(stat) %>%
+  summarise(
+    n                   = n(),
+    mean_market_prob_over = mean(market_prob_over, na.rm = TRUE),
+    mean_actual_over    = mean(actual_over, na.rm = TRUE),
+    symmetry_gap        = round(mean(market_prob_over, na.rm = TRUE) - 0.50, 4),
+    interpretation      = dplyr::case_when(
+      mean(market_prob_over, na.rm = TRUE) < 0.48 ~ "structural_under_bias",
+      mean(market_prob_over, na.rm = TRUE) > 0.52 ~ "structural_over_bias",
+      TRUE                                         ~ "market_symmetric"
+    ),
+    .groups = "drop"
+  )
+message("\nMarket Symmetry by Stat:")
+for (i in seq_len(nrow(mkt_sym))) {
+  r <- mkt_sym[i, ]
+  message(sprintf("  %s: mean_mkt_prob_over=%.4f  symmetry_gap=%+.4f  -> %s",
+                  r$stat, r$mean_market_prob_over, r$symmetry_gap, r$interpretation))
+}
+
 ## ---- Write CSVs --------------------------------------------------------------
 if (!dir.exists("output")) dir.create("output", recursive = TRUE)
 write.csv(ev_split, "output/audit_ev_side_split_latest.csv", row.names = FALSE)
 write.csv(tier_df,  "output/audit_model_tiers_latest.csv",   row.names = FALSE)
 write.csv(cal_df,   "output/audit_calibration_slope_latest.csv", row.names = FALSE)
 write.csv(team_df,  "output/audit_team_markets_latest.csv",   row.names = FALSE)
+write.csv(mkt_sym,  "output/audit_market_symmetry_latest.csv", row.names = FALSE)
 message("Audit CSVs written to output/")
 
 ## ---- Write audit doc ---------------------------------------------------------
@@ -278,6 +306,21 @@ for (i in seq_len(nrow(cal_df))) {
   lines_out <- c(lines_out, sprintf(
     "- `%s/%s`: slope=%s  intercept=%s",
     r$stat, r$tier, fmt_r(r$slope, 3), fmt_r(r$intercept, 3)))
+}
+
+lines_out <- c(lines_out, "",
+  "## Market Symmetry by Stat",
+  "Source: `output/audit_market_symmetry_latest.csv`",
+  "Tests whether market implied P(over) is centred at 0.50.",
+  "symmetry_gap < -0.02 = market prices overs as < 50-50 (validates model under-bias).",
+  "symmetry_gap ≈ 0     = market symmetric; model under-bias is a calibration concern.",
+  "")
+for (i in seq_len(nrow(mkt_sym))) {
+  r <- mkt_sym[i, ]
+  lines_out <- c(lines_out, sprintf(
+    "- `%s` (n=%d): mean_mkt_prob_over=%s  symmetry_gap=%s  -> %s",
+    r$stat, r$n, fmt_r(r$mean_market_prob_over, 4), fmt_r(r$symmetry_gap, 4),
+    r$interpretation))
 }
 
 writeLines(lines_out, doc_path)

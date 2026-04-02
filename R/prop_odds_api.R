@@ -2309,6 +2309,8 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
                                        events = NULL) {
   date <- as.Date(date)
   if (is.null(html_text) || !nzchar(as.character(html_text))) return(NULL)
+  ## Capture scrape time once for all rows (RotoWire HTML has no per-row timestamps)
+  .fetch_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   stat_map <- c(
     "pts" = "points",
@@ -2475,7 +2477,7 @@ load_team_markets_multi_source <- function(date = Sys.Date(),
           bookmaker = unname(book_map[[book]]),
           source = "rotowire_scrape",
           player_id = NA_character_,
-          last_update_utc = NA_character_
+          last_update_utc = .fetch_utc
         )
 
       event_mapped <- event_mapped + sum(sub$.mapped_event, na.rm = TRUE)
@@ -2549,6 +2551,8 @@ scrape_prop_lines_rotowire <- function(date = Sys.Date(),
 
 scrape_prop_lines_dk <- function(date = Sys.Date()) {
   date <- as.Date(date)
+  ## Capture scrape time once for all rows (DK API has no per-row update timestamps)
+  .fetch_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   if (!requireNamespace("httr", quietly = TRUE) ||
       !requireNamespace("jsonlite", quietly = TRUE)) {
@@ -2661,7 +2665,7 @@ scrape_prop_lines_dk <- function(date = Sys.Date()) {
             odds_over = suppressWarnings(as.numeric(over_price)),
             odds_under = suppressWarnings(as.numeric(under_price)),
             bookmaker = "draftkings",
-            last_update_utc = NA_character_,
+            last_update_utc = .fetch_utc,
             source = "dk_scrape"
           )
         }
@@ -3422,7 +3426,8 @@ load_prop_odds_from_odds_api_archive <- function(date = Sys.Date(),
 
       update_candidates <- .bettingpros_to_iso_utc(c(o_row$updated[[1]], u_row$updated[[1]]))
       update_candidates <- update_candidates[!is.na(update_candidates) & nzchar(update_candidates)]
-      last_update_utc <- NA_character_
+      ## Default to fetch time so is_stale reflects actual line age, not missing-timestamp state
+      last_update_utc <- .fetch_utc
       if (length(update_candidates) > 0) {
         upd_ts <- suppressWarnings(as.POSIXct(update_candidates, tz = "UTC", format = "%Y-%m-%dT%H:%M:%SZ"))
         upd_ts <- upd_ts[!is.na(upd_ts)]
@@ -3478,6 +3483,8 @@ load_prop_odds_from_bettingpros <- function(date = Sys.Date(),
   if (is.na(timeout_sec) || !is.finite(timeout_sec) || timeout_sec <= 0) timeout_sec <- 45
   if (is.na(request_delay_sec) || !is.finite(request_delay_sec) || request_delay_sec < 0) request_delay_sec <- 0
   if (is.na(max_pages_per_market) || max_pages_per_market < 1L) max_pages_per_market <- 40L
+  ## Capture fetch time as fallback when API does not provide per-row update timestamps
+  .fetch_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   key <- as.character(api_key %||% .bettingpros_resolve_api_key(date = d))
   if (!nzchar(key) || is.na(key)) return(NULL)

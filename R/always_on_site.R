@@ -1073,11 +1073,26 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     checks <- .check_ev_skew(props, "props", checks)
   }
 
+  ## Sprint 35: Market symmetry diagnostics — per-stat mean market P(over).
+  ## symmetry_gap < -0.02 validates model under-bias as structural (market under-prices overs).
+  ## symmetry_gap ≈ 0 means market is symmetric; model under-bias is a calibration concern.
+  .mkt_sym_stats <- c("points", "rebounds", "assists")
+  market_symmetry_by_stat <- lapply(stats::setNames(.mkt_sym_stats, .mkt_sym_stats), function(s) {
+    sub <- props %>%
+      dplyr::filter(tolower(as.character(stat_type %||% stat)) == s)
+    mkt <- suppressWarnings(as.numeric(sub$market_prob %||% sub$market_prob_over))
+    mean_mkt <- if (length(mkt) > 0) round(mean(mkt, na.rm = TRUE), 4) else NA_real_
+    gap <- if (!is.na(mean_mkt)) round(mean_mkt - 0.50, 4) else NA_real_
+    interp <- if (is.na(gap)) "insufficient_data" else if (gap < -0.02) "structural_under_bias" else if (gap > 0.02) "structural_over_bias" else "market_symmetric"
+    list(n = nrow(sub), mean_market_prob_over = mean_mkt, symmetry_gap = gap, interpretation = interp)
+  })
+
   failures <- checks %>% filter(status != "PASS", severity == "critical")
   list(
     ok = nrow(failures) == 0,
     checks = checks,
-    failures = as.character(failures$check %||% character())
+    failures = as.character(failures$check %||% character()),
+    market_symmetry_by_stat = market_symmetry_by_stat
   )
 }
 
