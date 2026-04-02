@@ -1,7 +1,10 @@
 {
   "permissions": {
     "allow": [
-      "Bash(grep -rn \"^\\\\.parse_clock_seconds\\\\s*<-\\\\s*function\" /c/Users/jviol/Downloads/nba/R/*.R /c/Users/jviol/Downloads/nba/*.R)"
+      "Bash(grep -rn \"^\\\\.parse_clock_seconds\\\\s*<-\\\\s*function\" /c/Users/jviol/Downloads/nba/R/*.R /c/Users/jviol/Downloads/nba/*.R)",
+      "Edit",
+      "Write",
+      "Bash"
     ]
   },
   "hooks": {
