@@ -2509,6 +2509,13 @@ scrape_prop_lines_rotowire <- function(date = Sys.Date(),
                                        html_text = NULL) {
   date <- as.Date(date)
 
+  ## RotoWire always serves today's lines regardless of query date.
+  ## Skip the HTTP request entirely for historical dates — it always fails
+  ## with a date-mismatch warning and wastes ~17s per call.
+  if (is.null(html_text) && !is.na(date) && date < as.Date(Sys.Date())) {
+    return(NULL)
+  }
+
   if (is.null(html_text)) {
     if (!requireNamespace("httr", quietly = TRUE)) {
       log_warn("httr required for RotoWire scraping")
@@ -3351,6 +3358,11 @@ load_prop_odds_from_odds_api_archive <- function(date = Sys.Date(),
   if (!is.data.frame(events_tbl) || nrow(events_tbl) == 0) return(tibble())
   if (!is.data.frame(market_lookup) || nrow(market_lookup) == 0) return(tibble())
 
+  ## Fetch time used as timestamp fallback when BettingPros API omits updated field.
+  ## Must be defined here — this is a standalone function, not a closure over
+  ## load_prop_odds_from_bettingpros() where .fetch_utc was previously placed.
+  .fetch_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+
   market_key <- setNames(as.character(market_lookup$stat_type), as.character(market_lookup$market_id))
   rows <- list()
 
@@ -3859,7 +3871,15 @@ scrape_prop_lines <- function(book = "DraftKings",
   ## Only real sources allowed — no snapshot_archive
   real_sources <- c("bettingpros_scrape", "rotowire_scrape", "odds_api", "draftkings_scrape", "csv", "odds_api_archive", "prop_odds_api", "sportsdataio_api")
   source_order <- source_order[source_order %in% real_sources]
-  if (length(source_order) == 0) source_order <- c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
+  ## Historical dates: live scrapers (RotoWire/BettingPros/DK) always return today's
+  ## lines and fail with date-mismatch. Default to cache/csv only for past dates.
+  if (length(source_order) == 0) {
+    source_order <- if (is_historical) {
+      c("csv")
+    } else {
+      c("bettingpros_scrape", "rotowire_scrape", "draftkings_scrape", "odds_api", "csv")
+    }
+  }
   primary_source <- as.character(source_order[[1]])
 
   add_attempt <- function(source, status, rows = 0L, detail = NA_character_) {
