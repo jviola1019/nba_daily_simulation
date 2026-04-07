@@ -803,10 +803,18 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       coverage_tbl = as_tibble(policy$coverage_tbl %||% policy$coverage_by_game %||% tibble())
     ),
     coverage = list(
-      by_game = as_tibble(policy$coverage_tbl %||% policy$coverage_by_game %||% tibble()),
+      ## ID columns stripped at storage time — never serialised to any endpoint.
+      by_game = {
+        .cov_tbl <- as_tibble(policy$coverage_tbl %||% policy$coverage_by_game %||% tibble())
+        if (exists("nba_drop_id_columns", mode = "function") && nrow(.cov_tbl) > 0)
+          nba_drop_id_columns(.cov_tbl)
+        else
+          .cov_tbl
+      },
       pct = as.numeric(policy$coverage_pct %||% NA_real_),
       benchmark_pct = as.numeric(policy$benchmark_pct %||% NA_real_),
-      partial_game_ids = as.character(policy$partial_game_ids %||% character())
+      ## Count only — raw IDs never stored in snapshot or served over HTTP.
+      partial_game_count = length(as.character(policy$partial_game_ids %||% character()))
     ),
     recommendations = list(rows = recs),
     props = list(rows = props_rows),
@@ -1762,7 +1770,22 @@ nba_build_http_app <- function(output_dir = "output",
             benchmark_pct = snap$meta$benchmark_pct %||% NA_real_,
             partial_game_ids = character()
           )
-          return(nba_json_response(cov_data))
+          ## UI ID policy: strip game_id/event_id from by_game table and replace
+          ## partial_game_ids vector with a count — internal IDs must not appear
+          ## in any JSON endpoint per CLAUDE.md contract.
+          cov_safe <- cov_data
+          if (is.data.frame(cov_safe$by_game) && nrow(cov_safe$by_game) > 0) {
+            cov_safe$by_game <- if (exists("nba_drop_id_columns", mode = "function")) {
+              nba_drop_id_columns(cov_safe$by_game)
+            } else {
+              cov_safe$by_game[, setdiff(names(cov_safe$by_game),
+                grep("(^|_)(game|event|player|team)_id$", names(cov_safe$by_game),
+                     value = TRUE, ignore.case = TRUE)), drop = FALSE]
+            }
+          }
+          cov_safe$partial_game_count <- length(cov_data$partial_game_ids %||% character())
+          cov_safe$partial_game_ids   <- NULL
+          return(nba_json_response(cov_safe))
         }
       }
 
