@@ -1312,22 +1312,26 @@ nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "Ameri
   }, add = TRUE)
   if (nzchar(tz)) Sys.setenv(TZ = tz)
 
-  out <- tryCatch(
-    system2(rscript_bin, args = args, stdout = TRUE, stderr = TRUE),
-    error = function(e) structure(as.character(conditionMessage(e)), status = 1L)
-  )
-  status <- attr(out, "status")
+  ## stdout="" / stderr="" streams output directly to the parent process in
+  ## real time so Railway logs show exactly where run_day.R is when it hangs.
+  ## Previously stdout=TRUE buffered everything and we saw nothing on timeout.
+  status <- tryCatch({
+    system2(rscript_bin, args = args, stdout = "", stderr = "")
+  }, error = function(e) {
+    message("[always_on] system2 error: ", conditionMessage(e))
+    1L
+  })
   if (is.null(status)) status <- 0L
   ## timeout(1) exits with status 124 when the process is killed
   timed_out <- as.integer(status) == 124L
   if (timed_out) {
-    message(sprintf("[always_on] run_day.R subprocess timed out after %ds", timeout_sec))
+    message(sprintf("[always_on] run_day.R subprocess timed out after %ds — see above for last output", timeout_sec))
   }
   list(
     ok        = as.integer(status) == 0L,
     status    = as.integer(status),
     timed_out = timed_out,
-    log_tail  = paste(utils::tail(out, 20), collapse = "\n")
+    log_tail  = ""   ## real-time streaming; nothing buffered to return
   )
 }
 
