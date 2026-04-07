@@ -1694,8 +1694,24 @@ safe_load_injuries <- function(date = Sys.Date(), force_refresh = FALSE) {
     if (!requireNamespace("jsonlite", quietly = TRUE)) {
       stop("jsonlite package required for Sleeper API")
     }
+    if (!requireNamespace("httr", quietly = TRUE)) {
+      stop("httr package required for Sleeper API timeout support")
+    }
     log_info("Fetching Sleeper NBA injury data")
-    raw_json <- jsonlite::fromJSON(SLEEPER_PLAYERS_URL, simplifyVector = FALSE)
+    ## Use httr::GET with explicit timeout — jsonlite::fromJSON(url) has no
+    ## timeout and hangs indefinitely on slow networks (same bug as ESPN scraper).
+    .sleeper_timeout <- suppressWarnings(as.integer(
+      Sys.getenv("SLEEPER_API_TIMEOUT_SEC", unset = "30")
+    ))
+    if (is.na(.sleeper_timeout) || .sleeper_timeout < 1L) .sleeper_timeout <- 30L
+    .sleeper_resp <- httr::GET(SLEEPER_PLAYERS_URL, httr::timeout(.sleeper_timeout))
+    if (httr::http_error(.sleeper_resp)) {
+      stop("Sleeper API returned HTTP ", httr::status_code(.sleeper_resp))
+    }
+    raw_json <- jsonlite::fromJSON(
+      httr::content(.sleeper_resp, as = "text", encoding = "UTF-8"),
+      simplifyVector = FALSE
+    )
 
     ## Parse player injury statuses
     injury_rows <- list()
