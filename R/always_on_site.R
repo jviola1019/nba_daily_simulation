@@ -1293,6 +1293,19 @@ nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "Ameri
   if (!file.exists(rscript_bin)) rscript_bin <- "Rscript"
   args <- c(run_day_script, as.character(as.Date(run_date)))
 
+  ## On Linux/Mac wrap with the system `timeout` command so a hung network call
+  ## (hoopR CDN, ESPN, Sleeper) can't block the process forever.
+  ## SUBPROCESS_TIMEOUT_SEC env var overrides; default 600s (10 min).
+  timeout_sec <- suppressWarnings(as.integer(
+    Sys.getenv("SUBPROCESS_TIMEOUT_SEC", unset = "600")
+  ))
+  if (.Platform$OS.type != "windows" &&
+      !is.na(timeout_sec) && timeout_sec > 0 &&
+      nzchar(Sys.which("timeout"))) {
+    args       <- c(as.character(timeout_sec), rscript_bin, args)
+    rscript_bin <- "timeout"
+  }
+
   old_tz <- Sys.getenv("TZ", unset = "")
   on.exit({
     if (nzchar(old_tz)) Sys.setenv(TZ = old_tz) else Sys.unsetenv("TZ")
@@ -1305,10 +1318,16 @@ nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "Ameri
   )
   status <- attr(out, "status")
   if (is.null(status)) status <- 0L
+  ## timeout(1) exits with status 124 when the process is killed
+  timed_out <- as.integer(status) == 124L
+  if (timed_out) {
+    message(sprintf("[always_on] run_day.R subprocess timed out after %ds", timeout_sec))
+  }
   list(
-    ok = as.integer(status) == 0L,
-    status = as.integer(status),
-    log_tail = paste(utils::tail(out, 20), collapse = "\n")
+    ok        = as.integer(status) == 0L,
+    status    = as.integer(status),
+    timed_out = timed_out,
+    log_tail  = paste(utils::tail(out, 20), collapse = "\n")
   )
 }
 

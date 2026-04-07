@@ -83,4 +83,7 @@ HEALTHCHECK --interval=30s --timeout=15s --start-period=300s \
 
 ## Shell form (not JSON array) so $PORT expands at container start.
 ## Railway injects PORT dynamically; the app reads it via Sys.getenv("PORT").
-CMD Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=${PORT:-8080}
+## --skip-prime: don't block startup on a full simulation. The scheduler fires
+## its first update after UPDATE_INTERVAL_PREGAME seconds (default 300s).
+## This keeps the server immediately reachable so Railway's health check passes.
+CMD Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=${PORT:-8080} --skip-prime
