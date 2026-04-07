@@ -50,7 +50,10 @@ if (!requireNamespace("later", quietly = TRUE)) {
 }
 
 host <- .flag_value("host", Sys.getenv("ALWAYS_ON_HOST", unset = "127.0.0.1"))
-port <- suppressWarnings(as.integer(.flag_value("port", Sys.getenv("ALWAYS_ON_PORT", unset = "8080"))))
+## Railway (and other PaaS) injects PORT dynamically — read it first, then
+## ALWAYS_ON_PORT for self-hosted, then fall back to 8080.
+port <- suppressWarnings(as.integer(.flag_value("port",
+  Sys.getenv("PORT", Sys.getenv("ALWAYS_ON_PORT", unset = "8080")))))
 if (is.na(port) || port < 1 || port > 65535) stop("Invalid --port value.")
 
 run_day_script <- .flag_value("run_day_script", Sys.getenv("RUN_DAY_SCRIPT", unset = "run_day.R"))
@@ -93,14 +96,25 @@ refresh_once <- function() {
   )
 }
 
+## Defer prime so the HTTP server starts first.
+## httpuv::runServer() drives the later event loop — the callback runs
+## after the server is already accepting connections.  This lets Railway's
+## health check receive a 200 immediately rather than timing out waiting
+## for a full simulation to finish before the port is open.
 if (!skip_prime) {
-  cat("Priming initial snapshot...\n")
-  prime <- refresh_once()
-  cat(sprintf("  Prime result: ok=%s qa_ok=%s published=%s message=%s\n",
-              as.character(isTRUE(prime$ok)),
-              as.character(isTRUE(prime$qa_ok)),
-              as.character(isTRUE(prime$published)),
-              as.character(prime$message %||% "")))
+  later::later(function() {
+    cat("Priming initial snapshot (deferred)...\n")
+    prime <- tryCatch(refresh_once(), error = function(e) {
+      list(ok = FALSE, qa_ok = FALSE, published = FALSE,
+           message = conditionMessage(e))
+    })
+    cat(sprintf("  Prime result: ok=%s qa_ok=%s published=%s message=%s\n",
+                as.character(isTRUE(prime$ok)),
+                as.character(isTRUE(prime$qa_ok)),
+                as.character(isTRUE(prime$published)),
+                as.character(prime$message %||% "")))
+  }, delay = 0.5)
+  cat("Initial prime deferred — server will accept connections immediately.\n")
 } else {
   cat("Skipping initial prime; serving current latest snapshot files.\n")
 }

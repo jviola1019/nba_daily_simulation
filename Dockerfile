@@ -75,8 +75,12 @@ RUN Rscript -e " \
 ## Site listens on 8080; bind to 0.0.0.0 for external access in container
 EXPOSE 8080
 
-## Health check — /health returns {"ok":true} when site is serving snapshots
-HEALTHCHECK --interval=30s --timeout=10s --start-period=90s \
-  CMD curl -sf http://localhost:8080/health || exit 1
+## Health check — /health returns {"ok":true} when site is serving snapshots.
+## start-period=300s covers cold-start R package loading + first simulation.
+## Uses $PORT so the check targets the same port the app binds to.
+HEALTHCHECK --interval=30s --timeout=15s --start-period=300s \
+  CMD curl -sf http://localhost:${PORT:-8080}/health || exit 1
 
-CMD ["Rscript", "scripts/run_always_on_site.R", "--host=0.0.0.0", "--port=8080"]
+## Shell form (not JSON array) so $PORT expands at container start.
+## Railway injects PORT dynamically; the app reads it via Sys.getenv("PORT").
+CMD Rscript scripts/run_always_on_site.R --host=0.0.0.0 --port=${PORT:-8080}
