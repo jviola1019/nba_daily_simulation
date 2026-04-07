@@ -13,8 +13,12 @@ output/
 artifacts/
 run_logs/
 
-# Cache (regenerated)
-data/cache/
+# Cache (regenerated at runtime — excluded by default)
+# Exception: prop_lines_*.rds are committed to seed Railway with historical data
+data/cache/player_box_*.rds
+data/cache/injuries_*.rds
+data/cache/odds_api/
+data/cache/espn_events_*.rds
 data/snapshots/
 data/props/prop_lines.csv
 data/props/prop_lines_*.csv
