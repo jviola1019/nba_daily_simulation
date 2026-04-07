@@ -25,10 +25,19 @@ espn_nba_scoreboard <- function(date = Sys.Date()) {
   )
 
   resp <- tryCatch({
-    if (!requireNamespace("jsonlite", quietly = TRUE)) {
-      stop("jsonlite required for ESPN API")
+    if (!requireNamespace("httr", quietly = TRUE)) {
+      stop("httr required for ESPN API")
     }
-    jsonlite::fromJSON(url, simplifyVector = FALSE)
+    ## Use httr::GET with explicit timeout — jsonlite::fromJSON(url) has infinite
+    ## timeout and hangs indefinitely on slow/unreachable networks (Railway cold start).
+    timeout_sec <- suppressWarnings(as.integer(
+      Sys.getenv("ESPN_API_TIMEOUT_SEC", unset = "20")
+    ))
+    if (is.na(timeout_sec) || timeout_sec < 1L) timeout_sec <- 20L
+    r <- httr::GET(url, httr::timeout(timeout_sec))
+    if (httr::http_error(r)) stop("ESPN API returned HTTP ", httr::status_code(r))
+    jsonlite::fromJSON(httr::content(r, as = "text", encoding = "UTF-8"),
+                       simplifyVector = FALSE)
   }, error = function(e) {
     NULL
   })
