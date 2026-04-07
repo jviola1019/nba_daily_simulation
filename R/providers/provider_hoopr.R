@@ -28,6 +28,16 @@ suppressPackageStartupMessages({
   end_date <- as.Date(end_date)
   seasons <- seq(.hoopr_season_from_date(start_date), .hoopr_season_from_date(end_date))
 
+  ## hoopR downloads from sportsdataverse CDN — set a global httr timeout so a
+  ## slow CDN on a fresh container (Railway cold start) can't hang indefinitely.
+  hoopr_timeout_sec <- suppressWarnings(as.integer(
+    Sys.getenv("HOOPR_FETCH_TIMEOUT_SEC", unset = "120")
+  ))
+  if (is.na(hoopr_timeout_sec) || hoopr_timeout_sec < 1L) hoopr_timeout_sec <- 120L
+  old_cfg <- httr::config()
+  httr::set_config(httr::timeout(hoopr_timeout_sec), override = FALSE)
+  on.exit(httr::reset_config(), add = TRUE)
+
   logs <- lapply(seasons, function(s) {
     raw <- hoopR::load_nba_player_box(seasons = s)
     if (is.null(raw) || nrow(raw) == 0) return(NULL)
@@ -74,6 +84,12 @@ suppressPackageStartupMessages({
   }
   date <- as.Date(date)
   season <- .hoopr_season_from_date(date)
+  hoopr_timeout_sec <- suppressWarnings(as.integer(
+    Sys.getenv("HOOPR_FETCH_TIMEOUT_SEC", unset = "120")
+  ))
+  if (is.na(hoopr_timeout_sec) || hoopr_timeout_sec < 1L) hoopr_timeout_sec <- 120L
+  httr::set_config(httr::timeout(hoopr_timeout_sec), override = FALSE)
+  on.exit(httr::reset_config(), add = TRUE)
   raw <- hoopR::load_nba_schedule(seasons = season)
   if (is.null(raw) || nrow(raw) == 0) return(NULL)
 
