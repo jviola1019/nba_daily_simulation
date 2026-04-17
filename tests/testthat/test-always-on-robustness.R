@@ -181,3 +181,47 @@ test_that("as.Date(NULL) date resolution guard works correctly", {
   expect_false(is.na(target_date4),
     info = "Invalid date string must fall back, not crash")
 })
+
+test_that(".is_subprocess_running enforces SUBPROCESS_TIMEOUT_SEC", {
+  skip_if_not(exists(".is_subprocess_running", mode = "function"))
+  skip_if_not(exists(".run_day_subprocess"))
+  skip_if_not(exists(".subprocess_timeout_sec", mode = "function"))
+
+  ## Arrange: create a lock + fake started_at that exceeds the timeout budget.
+  tmp_lock <- tempfile(pattern = "run_day_lock_", fileext = ".lock")
+  writeLines("12345678", tmp_lock)
+  prior_lock <- .run_day_subprocess$lock_file
+  prior_started <- .run_day_subprocess$started_at
+  prior_pid <- .run_day_subprocess$pid
+  on.exit({
+    .run_day_subprocess$lock_file <- prior_lock
+    .run_day_subprocess$started_at <- prior_started
+    .run_day_subprocess$pid <- prior_pid
+    if (file.exists(tmp_lock)) unlink(tmp_lock)
+  }, add = TRUE)
+
+  .run_day_subprocess$lock_file <- tmp_lock
+  .run_day_subprocess$pid <- NA_integer_        # no real pid to actually kill
+  .run_day_subprocess$started_at <- Sys.time() - (.subprocess_timeout_sec() + 5)
+
+  ## Act: liveness check should trip the timeout branch.
+  res <- suppressMessages(.is_subprocess_running())
+
+  ## Assert: returns FALSE, clears lock, clears started_at.
+  expect_false(isTRUE(res),
+    info = "Over-budget subprocess should not be reported as running")
+  expect_false(file.exists(tmp_lock),
+    info = "Lock file should be removed when timeout fires")
+  expect_null(.run_day_subprocess$started_at,
+    info = "started_at must be cleared after timeout kill")
+})
+
+test_that("SUBPROCESS_TIMEOUT_SEC default is honoured", {
+  skip_if_not(exists(".subprocess_timeout_sec", mode = "function"))
+  if (exists("SUBPROCESS_TIMEOUT_SEC", envir = globalenv(), inherits = FALSE)) {
+    expect_equal(.subprocess_timeout_sec(),
+                 as.integer(get("SUBPROCESS_TIMEOUT_SEC", envir = globalenv())))
+  } else {
+    expect_equal(.subprocess_timeout_sec(), 600L)
+  }
+})

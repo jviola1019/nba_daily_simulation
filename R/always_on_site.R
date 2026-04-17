@@ -1297,13 +1297,72 @@ nba_load_snapshot_bundle <- function(output_dir = "output") {
 .run_day_subprocess <- new.env(parent = emptyenv())
 .run_day_subprocess$started_at <- NULL
 .run_day_subprocess$log_file <- NULL
+.run_day_subprocess$pid <- NULL
 .run_day_subprocess$lock_file <- file.path("output", ".run_day.lock")
+
+.subprocess_timeout_sec <- function() {
+  if (exists("SUBPROCESS_TIMEOUT_SEC", envir = globalenv(), inherits = FALSE)) {
+    v <- suppressWarnings(as.integer(get("SUBPROCESS_TIMEOUT_SEC", envir = globalenv())))
+    if (length(v) == 1L && !is.na(v) && v > 0L) return(v)
+  }
+  env_v <- suppressWarnings(as.integer(Sys.getenv("SUBPROCESS_TIMEOUT_SEC", unset = "")))
+  if (length(env_v) == 1L && !is.na(env_v) && env_v > 0L) return(env_v)
+  600L
+}
+
+.kill_pid <- function(pid) {
+  if (is.null(pid) || !is.finite(suppressWarnings(as.integer(pid)))) return(invisible(FALSE))
+  pid <- as.integer(pid)
+  ok <- FALSE
+  if (.Platform$OS.type == "windows") {
+    ok <- tryCatch(
+      system2("taskkill", c("/F", "/PID", as.character(pid)),
+              stdout = FALSE, stderr = FALSE) == 0,
+      error = function(e) FALSE
+    )
+  } else {
+    if (requireNamespace("tools", quietly = TRUE) &&
+        exists("pskill", where = asNamespace("tools"), inherits = FALSE)) {
+      ok <- tryCatch({ tools::pskill(pid); TRUE }, error = function(e) FALSE)
+    }
+    if (!isTRUE(ok)) {
+      ok <- tryCatch(
+        system2("kill", c("-9", as.character(pid)),
+                stdout = FALSE, stderr = FALSE) == 0,
+        error = function(e) FALSE
+      )
+    }
+  }
+  invisible(isTRUE(ok))
+}
 
 .is_subprocess_running <- function() {
   lock <- .run_day_subprocess$lock_file
   if (!file.exists(lock)) return(FALSE)
+  timeout <- .subprocess_timeout_sec()
+
+  ## Hard timeout on started_at: kill the subprocess and clear lock.
+  if (!is.null(.run_day_subprocess$started_at)) {
+    elapsed <- as.numeric(difftime(Sys.time(), .run_day_subprocess$started_at, units = "secs"))
+    if (elapsed > timeout) {
+      pid <- .run_day_subprocess$pid
+      killed <- .kill_pid(pid)
+      message(sprintf(
+        "[always_on] subprocess exceeded SUBPROCESS_TIMEOUT_SEC (%.0fs > %ds) — %s pid=%s, clearing lock",
+        elapsed, timeout,
+        if (isTRUE(killed)) "killed" else "kill-failed-or-no-pid",
+        if (is.null(pid)) "<unknown>" else as.character(pid)
+      ))
+      unlink(lock)
+      .run_day_subprocess$started_at <- NULL
+      .run_day_subprocess$pid <- NULL
+      return(FALSE)
+    }
+  }
+
   lock_age <- as.numeric(difftime(Sys.time(), file.info(lock)$mtime, units = "secs"))
-  if (lock_age > 900) {
+  ## Fallback: no started_at recorded (crash recovery) — use lock-file mtime.
+  if (lock_age > max(timeout, 900)) {
     message(sprintf("[always_on] stale lock file (%.0fs old) — removing", lock_age))
     unlink(lock)
     return(FALSE)
@@ -1383,7 +1442,12 @@ nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "Ameri
   }
 
   .run_day_subprocess$started_at <- Sys.time()
-  message(sprintf("[always_on] launched run_day.R subprocess for %s — non-blocking", as.Date(run_date)))
+  .run_day_subprocess$pid <- suppressWarnings(as.integer(pid))
+  message(sprintf(
+    "[always_on] launched run_day.R subprocess for %s — non-blocking (pid=%s)",
+    as.Date(run_date),
+    if (is.null(.run_day_subprocess$pid) || is.na(.run_day_subprocess$pid)) "?" else as.character(.run_day_subprocess$pid)
+  ))
 
   list(ok = NA, status = NA_integer_, timed_out = FALSE, log_tail = "launched")
 }
