@@ -1076,11 +1076,16 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
   ## Sprint 35: Market symmetry diagnostics — per-stat mean market P(over).
   ## symmetry_gap < -0.02 validates model under-bias as structural (market under-prices overs).
   ## symmetry_gap ≈ 0 means market is symmetric; model under-bias is a calibration concern.
+  ## Resolve stat/market column names OUTSIDE the filter — dplyr data-masking
+  ## tries to resolve `stat_type` as a symbol before `%||%` runs and fails when
+  ## the column is missing (always_on snapshot props use `stat`, not `stat_type`).
+  .stat_col <- if ("stat_type" %in% names(props)) "stat_type" else if ("stat" %in% names(props)) "stat" else NA_character_
+  .mkt_col  <- if ("market_prob" %in% names(props)) "market_prob" else if ("market_prob_over" %in% names(props)) "market_prob_over" else NA_character_
   .mkt_sym_stats <- c("points", "rebounds", "assists")
   market_symmetry_by_stat <- lapply(stats::setNames(.mkt_sym_stats, .mkt_sym_stats), function(s) {
-    sub <- props %>%
-      dplyr::filter(tolower(as.character(stat_type %||% stat)) == s)
-    mkt <- suppressWarnings(as.numeric(sub$market_prob %||% sub$market_prob_over))
+    if (is.na(.stat_col)) return(list(n = 0L, mean_market_prob_over = NA_real_, symmetry_gap = NA_real_, interpretation = "insufficient_data"))
+    sub <- props[tolower(as.character(props[[.stat_col]])) == s, , drop = FALSE]
+    mkt <- if (!is.na(.mkt_col)) suppressWarnings(as.numeric(sub[[.mkt_col]])) else numeric(0)
     mean_mkt <- if (length(mkt) > 0) round(mean(mkt, na.rm = TRUE), 4) else NA_real_
     gap <- if (!is.na(mean_mkt)) round(mean_mkt - 0.50, 4) else NA_real_
     interp <- if (is.na(gap)) "insufficient_data" else if (gap < -0.02) "structural_under_bias" else if (gap > 0.02) "structural_over_bias" else "market_symmetric"
@@ -1288,51 +1293,99 @@ nba_load_snapshot_bundle <- function(output_dir = "output") {
   list(snapshot = snap, source = source)
 }
 
+## Global state for non-blocking subprocess tracking (lock-file based)
+.run_day_subprocess <- new.env(parent = emptyenv())
+.run_day_subprocess$started_at <- NULL
+.run_day_subprocess$log_file <- NULL
+.run_day_subprocess$lock_file <- file.path("output", ".run_day.lock")
+
+.is_subprocess_running <- function() {
+  lock <- .run_day_subprocess$lock_file
+  if (!file.exists(lock)) return(FALSE)
+  lock_age <- as.numeric(difftime(Sys.time(), file.info(lock)$mtime, units = "secs"))
+  if (lock_age > 900) {
+    message(sprintf("[always_on] stale lock file (%.0fs old) — removing", lock_age))
+    unlink(lock)
+    return(FALSE)
+  }
+  TRUE
+}
+
 nba_run_day_once <- function(run_date, run_day_script = "run_day.R", tz = "America/Chicago") {
+  lock <- .run_day_subprocess$lock_file
+
+  ## If a prior subprocess is still running (lock file exists), skip this tick.
+  if (.is_subprocess_running()) {
+    elapsed <- if (!is.null(.run_day_subprocess$started_at)) {
+      as.numeric(difftime(Sys.time(), .run_day_subprocess$started_at, units = "secs"))
+    } else 0
+    message(sprintf("[always_on] run_day.R subprocess still running (%.0fs elapsed) — skipping tick", elapsed))
+    return(list(ok = NA, status = NA_integer_, timed_out = FALSE, log_tail = "in_progress"))
+  }
+
+  ## Lock just disappeared — subprocess finished. Check if snapshot was updated.
+  if (!is.null(.run_day_subprocess$started_at)) {
+    elapsed <- as.numeric(difftime(Sys.time(), .run_day_subprocess$started_at, units = "secs"))
+    .run_day_subprocess$started_at <- NULL
+    snap_file <- file.path("output", "latest_snapshot.rds")
+    if (file.exists(snap_file)) {
+      snap_age <- as.numeric(difftime(Sys.time(), file.info(snap_file)$mtime, units = "secs"))
+      if (snap_age < elapsed + 30) {
+        message(sprintf("[always_on] subprocess completed in %.0fs — snapshot updated %.0fs ago", elapsed, snap_age))
+        return(list(ok = TRUE, status = 0L, timed_out = FALSE, log_tail = "completed"))
+      }
+    }
+    log_tail <- ""
+    lf <- .run_day_subprocess$log_file
+    if (!is.null(lf) && file.exists(lf)) {
+      log_tail <- paste(tail(readLines(lf, warn = FALSE), 5), collapse = "\n")
+    }
+    message(sprintf("[always_on] subprocess finished in %.0fs but no fresh snapshot found", elapsed))
+    return(list(ok = FALSE, status = 1L, timed_out = FALSE, log_tail = log_tail))
+  }
+
+  ## Launch new subprocess
   rscript_bin <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
   if (!file.exists(rscript_bin)) rscript_bin <- "Rscript"
-  args <- c(run_day_script, as.character(as.Date(run_date)))
 
-  ## On Linux/Mac wrap with the system `timeout` command so a hung network call
-  ## (hoopR CDN, ESPN, Sleeper) can't block the process forever.
-  ## SUBPROCESS_TIMEOUT_SEC env var overrides; default 600s (10 min).
-  timeout_sec <- suppressWarnings(as.integer(
-    Sys.getenv("SUBPROCESS_TIMEOUT_SEC", unset = "600")
-  ))
-  if (.Platform$OS.type != "windows" &&
-      !is.na(timeout_sec) && timeout_sec > 0 &&
-      nzchar(Sys.which("timeout"))) {
-    args       <- c(as.character(timeout_sec), rscript_bin, args)
-    rscript_bin <- "timeout"
-  }
+  log_file <- tempfile(pattern = "run_day_", fileext = ".log")
+  .run_day_subprocess$log_file <- log_file
+
+  ## Write lock file BEFORE launching so no race with scheduler
+  writeLines(as.character(Sys.getpid()), lock)
+
+  ## Build a wrapper that removes the lock on exit
+  abs_lock <- normalizePath(lock, winslash = "/", mustWork = FALSE)
+  abs_script <- normalizePath(run_day_script, winslash = "/", mustWork = FALSE)
+  wrapper <- tempfile(pattern = "run_day_wrap_", fileext = ".R")
+  writeLines(c(
+    sprintf("on.exit(unlink(%s))", deparse(abs_lock)),
+    sprintf("source(%s)", deparse(abs_script))
+  ), wrapper)
 
   old_tz <- Sys.getenv("TZ", unset = "")
-  on.exit({
-    if (nzchar(old_tz)) Sys.setenv(TZ = old_tz) else Sys.unsetenv("TZ")
-  }, add = TRUE)
   if (nzchar(tz)) Sys.setenv(TZ = tz)
 
-  ## stdout="" / stderr="" streams output directly to the parent process in
-  ## real time so Railway logs show exactly where run_day.R is when it hangs.
-  ## Previously stdout=TRUE buffered everything and we saw nothing on timeout.
-  status <- tryCatch({
-    system2(rscript_bin, args = args, stdout = "", stderr = "")
+  args <- c(wrapper, as.character(as.Date(run_date)))
+  pid <- tryCatch({
+    system2(rscript_bin, args = args, stdout = log_file, stderr = log_file, wait = FALSE)
   }, error = function(e) {
     message("[always_on] system2 error: ", conditionMessage(e))
-    1L
+    unlink(lock)
+    NULL
   })
-  if (is.null(status)) status <- 0L
-  ## timeout(1) exits with status 124 when the process is killed
-  timed_out <- as.integer(status) == 124L
-  if (timed_out) {
-    message(sprintf("[always_on] run_day.R subprocess timed out after %ds — see above for last output", timeout_sec))
+
+  if (nzchar(old_tz)) Sys.setenv(TZ = old_tz) else Sys.unsetenv("TZ")
+
+  if (is.null(pid) || !is.numeric(pid)) {
+    unlink(lock)
+    return(list(ok = FALSE, status = 1L, timed_out = FALSE, log_tail = "launch_failed"))
   }
-  list(
-    ok        = as.integer(status) == 0L,
-    status    = as.integer(status),
-    timed_out = timed_out,
-    log_tail  = ""   ## real-time streaming; nothing buffered to return
-  )
+
+  .run_day_subprocess$started_at <- Sys.time()
+  message(sprintf("[always_on] launched run_day.R subprocess for %s — non-blocking", as.Date(run_date)))
+
+  list(ok = NA, status = NA_integer_, timed_out = FALSE, log_tail = "launched")
 }
 
 nba_update_once <- function(output_dir = "output",
@@ -1359,6 +1412,21 @@ nba_update_once <- function(output_dir = "output",
   )
 
   run <- nba_run_day_once(target_date, run_day_script = run_day_script, tz = tz)
+
+  ## Non-blocking: ok=NA means subprocess launched but not finished yet.
+  ## Return a "pending" result so the caller knows to check back later.
+  if (is.na(run$ok)) {
+    return(list(
+      ok = NA,
+      qa_ok = FALSE,
+      published = FALSE,
+      run_date = as.character(target_date),
+      message = "subprocess_in_progress",
+      detail = run$log_tail,
+      next_interval_sec = 30L
+    ))
+  }
+
   if (!isTRUE(run$ok)) {
     return(list(
       ok = FALSE,
@@ -1721,7 +1789,16 @@ nba_build_http_app <- function(output_dir = "output",
           }, error = function(e) NA_real_)
           .lkg_stale <- !is.na(.lkg_age_sec) && .lkg_age_sec > .max_lkg_age
           .lkg_degraded <- !is.na(.snap_age_sec) && .snap_age_sec > .max_lkg_age
-          .health_ok <- !.lkg_degraded && !.lkg_stale
+          ## Sprint 13: startup grace period so a stale LKG from a prior crash
+          ## does not make Railway kill the container before the scheduler has
+          ## had a chance to produce a fresh snapshot. Grace ends when either
+          ## (a) the first fresh snapshot lands, or (b) HEALTH_STARTUP_GRACE_SEC
+          ## has elapsed since process start.
+          .grace_sec <- if (exists("HEALTH_STARTUP_GRACE_SEC")) as.numeric(HEALTH_STARTUP_GRACE_SEC) else 600
+          .in_grace <- !is.na(.uptime_sec) && .uptime_sec < .grace_sec
+          ## Only a truly *fresh* snapshot (age within .max_lkg_age) ends grace early.
+          .has_fresh_snap <- !is.na(.snap_age_sec) && .snap_age_sec <= .max_lkg_age
+          .health_ok <- if (.in_grace && !.has_fresh_snap) TRUE else (!.lkg_degraded && !.lkg_stale)
           return(nba_json_response(list(
             ok = .health_ok,
             snapshot_source = bundle$source,
@@ -1733,6 +1810,8 @@ nba_build_http_app <- function(output_dir = "output",
             max_lkg_age_seconds = .max_lkg_age,
             snapshot_age_sec = round(.snap_age_sec, 0),
             uptime_sec = .uptime_sec,
+            startup_grace_sec = .grace_sec,
+            startup_grace_active = .in_grace && !.has_fresh_snap,
             memory_mb = .mem_mb,
             cycle_count = as.integer(update_state$cycle_count %||% 0L),
             consecutive_failures = as.integer(update_state$failure_count %||% 0L),

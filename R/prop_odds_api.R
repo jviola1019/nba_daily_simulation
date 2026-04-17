@@ -1075,6 +1075,28 @@ espn_list_scores <- function(date = Sys.Date()) {
     period_num <- suppressWarnings(as.integer(st_type$period %||% st$period %||% NA_integer_))
     clock_display <- as.character(st$displayClock %||% st_type$shortDetail %||% NA_character_)
 
+    ## Sprint 13: playoff series context. ESPN returns comp$series with
+    ## summary + per-competitor wins. Entire block may be absent for
+    ## regular-season games — all fields default to NA then.
+    season_type_raw <- suppressWarnings(as.integer(ev$season$type %||% NA_integer_))
+    is_playoff_game <- isTRUE(season_type_raw == 3L)
+    series_block <- comp$series %||% list()
+    series_game_number <- suppressWarnings(as.integer(series_block$summary %||% series_block$currentGame %||% NA_integer_))
+    series_competitors <- series_block$competitors %||% list()
+    .series_wins <- function(home_away) {
+      w <- NA_integer_
+      for (sc in series_competitors) {
+        if (identical(sc$homeAway %||% "", home_away)) {
+          w <- suppressWarnings(as.integer(sc$wins %||% NA_integer_))
+          break
+        }
+      }
+      w
+    }
+    home_series_wins <- .series_wins("home")
+    away_series_wins <- .series_wins("away")
+    series_type_title <- as.character(series_block$title %||% series_block$description %||% NA_character_)
+
     tibble(
       event_id = as.character(ev$id %||% comp$id %||% NA_character_),
       home_team = as.character(home$team$displayName %||% home$team$shortDisplayName %||% NA_character_),
@@ -1091,6 +1113,12 @@ espn_list_scores <- function(date = Sys.Date()) {
       game_status = as.character(status_norm),
       is_final = status_norm == "final",
       is_live = status_norm == "in_progress",
+      season_type = season_type_raw,
+      is_playoffs_espn = is_playoff_game,
+      series_game_number = series_game_number,
+      series_home_wins = home_series_wins,
+      series_away_wins = away_series_wins,
+      series_title = series_type_title,
       status_source = "espn_scoreboard",
       status_updated_utc = as.character(format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
     )

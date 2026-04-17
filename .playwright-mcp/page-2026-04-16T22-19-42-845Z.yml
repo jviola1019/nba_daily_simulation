@@ -1,0 +1,66 @@
+- generic [ref=e2]:
+  - generic [ref=e3]:
+    - generic [ref=e4]:
+      - heading "NBA Monte Carlo" [level=1] [ref=e5]
+      - generic [ref=e6]: PLAYER PROPS & TEAM MARKETS
+    - generic [ref=e7]: "Update error: Failed to fetch"
+    - generic [ref=e8]:
+      - generic [ref=e9]:
+        - generic [ref=e10]: Publish
+        - generic [ref=e11]: A
+      - generic [ref=e12]:
+        - generic [ref=e13]: QA
+        - generic [ref=e14]: PASS
+      - generic [ref=e15]:
+        - generic [ref=e16]: Games
+        - generic [ref=e17]: "2"
+      - generic [ref=e18]:
+        - generic [ref=e19]: Props
+        - generic [ref=e20]: "348"
+      - generic [ref=e21]:
+        - generic [ref=e22]: Team Mkts
+        - generic [ref=e23]: "12"
+      - generic [ref=e24]:
+        - generic [ref=e25]: Live
+        - generic [ref=e26]: "0"
+    - generic [ref=e27]:
+      - button "Simple" [ref=e28] [cursor=pointer]
+      - button "Analytical" [ref=e29] [cursor=pointer]
+  - navigation [ref=e30]:
+    - button "Recommendations" [ref=e31] [cursor=pointer]
+    - button "Player Props" [ref=e32] [cursor=pointer]
+    - button "Team Markets" [ref=e33] [cursor=pointer]
+    - button "Live In-Game" [ref=e34] [cursor=pointer]
+    - button "Accuracy" [active] [ref=e35] [cursor=pointer]
+    - button "Data Quality" [ref=e36] [cursor=pointer]
+    - button "Methodology" [ref=e37] [cursor=pointer]
+  - generic [ref=e5413]:
+    - generic [ref=e5414]:
+      - generic [ref=e5415]: Postgame Accuracy
+      - textbox "Search..." [ref=e5416]
+    - generic [ref=e5417]: "Status: pending | Run date: 2026-04-15 | Low accuracy: false | Pending finals for 2026-04-15 (0/2 final)."
+    - table [ref=e5420]:
+      - rowgroup [ref=e5421]:
+        - row "Scope ▲ Rows ▲ Resolved ▲ MAE ▲ RMSE ▲ Coverage ▲ Brier ▲ Logloss ▲ Low Acc ▲" [ref=e5422]:
+          - columnheader "Scope ▲" [ref=e5423] [cursor=pointer]
+          - columnheader "Rows ▲" [ref=e5424] [cursor=pointer]
+          - columnheader "Resolved ▲" [ref=e5425] [cursor=pointer]
+          - columnheader "MAE ▲" [ref=e5426] [cursor=pointer]
+          - columnheader "RMSE ▲" [ref=e5427] [cursor=pointer]
+          - columnheader "Coverage ▲" [ref=e5428] [cursor=pointer]
+          - columnheader "Brier ▲" [ref=e5429] [cursor=pointer]
+          - columnheader "Logloss ▲" [ref=e5430] [cursor=pointer]
+          - columnheader "Low Acc ▲" [ref=e5431] [cursor=pointer]
+      - rowgroup [ref=e5432]:
+        - row "meta 2 0 0 0 0 0 0 false" [ref=e5433]:
+          - cell "meta" [ref=e5434]
+          - cell "2" [ref=e5435]
+          - cell "0" [ref=e5436]
+          - cell "0" [ref=e5437]
+          - cell "0" [ref=e5438]
+          - cell "0" [ref=e5439]
+          - cell "0" [ref=e5440]
+          - cell "0" [ref=e5441]
+          - cell "false" [ref=e5442]
+    - generic [ref=e5444]: No rows available.
+    - generic [ref=e5446]: No rows available.

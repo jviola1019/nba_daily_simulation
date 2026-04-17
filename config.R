@@ -110,6 +110,24 @@ USE_POSITIONAL_OPPONENT_ADJ <- TRUE
 POSITIONAL_OPP_MIN_GAMES <- 3L
 
 ## =============================================================================
+## PLAYOFFS (Sprint 13)
+## =============================================================================
+## Season-type awareness for NBA playoffs. Playoffs differ structurally from
+## regular season: shorter rotations (typically 8 vs 9-10), rest differential
+## matters more, series context (wins/losses/elimination) shifts intensity.
+## Auto-detect by date; override via season_type parameter at call sites.
+IS_PLAYOFFS_AUTO_DETECT <- TRUE
+PLAYOFFS_START_DATE <- "2026-04-18"
+## Tighten rotation to top-N players by projected minutes when is_playoffs=TRUE.
+PLAYOFF_ROTATION_DEPTH <- 8L
+## Floor (in projected minutes) below which a player is zeroed out in playoffs.
+PLAYOFF_MIN_MINUTES_THRESHOLD <- 20
+## Enable series context feature engineering (game number, series record, rest diff).
+PLAYOFF_SERIES_CONTEXT_ENABLED <- TRUE
+## Modest home court multiplier applied to team mu in playoff home games.
+PLAYOFF_HOME_COURT_MULTIPLIER <- 1.015
+
+## =============================================================================
 ## PROP TYPES
 ## =============================================================================
 
@@ -172,6 +190,24 @@ GATING_CALIBRATION_GUARD_FALLBACK_TO_RAW <- TRUE
 ## Allow blended fallback: when spread_ratio is low but non-zero, blend raw
 ## and calibrated to achieve min_spread_ratio instead of pure raw fallback.
 GATING_CALIBRATION_ALLOW_BLENDED_FALLBACK <- TRUE
+
+## =============================================================================
+## PER-STAT PROP MODEL SELECTION (Scope 1)
+## =============================================================================
+## Picks which wrapper in R/models/ computes prob_over for each stat at runtime.
+## Baseline = "glm" for points/rebounds/assists based on the 2026-04-14 shootout
+## (run_logs/model_shootout_20260414.md): GLM beats negbin_copula on LogLoss,
+## Brier, ECE, and cal_slope sign for all three stats. Unlisted stats stay on
+## the raw NegBin+copula path. Env overrides: NBA_MODEL_SELECTION_<STAT>.
+MODEL_SELECTION_PER_STAT <- list(
+  points   = Sys.getenv("NBA_MODEL_SELECTION_POINTS",   unset = "glm"),
+  rebounds = Sys.getenv("NBA_MODEL_SELECTION_REBOUNDS", unset = "glm"),
+  assists  = Sys.getenv("NBA_MODEL_SELECTION_ASSISTS",  unset = "glm")
+)
+## Rolling training window used by the production GLM fitter.
+GLM_PROD_TRAIN_WINDOW_DAYS <- as.integer(Sys.getenv("GLM_PROD_TRAIN_WINDOW_DAYS", unset = "60"))
+## Minimum rows per stat before the GLM fit is accepted.
+GLM_PROD_MIN_TRAIN_ROWS <- as.integer(Sys.getenv("GLM_PROD_MIN_TRAIN_ROWS", unset = "200"))
 
 ## =============================================================================
 ## PROFESSIONAL AUDIT / STATISTICAL TESTING
@@ -834,6 +870,11 @@ ALWAYS_ON_INJURY_REFRESH_MINUTES <- 30L
 ## Maximum age (seconds) for the last-known-good (LKG) snapshot before it is
 ## considered degraded and a forced refresh is attempted. Default 2 hours.
 MAX_LKG_AGE_SECONDS <- 7200L
+
+## Startup grace period (seconds) during which the /health endpoint returns OK
+## even if LKG is stale/missing. Prevents Railway from killing the container
+## during cold start before the first prime cycle has produced a fresh snapshot.
+HEALTH_STARTUP_GRACE_SEC <- 600L
 
 ## Maximum consecutive QA failures before forcing a full cache-clear + fresh
 ## context reload on the next update cycle (prevents QA sticky-state).

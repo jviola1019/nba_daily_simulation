@@ -1,0 +1,44 @@
+- generic [ref=e2]:
+  - generic [ref=e3]:
+    - generic [ref=e4]:
+      - heading "NBA Monte Carlo" [level=1] [ref=e5]
+      - generic [ref=e6]: PLAYER PROPS & TEAM MARKETS
+    - generic [ref=e7]: "Slate: 2026-04-15 · Updated: 2m ago · Next: 300s"
+    - generic [ref=e8]:
+      - generic [ref=e9]:
+        - generic [ref=e10]: Publish
+        - generic [ref=e11]: A
+      - generic [ref=e12]:
+        - generic [ref=e13]: QA
+        - generic [ref=e14]: PASS
+      - generic [ref=e15]:
+        - generic [ref=e16]: Games
+        - generic [ref=e17]: "2"
+      - generic [ref=e18]:
+        - generic [ref=e19]: Props
+        - generic [ref=e20]: "348"
+      - generic [ref=e21]:
+        - generic [ref=e22]: Team Mkts
+        - generic [ref=e23]: "12"
+      - generic [ref=e24]:
+        - generic [ref=e25]: Live
+        - generic [ref=e26]: "0"
+    - generic [ref=e27]:
+      - button "Simple" [ref=e28] [cursor=pointer]
+      - button "Analytical" [ref=e29] [cursor=pointer]
+  - navigation [ref=e30]:
+    - button "Recommendations" [ref=e31] [cursor=pointer]
+    - button "Player Props" [ref=e32] [cursor=pointer]
+    - button "Team Markets" [ref=e33] [cursor=pointer]
+    - button "Live In-Game" [ref=e34] [cursor=pointer]
+    - button "Accuracy" [ref=e35] [cursor=pointer]
+    - button "Data Quality" [ref=e36] [cursor=pointer]
+    - button "Methodology" [ref=e37] [cursor=pointer]
+  - generic [ref=e38]:
+    - generic [ref=e39]:
+      - generic [ref=e40]: Best Recommendations
+      - textbox "Search..." [ref=e41]
+      - combobox [ref=e42]:
+        - option "All books" [selected]
+    - generic [ref=e45]: No recommendations.
+    - generic [ref=e47]: No rows available.

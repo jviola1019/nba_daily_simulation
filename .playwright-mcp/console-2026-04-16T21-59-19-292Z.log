@@ -1,0 +1,2 @@
+[     665ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:8181/favicon.ico:0
+[  335198ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ http://127.0.0.1:8181/qa:0

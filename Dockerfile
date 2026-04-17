@@ -53,6 +53,7 @@ RUN Rscript -e " \
   pkgs <- c( \
     'dplyr','tidyr','purrr','tibble','lubridate','readr', \
     'MASS','mvtnorm','Matrix','mgcv', \
+    'gbm','xgboost', \
     'jsonlite','httr','httr2','xml2','rvest', \
     'httpuv','later','digest', \
     'gt','testthat','remotes' \

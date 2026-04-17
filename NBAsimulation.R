@@ -3251,6 +3251,15 @@ simulate_game_nb <- function(player_rates,
       filter(!is.na(prob_over)) %>%
       mutate(prob_under = 1 - prob_over)
 
+    ## =========================================================================
+    ## Scope 1: Per-stat production model dispatcher.
+    ## Overwrites raw NegBin prob_over with GLM-prod output for stats listed in
+    ## MODEL_SELECTION_PER_STAT.  Feature set (prob_over, market_prob_over,
+    ## line, projected_minutes, n_games) is available *after* market devig —
+    ## so we defer the dispatch until then.  A sentinel is raised here so the
+    ## call site is obvious; the actual apply runs once market probs exist.
+    ## =========================================================================
+
     ## Skew diagnostic logging (Sprint 17)
     if (nrow(prop_probs) > 0) {
       .skew_summary <- prop_probs %>%
@@ -3315,6 +3324,27 @@ simulate_game_nb <- function(player_rates,
     n_bad <- sum(abs(devig_sum - 1.0) > 0.01, na.rm = TRUE)
     if (n_bad > 0) {
       log_warn("Devig probabilities don't sum to 1 for %d/%d props", n_bad, nrow(prop_probs))
+    }
+
+    ## Scope 1: apply per-stat model dispatcher *after* market devig so the
+    ## production GLM has access to both raw model prob_over and devigged
+    ## market_prob_over.  Falls back silently to raw prob_over on any failure.
+    if (exists("apply_prop_model_dispatch", mode = "function")) {
+      prop_probs <- tryCatch(
+        apply_prop_model_dispatch(prop_probs, stat_col = "stat"),
+        error = function(e) {
+          log_warn("apply_prop_model_dispatch failed: %s", conditionMessage(e))
+          prop_probs
+        }
+      )
+      ## Rebuild the model-for-blend columns so downstream gating cal / market
+      ## blend / side-bias see the dispatched probabilities.
+      prop_probs$prob_under <- 1 - prop_probs$prob_over
+      prop_probs$prob_over_model_for_blend <- prop_probs$prob_over
+      prop_probs$prob_under_model_for_blend <- 1 - prop_probs$prob_over
+      if ("prob_over_cal" %in% names(prop_probs)) {
+        prop_probs$prob_over_cal <- prop_probs$prob_over
+      }
     }
 
     ## Benchmark market anchoring (DraftKings by default) for shrinkage/governance.
@@ -6584,6 +6614,18 @@ score_games_today <- function(date = Sys.Date(),
         log_debug("No props matched for game %s", gid)
         game_props <- NULL
       }
+    }
+
+    ## Sprint 13: Playoff short-rotation clamp. Only takes effect when
+    ## is_playoffs(date) == TRUE; no-op during regular season.
+    if (exists("apply_playoff_rotation_clamp", mode = "function")) {
+      game_players <- tryCatch(
+        apply_playoff_rotation_clamp(game_players, date = date),
+        error = function(e) {
+          log_warn("Playoff rotation clamp failed: %s", conditionMessage(e))
+          game_players
+        }
+      )
     }
 
     game_result <- simulate_game_nb(

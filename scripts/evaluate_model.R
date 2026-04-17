@@ -528,9 +528,17 @@ parse_args <- function(args) {
 load_backtest <- function(backtest_dir, start_date, end_date) {
   files <- list.files(backtest_dir, pattern = "^walk_forward_.*\\.csv$", full.names = TRUE)
   if (length(files) == 0L) return(tibble())
+  ## Sprint 13: force ID columns to character on read. Some backtest CSVs
+  ## have all-numeric player_id/game_id/event_id which read.csv parses as
+  ## integer, breaking bind_rows against character-typed siblings.
+  .id_cols <- c("player_id", "game_id", "event_id",
+                "home_team", "away_team", "bookmaker", "source")
   rows <- lapply(files, function(f) {
     x <- tryCatch(utils::read.csv(f, stringsAsFactors = FALSE), error = function(e) NULL)
     if (is.null(x) || nrow(x) == 0L) return(NULL)
+    for (cc in intersect(.id_cols, names(x))) {
+      x[[cc]] <- as.character(x[[cc]])
+    }
     x$source_backtest_file <- f
     x
   })
@@ -587,8 +595,25 @@ fold_predict <- function(df, splits, model) {
       model = te$p_model_cal,
       blended = te$p_blended,
       glm = {
+        ## Guard against unseen stat_type levels at predict time (e.g. overall
+        ## domain mixes player stats with team markets and a walk-forward
+        ## training fold may lack h2h/spreads/totals). Predict only rows whose
+        ## stat_type appeared in training; leave others NA.
+        tr_levels <- unique(as.character(tr$stat_type))
         fit <- tryCatch(suppressWarnings(stats::glm(actual_over ~ p_market + p_model_raw + line + stat_type, data = tr, family = stats::binomial())), error = function(e) NULL)
-        if (is.null(fit)) rep(NA_real_, nrow(te)) else suppressWarnings(as.numeric(stats::predict(fit, newdata = te, type = "response")))
+        if (is.null(fit)) {
+          rep(NA_real_, nrow(te))
+        } else {
+          out <- rep(NA_real_, nrow(te))
+          ok_rows <- which(as.character(te$stat_type) %in% tr_levels)
+          if (length(ok_rows) > 0L) {
+            out[ok_rows] <- tryCatch(
+              suppressWarnings(as.numeric(stats::predict(fit, newdata = te[ok_rows, , drop = FALSE], type = "response"))),
+              error = function(e) rep(NA_real_, length(ok_rows))
+            )
+          }
+          out
+        }
       }
     )
     preds[[length(preds) + 1L]] <- tibble(idx = sp$test_idx, pred = clamp_prob(pr), actual_over = te$actual_over)

@@ -1,0 +1,224 @@
+- generic [ref=e2]:
+  - generic [ref=e3]:
+    - generic [ref=e4]:
+      - heading "NBA Monte Carlo" [level=1] [ref=e5]
+      - generic [ref=e6]: PLAYER PROPS & TEAM MARKETS
+    - generic [ref=e7]: "Update error: Failed to fetch"
+    - generic [ref=e8]:
+      - generic [ref=e9]:
+        - generic [ref=e10]: Publish
+        - generic [ref=e11]: A
+      - generic [ref=e12]:
+        - generic [ref=e13]: QA
+        - generic [ref=e14]: PASS
+      - generic [ref=e15]:
+        - generic [ref=e16]: Games
+        - generic [ref=e17]: "2"
+      - generic [ref=e18]:
+        - generic [ref=e19]: Props
+        - generic [ref=e20]: "348"
+      - generic [ref=e21]:
+        - generic [ref=e22]: Team Mkts
+        - generic [ref=e23]: "12"
+      - generic [ref=e24]:
+        - generic [ref=e25]: Live
+        - generic [ref=e26]: "0"
+    - generic [ref=e27]:
+      - button "Simple" [ref=e28] [cursor=pointer]
+      - button "Analytical" [active] [ref=e29] [cursor=pointer]
+  - navigation [ref=e30]:
+    - button "Recommendations" [ref=e31] [cursor=pointer]
+    - button "Player Props" [ref=e32] [cursor=pointer]
+    - button "Team Markets" [ref=e33] [cursor=pointer]
+    - button "Live In-Game" [ref=e34] [cursor=pointer]
+    - button "Accuracy" [ref=e35] [cursor=pointer]
+    - button "Data Quality" [ref=e36] [cursor=pointer]
+    - button "Methodology" [ref=e37] [cursor=pointer]
+  - generic [ref=e4949]:
+    - generic [ref=e4950]:
+      - generic [ref=e4951]: Team Markets
+      - textbox "Search..." [ref=e4952]
+      - combobox [ref=e4953]:
+        - option "All teams" [selected]
+        - option "GSW @ LAC"
+        - option "ORL @ PHI"
+      - combobox [ref=e4954]:
+        - option "All books" [selected]
+        - option "Draft Kings"
+      - combobox [ref=e4955]:
+        - option "Any stale" [selected]
+        - option "Fresh"
+        - option "Stale"
+    - table [ref=e5107]:
+      - rowgroup [ref=e5108]:
+        - row "Matchup ▲ Market ▲ Side ▲ Line ▲ Odds ▲ Mkt P ▲ Model P ▲ EV ▲ Edge ▲ Book ▲ Stale ▲ Updated ▲" [ref=e5109]:
+          - columnheader "Matchup ▲" [ref=e5110] [cursor=pointer]
+          - columnheader "Market ▲" [ref=e5111] [cursor=pointer]
+          - columnheader "Side ▲" [ref=e5112] [cursor=pointer]
+          - columnheader "Line ▲" [ref=e5113] [cursor=pointer]
+          - columnheader "Odds ▲" [ref=e5114] [cursor=pointer]
+          - columnheader "Mkt P ▲" [ref=e5115] [cursor=pointer]
+          - columnheader "Model P ▲" [ref=e5116] [cursor=pointer]
+          - columnheader "EV ▲" [ref=e5117] [cursor=pointer]
+          - columnheader "Edge ▲" [ref=e5118] [cursor=pointer]
+          - columnheader "Book ▲" [ref=e5119] [cursor=pointer]
+          - columnheader "Stale ▲" [ref=e5120] [cursor=pointer]
+          - columnheader "Updated ▲" [ref=e5121] [cursor=pointer]
+      - rowgroup [ref=e5122]:
+        - row "GSW @ LAC totals over 220.5 -108 0.496 0.514 -0.011 0.018 Draft Kings false 1d ago" [ref=e5123]:
+          - cell "GSW @ LAC" [ref=e5124]
+          - cell "totals" [ref=e5125]
+          - cell "over" [ref=e5126]
+          - cell "220.5" [ref=e5127]
+          - cell "-108" [ref=e5128]
+          - cell "0.496" [ref=e5129]
+          - cell "0.514" [ref=e5130]
+          - cell "-0.011" [ref=e5131]
+          - cell "0.018" [ref=e5132]
+          - cell "Draft Kings" [ref=e5133]
+          - cell "false" [ref=e5134]
+          - cell "1d ago" [ref=e5135]
+        - row "ORL @ PHI totals over 222.5 -115 0.511 0.529 -0.011 0.018 Draft Kings false 1d ago" [ref=e5136]:
+          - cell "ORL @ PHI" [ref=e5137]
+          - cell "totals" [ref=e5138]
+          - cell "over" [ref=e5139]
+          - cell "222.5" [ref=e5140]
+          - cell "-115" [ref=e5141]
+          - cell "0.511" [ref=e5142]
+          - cell "0.529" [ref=e5143]
+          - cell "-0.011" [ref=e5144]
+          - cell "0.018" [ref=e5145]
+          - cell "Draft Kings" [ref=e5146]
+          - cell "false" [ref=e5147]
+          - cell "1d ago" [ref=e5148]
+        - row "GSW @ LAC h2h away 0 +180 0.343 0.349 -0.023 0.006 Draft Kings false 1d ago" [ref=e5149]:
+          - cell "GSW @ LAC" [ref=e5150]
+          - cell "h2h" [ref=e5151]
+          - cell "away" [ref=e5152]
+          - cell "0" [ref=e5153]
+          - cell "+180" [ref=e5154]
+          - cell "0.343" [ref=e5155]
+          - cell "0.349" [ref=e5156]
+          - cell "-0.023" [ref=e5157]
+          - cell "0.006" [ref=e5158]
+          - cell "Draft Kings" [ref=e5159]
+          - cell "false" [ref=e5160]
+          - cell "1d ago" [ref=e5161]
+        - row "ORL @ PHI h2h away 0 +110 0.457 0.464 -0.026 0.006 Draft Kings false 1d ago" [ref=e5162]:
+          - cell "ORL @ PHI" [ref=e5163]
+          - cell "h2h" [ref=e5164]
+          - cell "away" [ref=e5165]
+          - cell "0" [ref=e5166]
+          - cell "+110" [ref=e5167]
+          - cell "0.457" [ref=e5168]
+          - cell "0.464" [ref=e5169]
+          - cell "-0.026" [ref=e5170]
+          - cell "0.006" [ref=e5171]
+          - cell "Draft Kings" [ref=e5172]
+          - cell "false" [ref=e5173]
+          - cell "1d ago" [ref=e5174]
+        - row "GSW @ LAC spreads away 5.5 -110 0.5 0.508 -0.029 0.009 Draft Kings false 1d ago" [ref=e5175]:
+          - cell "GSW @ LAC" [ref=e5176]
+          - cell "spreads" [ref=e5177]
+          - cell "away" [ref=e5178]
+          - cell "5.5" [ref=e5179]
+          - cell "-110" [ref=e5180]
+          - cell "0.5" [ref=e5181]
+          - cell "0.508" [ref=e5182]
+          - cell "-0.029" [ref=e5183]
+          - cell "0.009" [ref=e5184]
+          - cell "Draft Kings" [ref=e5185]
+          - cell "false" [ref=e5186]
+          - cell "1d ago" [ref=e5187]
+        - row "ORL @ PHI spreads away 1.5 -105 0.489 0.496 -0.031 0.007 Draft Kings false 1d ago" [ref=e5188]:
+          - cell "ORL @ PHI" [ref=e5189]
+          - cell "spreads" [ref=e5190]
+          - cell "away" [ref=e5191]
+          - cell "1.5" [ref=e5192]
+          - cell "-105" [ref=e5193]
+          - cell "0.489" [ref=e5194]
+          - cell "0.496" [ref=e5195]
+          - cell "-0.031" [ref=e5196]
+          - cell "0.007" [ref=e5197]
+          - cell "Draft Kings" [ref=e5198]
+          - cell "false" [ref=e5199]
+          - cell "1d ago" [ref=e5200]
+        - row "GSW @ LAC h2h home 0 -218 0.657 0.651 -0.05 -0.006 Draft Kings false 1d ago" [ref=e5201]:
+          - cell "GSW @ LAC" [ref=e5202]
+          - cell "h2h" [ref=e5203]
+          - cell "home" [ref=e5204]
+          - cell "0" [ref=e5205]
+          - cell "-218" [ref=e5206]
+          - cell "0.657" [ref=e5207]
+          - cell "0.651" [ref=e5208]
+          - cell "-0.05" [ref=e5209]
+          - cell "-0.006" [ref=e5210]
+          - cell "Draft Kings" [ref=e5211]
+          - cell "false" [ref=e5212]
+          - cell "1d ago" [ref=e5213]
+        - row "ORL @ PHI h2h home 0 -130 0.543 0.536 -0.051 -0.006 Draft Kings false 1d ago" [ref=e5214]:
+          - cell "ORL @ PHI" [ref=e5215]
+          - cell "h2h" [ref=e5216]
+          - cell "home" [ref=e5217]
+          - cell "0" [ref=e5218]
+          - cell "-130" [ref=e5219]
+          - cell "0.543" [ref=e5220]
+          - cell "0.536" [ref=e5221]
+          - cell "-0.051" [ref=e5222]
+          - cell "-0.006" [ref=e5223]
+          - cell "Draft Kings" [ref=e5224]
+          - cell "false" [ref=e5225]
+          - cell "1d ago" [ref=e5226]
+        - row "ORL @ PHI spreads home -1.5 -115 0.511 0.504 -0.058 -0.007 Draft Kings false 1d ago" [ref=e5227]:
+          - cell "ORL @ PHI" [ref=e5228]
+          - cell "spreads" [ref=e5229]
+          - cell "home" [ref=e5230]
+          - cell "-1.5" [ref=e5231]
+          - cell "-115" [ref=e5232]
+          - cell "0.511" [ref=e5233]
+          - cell "0.504" [ref=e5234]
+          - cell "-0.058" [ref=e5235]
+          - cell "-0.007" [ref=e5236]
+          - cell "Draft Kings" [ref=e5237]
+          - cell "false" [ref=e5238]
+          - cell "1d ago" [ref=e5239]
+        - row "GSW @ LAC spreads home -5.5 -110 0.5 0.491 -0.062 -0.009 Draft Kings false 1d ago" [ref=e5240]:
+          - cell "GSW @ LAC" [ref=e5241]
+          - cell "spreads" [ref=e5242]
+          - cell "home" [ref=e5243]
+          - cell "-5.5" [ref=e5244]
+          - cell "-110" [ref=e5245]
+          - cell "0.5" [ref=e5246]
+          - cell "0.491" [ref=e5247]
+          - cell "-0.062" [ref=e5248]
+          - cell "-0.009" [ref=e5249]
+          - cell "Draft Kings" [ref=e5250]
+          - cell "false" [ref=e5251]
+          - cell "1d ago" [ref=e5252]
+        - row "GSW @ LAC totals under 220.5 -112 0.504 0.486 -0.079 -0.018 Draft Kings false 1d ago" [ref=e5253]:
+          - cell "GSW @ LAC" [ref=e5254]
+          - cell "totals" [ref=e5255]
+          - cell "under" [ref=e5256]
+          - cell "220.5" [ref=e5257]
+          - cell "-112" [ref=e5258]
+          - cell "0.504" [ref=e5259]
+          - cell "0.486" [ref=e5260]
+          - cell "-0.079" [ref=e5261]
+          - cell "-0.018" [ref=e5262]
+          - cell "Draft Kings" [ref=e5263]
+          - cell "false" [ref=e5264]
+          - cell "1d ago" [ref=e5265]
+        - row "ORL @ PHI totals under 222.5 -105 0.489 0.471 -0.08 -0.018 Draft Kings false 1d ago" [ref=e5266]:
+          - cell "ORL @ PHI" [ref=e5267]
+          - cell "totals" [ref=e5268]
+          - cell "under" [ref=e5269]
+          - cell "222.5" [ref=e5270]
+          - cell "-105" [ref=e5271]
+          - cell "0.489" [ref=e5272]
+          - cell "0.471" [ref=e5273]
+          - cell "-0.08" [ref=e5274]
+          - cell "-0.018" [ref=e5275]
+          - cell "Draft Kings" [ref=e5276]
+          - cell "false" [ref=e5277]
+          - cell "1d ago" [ref=e5278]
+    - generic [ref=e5105]: Showing 12 rows

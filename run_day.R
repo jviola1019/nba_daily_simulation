@@ -96,6 +96,10 @@ tryCatch(source("R/daily_eval_contract.R"), error = function(e) {
 tryCatch(source("R/pregame_line_timing.R"), error = function(e) {
   message("Note: Could not source pregame_line_timing.R: ", conditionMessage(e))
 })
+## Source playoffs helper (Sprint 13)
+tryCatch(source("R/playoffs.R"), error = function(e) {
+  message("Note: Could not source playoffs.R: ", conditionMessage(e))
+})
 ## Source published probability contract / lineage / provenance helpers
 tryCatch(source("R/probability_contract.R"), error = function(e) {
   message("Note: Could not source probability_contract.R: ", conditionMessage(e))
@@ -212,6 +216,11 @@ if (!isTRUE(run_day_source_only)) {
 
   message("Sourcing simulation engine...")
   source("NBAsimulation.R")
+
+  message("Sourcing production model dispatcher (Scope 1)...")
+  tryCatch(source("R/models/model_prod.R"), error = function(e) {
+    message("Note: Could not source R/models/model_prod.R: ", conditionMessage(e))
+  })
 
   message("Sourcing market module...")
   source("NBAmarket.R")

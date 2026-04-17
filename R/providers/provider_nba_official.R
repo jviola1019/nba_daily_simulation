@@ -382,10 +382,21 @@ if (!exists(".nba_cache_root", mode = "function")) {
   seasons <- seq(.nba_official_season_from_date(start_date), .nba_official_season_from_date(end_date))
   season_labels <- unique(vapply(seasons, .nba_official_season_label, character(1)))
 
-  frames <- lapply(season_labels, function(lbl) {
-    if (is.na(lbl) || !nzchar(lbl)) return(NULL)
-    .nba_official_request_gamefinder(lbl)
-  })
+  ## Sprint 13: if the requested window reaches into playoff territory,
+  ## fetch both Regular Season + Playoffs so downstream game logs are complete.
+  season_types <- c("Regular Season")
+  include_playoffs <- tryCatch(
+    exists("is_playoffs") && (isTRUE(is_playoffs(end_date)) || isTRUE(is_playoffs(start_date))),
+    error = function(e) FALSE
+  )
+  if (isTRUE(include_playoffs)) {
+    season_types <- c(season_types, "Playoffs")
+  }
+
+  frames <- unlist(lapply(season_labels, function(lbl) {
+    if (is.na(lbl) || !nzchar(lbl)) return(list())
+    lapply(season_types, function(st) .nba_official_request_gamefinder(lbl, season_type = st))
+  }), recursive = FALSE)
   frames <- Filter(function(x) !is.null(x) && nrow(x) > 0, frames)
   if (length(frames) == 0) {
     max_days <- if (exists("ESPN_LOG_PROVIDER_MAX_DAYS")) ESPN_LOG_PROVIDER_MAX_DAYS else 60L

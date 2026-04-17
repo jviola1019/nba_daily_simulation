@@ -469,6 +469,18 @@ provider_fetch_schedule <- function(date,
   frames <- Filter(function(x) !is.null(x) && nrow(x) > 0, frames)
   if (length(frames) == 0) return(NULL)
 
+  ## Sprint 13: coerce ID columns to character before binding. Older cached
+  ## schedule RDS files may have game_id stored as integer while newer ones
+  ## use character; bind_rows rejects the mismatch.
+  .id_cols <- c("game_id", "event_id", "home_team_id", "away_team_id",
+                "home_team", "away_team")
+  frames <- lapply(frames, function(x) {
+    for (cc in intersect(.id_cols, names(x))) {
+      x[[cc]] <- as.character(x[[cc]])
+    }
+    x
+  })
+
   bind_rows(frames) %>%
     mutate(game_date = as.Date(game_date)) %>%
     filter(game_date == as.Date(date)) %>%

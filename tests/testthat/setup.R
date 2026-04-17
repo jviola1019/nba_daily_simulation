@@ -164,6 +164,11 @@ tryCatch(source(file.path(project_root, "R", "pregame_line_timing.R")), error = 
   message("Could not source pregame_line_timing.R: ", conditionMessage(e))
 })
 
+## Source playoffs helper (Sprint 13)
+tryCatch(source(file.path(project_root, "R", "playoffs.R")), error = function(e) {
+  message("Could not source playoffs.R: ", conditionMessage(e))
+})
+
 ## Source prop odds API module
 tryCatch(source(file.path(project_root, "R", "prop_odds_api.R")), error = function(e) {
   message("Could not source prop_odds_api.R: ", conditionMessage(e))
@@ -195,12 +200,28 @@ tryCatch(source(file.path(project_root, "R", "backtest_archive.R")), error = fun
 tryCatch(source(file.path(project_root, "R", "backtest_integrity.R")), error = function(e) {
   message("Could not source backtest_integrity.R: ", conditionMessage(e))
 })
-tryCatch(source(file.path(project_root, "R", "data_backfill.R")), error = function(e) {
-  message("Could not source data_backfill.R: ", conditionMessage(e))
-})
+## Note: R/data_backfill.R is a CLI entry point that runs historical downloads
+## on source (no reusable functions). Sourcing it in tests triggered ~10 minutes
+## of hoopR downloading per test run and a transient bind_rows game_id type
+## coercion error. No test uses any symbol from data_backfill.R — the
+## `backfill_historical_prop_lines` tests reference a function defined in
+## R/prop_odds_api.R, not data_backfill.R.
 
 ## Source shared evaluation utilities (Sprint 20 consolidation)
 tryCatch(source(file.path(project_root, "R", "eval_utils.R")), error = function(e) {
   message("Could not source eval_utils.R: ", conditionMessage(e))
 })
+
+## Source model shootout wrappers (Sprint 24)
+for (.mf in c("model_interface.R", "model_negbin_copula.R",
+              "model_glm.R", "model_gbm.R", "model_xgboost.R",
+              "model_prod.R")) {
+  tryCatch(
+    source(file.path(project_root, "R", "models", .mf)),
+    error = function(e) {
+      message(sprintf("Could not source models/%s: %s", .mf, conditionMessage(e)))
+    }
+  )
+}
+rm(.mf)
 

@@ -1,5 +1,6 @@
 {
   "permissions": {
+    "deny": [],
     "allow": [
       "Bash(curl:*)",
       "Bash(wc -l /c/Users/jviol/Downloads/nba/backtest/candidateA_mid/*.csv)",

@@ -1,0 +1,165 @@
+- generic [ref=e2]:
+  - generic [ref=e3]:
+    - generic [ref=e4]:
+      - heading "NBA Monte Carlo" [level=1] [ref=e5]
+      - generic [ref=e6]: PLAYER PROPS & TEAM MARKETS
+    - generic [ref=e7]: "Update error: Failed to fetch"
+    - generic [ref=e8]:
+      - generic [ref=e9]:
+        - generic [ref=e10]: Publish
+        - generic [ref=e11]: A
+      - generic [ref=e12]:
+        - generic [ref=e13]: QA
+        - generic [ref=e14]: PASS
+      - generic [ref=e15]:
+        - generic [ref=e16]: Games
+        - generic [ref=e17]: "2"
+      - generic [ref=e18]:
+        - generic [ref=e19]: Props
+        - generic [ref=e20]: "348"
+      - generic [ref=e21]:
+        - generic [ref=e22]: Team Mkts
+        - generic [ref=e23]: "12"
+      - generic [ref=e24]:
+        - generic [ref=e25]: Live
+        - generic [ref=e26]: "0"
+    - generic [ref=e27]:
+      - button "Simple" [ref=e28] [cursor=pointer]
+      - button "Analytical" [ref=e29] [cursor=pointer]
+  - navigation [ref=e30]:
+    - button "Recommendations" [ref=e31] [cursor=pointer]
+    - button "Player Props" [ref=e32] [cursor=pointer]
+    - button "Team Markets" [ref=e33] [cursor=pointer]
+    - button "Live In-Game" [ref=e34] [cursor=pointer]
+    - button "Accuracy" [ref=e35] [cursor=pointer]
+    - button "Data Quality" [active] [ref=e36] [cursor=pointer]
+    - button "Methodology" [ref=e37] [cursor=pointer]
+  - generic [ref=e5279]:
+    - generic [ref=e5281]: Data Quality + Governance
+    - table [ref=e5284]:
+      - rowgroup [ref=e5285]:
+        - row "Metric ▲ Value ▲" [ref=e5286]:
+          - columnheader "Metric ▲" [ref=e5287] [cursor=pointer]
+          - columnheader "Value ▲" [ref=e5288] [cursor=pointer]
+      - rowgroup [ref=e5289]:
+        - row "Publish State A" [ref=e5290]:
+          - cell "Publish State" [ref=e5291]
+          - cell "A" [ref=e5292]
+        - row "Execution true" [ref=e5293]:
+          - cell "Execution" [ref=e5294]
+          - cell "true" [ref=e5295]
+        - row "Staking true" [ref=e5296]:
+          - cell "Staking" [ref=e5297]
+          - cell "true" [ref=e5298]
+        - row "Team Domain Active" [ref=e5299]:
+          - cell "Team Domain" [ref=e5300]
+          - cell "Active" [ref=e5301]
+        - row "Backtest Rows 5582" [ref=e5302]:
+          - cell "Backtest Rows" [ref=e5303]
+          - cell "5582" [ref=e5304]
+        - row "Resolved 5313" [ref=e5305]:
+          - cell "Resolved" [ref=e5306]
+          - cell "5313" [ref=e5307]
+        - row "Span (days) 101" [ref=e5308]:
+          - cell "Span (days)" [ref=e5309]
+          - cell "101" [ref=e5310]
+        - row "ECE 0.0305" [ref=e5311]:
+          - cell "ECE" [ref=e5312]
+          - cell "0.0305" [ref=e5313]
+        - row "Cal Slope 0.4129" [ref=e5314]:
+          - cell "Cal Slope" [ref=e5315]
+          - cell "0.4129" [ref=e5316]
+        - row "CLV Delta -0.0083" [ref=e5317]:
+          - cell "CLV Delta" [ref=e5318]
+          - cell "-0.0083" [ref=e5319]
+        - row "Postgame pending" [ref=e5320]:
+          - cell "Postgame" [ref=e5321]
+          - cell "pending" [ref=e5322]
+        - 'row "Props: bettingpros consensus rows=174 stale=0" [ref=e5323]':
+          - 'cell "Props: bettingpros consensus" [ref=e5324]'
+          - cell "rows=174 stale=0" [ref=e5325]
+        - 'row "Props: draftkings rows=174 stale=0" [ref=e5326]':
+          - 'cell "Props: draftkings" [ref=e5327]'
+          - cell "rows=174 stale=0" [ref=e5328]
+        - row "Team Markets status=primary_unavailable_promoted_secondary severity=warning" [ref=e5329]:
+          - cell "Team Markets" [ref=e5330]
+          - cell "status=primary_unavailable_promoted_secondary severity=warning" [ref=e5331]
+    - table [ref=e5334]:
+      - rowgroup [ref=e5335]:
+        - row "Check ▲ Status ▲ Severity ▲ Detail ▲" [ref=e5336]:
+          - columnheader "Check ▲" [ref=e5337] [cursor=pointer]
+          - columnheader "Status ▲" [ref=e5338] [cursor=pointer]
+          - columnheader "Severity ▲" [ref=e5339] [cursor=pointer]
+          - columnheader "Detail ▲" [ref=e5340] [cursor=pointer]
+      - rowgroup [ref=e5341]:
+        - row "props_prob_bounds PASS critical bad_cells=0" [ref=e5342]:
+          - cell "props_prob_bounds" [ref=e5343]
+          - cell "PASS" [ref=e5344]
+          - cell "critical" [ref=e5345]
+          - cell "bad_cells=0" [ref=e5346]
+        - row "teams_prob_bounds PASS critical bad_cells=0" [ref=e5347]:
+          - cell "teams_prob_bounds" [ref=e5348]
+          - cell "PASS" [ref=e5349]
+          - cell "critical" [ref=e5350]
+          - cell "bad_cells=0" [ref=e5351]
+        - row "live_prob_bounds PASS critical no rows" [ref=e5352]:
+          - cell "live_prob_bounds" [ref=e5353]
+          - cell "PASS" [ref=e5354]
+          - cell "critical" [ref=e5355]
+          - cell "no rows" [ref=e5356]
+        - row "props_prob_open_interval PASS warning boundary_cells=0" [ref=e5357]:
+          - cell "props_prob_open_interval" [ref=e5358]
+          - cell "PASS" [ref=e5359]
+          - cell "warning" [ref=e5360]
+          - cell "boundary_cells=0" [ref=e5361]
+        - row "teams_prob_open_interval PASS warning boundary_cells=0" [ref=e5362]:
+          - cell "teams_prob_open_interval" [ref=e5363]
+          - cell "PASS" [ref=e5364]
+          - cell "warning" [ref=e5365]
+          - cell "boundary_cells=0" [ref=e5366]
+        - row "live_prob_open_interval PASS warning no rows" [ref=e5367]:
+          - cell "live_prob_open_interval" [ref=e5368]
+          - cell "PASS" [ref=e5369]
+          - cell "warning" [ref=e5370]
+          - cell "no rows" [ref=e5371]
+        - row "props_market_prob_vs_odds PASS critical bad_sign=0 pair_bad=0" [ref=e5372]:
+          - cell "props_market_prob_vs_odds" [ref=e5373]
+          - cell "PASS" [ref=e5374]
+          - cell "critical" [ref=e5375]
+          - cell "bad_sign=0 pair_bad=0" [ref=e5376]
+        - row "teams_market_prob_vs_odds PASS critical bad_sign=0 pair_bad=0" [ref=e5377]:
+          - cell "teams_market_prob_vs_odds" [ref=e5378]
+          - cell "PASS" [ref=e5379]
+          - cell "critical" [ref=e5380]
+          - cell "bad_sign=0 pair_bad=0" [ref=e5381]
+        - row "live_market_prob_vs_odds PASS critical no rows" [ref=e5382]:
+          - cell "live_market_prob_vs_odds" [ref=e5383]
+          - cell "PASS" [ref=e5384]
+          - cell "critical" [ref=e5385]
+          - cell "no rows" [ref=e5386]
+        - row "odds_sign_display PASS critical bad_rows=0" [ref=e5387]:
+          - cell "odds_sign_display" [ref=e5388]
+          - cell "PASS" [ref=e5389]
+          - cell "critical" [ref=e5390]
+          - cell "bad_rows=0" [ref=e5391]
+        - row "ev_consistency PASS critical bad_rows=0 tol=0.00100" [ref=e5392]:
+          - cell "ev_consistency" [ref=e5393]
+          - cell "PASS" [ref=e5394]
+          - cell "critical" [ref=e5395]
+          - cell "bad_rows=0 tol=0.00100" [ref=e5396]
+        - row "freshness_coherence PASS critical bad_rows=0" [ref=e5397]:
+          - cell "freshness_coherence" [ref=e5398]
+          - cell "PASS" [ref=e5399]
+          - cell "critical" [ref=e5400]
+          - cell "bad_rows=0" [ref=e5401]
+        - row "domain_isolation PASS critical team_degraded=FALSE props_rows=348 publish_state=A" [ref=e5402]:
+          - cell "domain_isolation" [ref=e5403]
+          - cell "PASS" [ref=e5404]
+          - cell "critical" [ref=e5405]
+          - cell "team_degraded=FALSE props_rows=348 publish_state=A" [ref=e5406]
+        - row "props_ev_skew PASS warning n_over_ev=42 n_under_ev=64 ratio=1.52 mean_prob=0.496" [ref=e5407]:
+          - cell "props_ev_skew" [ref=e5408]
+          - cell "PASS" [ref=e5409]
+          - cell "warning" [ref=e5410]
+          - cell "n_over_ev=42 n_under_ev=64 ratio=1.52 mean_prob=0.496" [ref=e5411]
+    - generic [ref=e5412]: Snapshot updates are blocked if QA hard-fails. The site serves last-known-good data until checks pass.

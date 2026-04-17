@@ -23,7 +23,13 @@ args <- commandArgs(trailingOnly = TRUE)
 source("config.R")
 source(file.path("R", "espn_scoreboard.R"))
 source(file.path("R", "nba_utils.R"))
+tryCatch(source(file.path("R", "playoffs.R")), error = function(e) {
+  message("Note: Could not source R/playoffs.R: ", conditionMessage(e))
+})
 source("NBAsimulation.R")
+tryCatch(source(file.path("R", "models", "model_prod.R")), error = function(e) {
+  message("Note: Could not source R/models/model_prod.R: ", conditionMessage(e))
+})
 source("NBAmarket.R")
 source(file.path("R", "always_on_site.R"))
 tryCatch(source(file.path("R", "postgame_accuracy.R")), error = function(e) {
@@ -101,7 +107,7 @@ refresh_once <- function() {
 ## after the server is already accepting connections.  This lets Railway's
 ## health check receive a 200 immediately rather than timing out waiting
 ## for a full simulation to finish before the port is open.
-if (!skip_prime) {
+if (!skip_prime && !run_scheduler) {
   later::later(function() {
     cat("Priming initial snapshot (deferred)...\n")
     prime <- tryCatch(refresh_once(), error = function(e) {
@@ -115,6 +121,8 @@ if (!skip_prime) {
                 as.character(prime$message %||% "")))
   }, delay = 0.5)
   cat("Initial prime deferred — server will accept connections immediately.\n")
+} else if (run_scheduler) {
+  cat("Scheduler active — first tick handles initial prime.\n")
 } else {
   cat("Skipping initial prime; serving current latest snapshot files.\n")
 }
