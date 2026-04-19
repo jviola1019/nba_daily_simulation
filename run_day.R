@@ -88,6 +88,10 @@ tryCatch(source("R/backtest_integrity.R"), error = function(e) {
 tryCatch(source("R/postgame_accuracy.R"), error = function(e) {
   message("Note: Could not source postgame_accuracy.R: ", conditionMessage(e))
 })
+## Source team distribution validator (Sprint 13)
+tryCatch(source("R/team_distribution_validation.R"), error = function(e) {
+  message("Note: Could not source team_distribution_validation.R: ", conditionMessage(e))
+})
 ## Source daily evaluation contract (writes output/eval_latest.json)
 tryCatch(source("R/daily_eval_contract.R"), error = function(e) {
   message("Note: Could not source daily_eval_contract.R: ", conditionMessage(e))

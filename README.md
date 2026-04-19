@@ -145,9 +145,21 @@ Active audit and governance documentation in `docs/audits/`:
 - `docs/audits/AUDIT_MODEL_FORENSICS.md` — Consolidated backtest + skew + team market forensics
 - `docs/audits/AUDIT_PARITY_AND_GOVERNANCE.md` — Live/pregame parity + governance verification
 - `docs/audits/AUDIT_RECOVERY_STRUCTURE.md` — Recovery sprint structure, cleanup, A-state validation
+- `docs/audits/AUDIT_TEAM_DISTRIBUTION_<date>.md` — Sprint 13 team scoring distribution vs market (KS divergence)
+- `docs/audits/SPRINT13_VERIFICATION.md` — Sprint 13 end-to-end verification: tests, audits, Playwright, cleanup
 - `docs/audits/cleanup_manifest.csv` — File triage manifest
 
 Completed sprint plans and superseded dated audits are archived in `legacy/docs/audits/` for provenance.
+
+### Run all audits
+
+`scripts/run_all_audits.R` is the single driver — runs every `audit_*.R` script in
+`scripts/`, tees output to `run_logs/sprint13_audits/<script>.log`, writes a
+`manifest.json`, and exits non-zero if any audit fails:
+
+```bash
+Rscript scripts/run_all_audits.R
+```
 
 Daily evaluation/statistics contract (non-optional in `run_day.R`):
 - `run_day.R` refreshes cumulative Overall Accuracy + model-vs-market evaluation on every run

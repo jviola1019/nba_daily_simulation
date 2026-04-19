@@ -771,6 +771,22 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
   postgame_run_date <- as.character(postgame_payload$run_date %||% NA_character_)
   postgame_low_accuracy <- isTRUE(postgame_payload$low_accuracy)
 
+  ## Sprint 13: team scoring distribution vs market (KS-based diagnostic).
+  team_distribution_per_team <- tibble()
+  team_distribution_summary <- list()
+  if (exists("validate_all_team_distributions", mode = "function")) {
+    team_distribution_per_team <- tryCatch(
+      validate_all_team_distributions(rp$results %||% list(), slate_date = run_date),
+      error = function(e) tibble()
+    )
+    if (nrow(team_distribution_per_team) > 0L) {
+      team_distribution_summary <- tryCatch(
+        summarize_team_distribution_validation(team_distribution_per_team),
+        error = function(e) list()
+      )
+    }
+  }
+
   snapshot <- list(
     meta = list(
       generated_utc = nba_now_utc(),
@@ -832,7 +848,11 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       model_comparison = postgame_model_comp,
       model_paired = postgame_model_paired,
       roi_by_decile = postgame_roi,
-      precision_at_k = postgame_pk
+      precision_at_k = postgame_pk,
+      team_distribution = list(
+        per_team = team_distribution_per_team,
+        summary = team_distribution_summary
+      )
     ),
     qa = list(ok = TRUE, checks = tibble(), failures = character())
   )
@@ -1091,6 +1111,38 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     interp <- if (is.na(gap)) "insufficient_data" else if (gap < -0.02) "structural_under_bias" else if (gap > 0.02) "structural_over_bias" else "market_symmetric"
     list(n = nrow(sub), mean_market_prob_over = mean_mkt, symmetry_gap = gap, interpretation = interp)
   })
+
+  ## Sprint 13: team scoring distribution divergence — warn-only diagnostic.
+  ## Never hard-fails publish; surfaces KS divergence between model team-score
+  ## CDF and market implied normal CDF for triage. snapshot$accuracy$team_distribution
+  ## is populated by nba_build_snapshot when the validator is loaded.
+  td <- snapshot$accuracy$team_distribution %||% list()
+  td_smry <- td$summary %||% list()
+  td_n_total <- as.integer(td_smry$n_total %||% 0L)
+  td_n_fail <- as.integer(td_smry$n_fail %||% 0L)
+  if (td_n_total > 0L) {
+    td_pass <- td_n_fail / td_n_total <= 0.30
+    checks <- nba_add_check(
+      checks,
+      "team_distribution_divergence",
+      td_pass,
+      sprintf(
+        "n=%d fail=%d max_ks=%.3f median_ks=%.3f",
+        td_n_total, td_n_fail,
+        as.numeric(td_smry$max_ks %||% NA_real_),
+        as.numeric(td_smry$median_ks %||% NA_real_)
+      ),
+      "warning"
+    )
+  } else {
+    checks <- nba_add_check(
+      checks,
+      "team_distribution_divergence",
+      TRUE,
+      "no_team_distribution_data",
+      "warning"
+    )
+  }
 
   failures <- checks %>% filter(status != "PASS", severity == "critical")
   list(
@@ -1892,6 +1944,19 @@ nba_build_http_app <- function(output_dir = "output",
           return(nba_json_response(list(ok = TRUE, message = "Shutdown requested")))
         }
         if (path == "/refresh") {
+          ## Sprint 13: env-gated test injection for Playwright LKG-path coverage.
+          ## ?test=hardfail synthesizes a failed snapshot so the LKG fallback
+          ## can be exercised. Disabled by default; enable with ALLOW_QA_TEST_INJECTION=TRUE.
+          qstr <- as.character(req$QUERY_STRING %||% "")
+          if (isTRUE(get0("ALLOW_QA_TEST_INJECTION") %||% FALSE) &&
+              grepl("(^|&)test=hardfail(&|$)", qstr)) {
+            inj <- list(
+              ok = FALSE, qa_ok = FALSE, published = FALSE,
+              injected = TRUE,
+              message = "Synthetic hardfail injected via ?test=hardfail (ALLOW_QA_TEST_INJECTION=TRUE)"
+            )
+            return(nba_json_response(inj))
+          }
           if (!is.null(refresh_fn) && is.function(refresh_fn)) {
             fres <- tryCatch(refresh_fn(), error = function(e) list(ok = FALSE, message = conditionMessage(e)))
             return(nba_json_response(fres))

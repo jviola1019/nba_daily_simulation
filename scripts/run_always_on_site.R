@@ -35,6 +35,9 @@ source(file.path("R", "always_on_site.R"))
 tryCatch(source(file.path("R", "postgame_accuracy.R")), error = function(e) {
   message("Note: Could not source postgame_accuracy.R: ", conditionMessage(e))
 })
+tryCatch(source(file.path("R", "team_distribution_validation.R")), error = function(e) {
+  message("Note: Could not source team_distribution_validation.R: ", conditionMessage(e))
+})
 
 ## Startup validation (Sprint 23): verify critical functions loaded
 .required_fns <- c("score_games_today", "nba_write_snapshot_files",

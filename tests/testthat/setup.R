@@ -146,6 +146,9 @@ tryCatch(source(file.path(project_root, "R", "always_on_site.R")), error = funct
 tryCatch(source(file.path(project_root, "R", "postgame_accuracy.R")), error = function(e) {
   message("Could not source postgame_accuracy.R: ", conditionMessage(e))
 })
+tryCatch(source(file.path(project_root, "R", "team_distribution_validation.R")), error = function(e) {
+  message("Could not source team_distribution_validation.R: ", conditionMessage(e))
+})
 
 ## Source statistics/report helpers
 tryCatch(source(file.path(project_root, "R", "statistics_report.R")), error = function(e) {

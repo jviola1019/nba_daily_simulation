@@ -687,6 +687,25 @@ SLOPE_RECAL_PARAMS <- list(
 )
 
 ## =============================================================================
+## TEAM SCORING DISTRIBUTION VALIDATOR (Sprint 13)
+## =============================================================================
+## Compares the model's team-score Monte-Carlo CDF to the implied normal CDF
+## from totals + spreads using one-sample Kolmogorov-Smirnov. Diagnostic only;
+## never gates publish (warn-level QA check).
+TEAM_DIST_KS_THRESHOLDS <- list(
+  warn_ks_stat = 0.10,   # KS > 0.10 → warn
+  fail_ks_stat = 0.20,   # KS > 0.20 → fail
+  warn_p_value = 0.05,
+  fail_p_value = 0.001,
+  min_n_sim    = 500L
+)
+
+## Debug-only QA-fail injection switch for Playwright LKG-path testing.
+## When TRUE, /refresh accepts ?test=hardfail to fabricate a failed snapshot
+## so the LKG fallback path can be exercised. MUST stay FALSE in production.
+ALLOW_QA_TEST_INJECTION <- FALSE
+
+## =============================================================================
 ## VALIDATION SCHEMA (Train/Validation/Test Splits)
 ## =============================================================================
 
