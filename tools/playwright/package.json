@@ -1,0 +1,15 @@
+{
+  "name": "nba-playwright",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright dashboard verification for the NBA Monte Carlo always-on site. See CLAUDE.md for the contract rules this suite checks.",
+  "scripts": {
+    "install-browsers": "playwright install chromium",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "report": "playwright show-report ../../run_logs/playwright-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1"
+  }
+}

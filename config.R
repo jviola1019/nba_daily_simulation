@@ -117,15 +117,26 @@ POSITIONAL_OPP_MIN_GAMES <- 3L
 ## matters more, series context (wins/losses/elimination) shifts intensity.
 ## Auto-detect by date; override via season_type parameter at call sites.
 IS_PLAYOFFS_AUTO_DETECT <- TRUE
-PLAYOFFS_START_DATE <- "2026-04-18"
+PLAYOFFS_START_DATE <- Sys.getenv("PLAYOFFS_START_DATE", unset = "2026-04-18")
+## Play-in tournament window (covers 2026-04-14 through 2026-04-17 for the 2026 season).
+PLAYIN_START_DATE <- Sys.getenv("PLAYIN_START_DATE", unset = "2026-04-14")
 ## Tighten rotation to top-N players by projected minutes when is_playoffs=TRUE.
 PLAYOFF_ROTATION_DEPTH <- 8L
+## Hard per-game cap on any single player's projected minutes in playoffs/play-in.
+PLAYOFF_MAX_SINGLE_PLAYER_MINUTES <- as.integer(
+  Sys.getenv("PLAYOFF_MAX_SINGLE_PLAYER_MINUTES", unset = "44")
+)
 ## Floor (in projected minutes) below which a player is zeroed out in playoffs.
 PLAYOFF_MIN_MINUTES_THRESHOLD <- 20
 ## Enable series context feature engineering (game number, series record, rest diff).
 PLAYOFF_SERIES_CONTEXT_ENABLED <- TRUE
 ## Modest home court multiplier applied to team mu in playoff home games.
 PLAYOFF_HOME_COURT_MULTIPLIER <- 1.015
+## Hard timeout for the run_day.R subprocess launched by the always-on site.
+## If the subprocess exceeds this wall-clock budget it is killed and the lock is cleared.
+SUBPROCESS_TIMEOUT_SEC <- as.integer(
+  Sys.getenv("SUBPROCESS_TIMEOUT_SEC", unset = "600")
+)
 
 ## =============================================================================
 ## PROP TYPES
