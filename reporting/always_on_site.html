@@ -392,6 +392,69 @@
       .bar-row { grid-template-columns: 1fr; gap: 6px; }
       .rec-grid { grid-template-columns: 1fr; }
     }
+    /* Sprint 13: Team distribution panel */
+    .td-summary {
+      grid-template-columns: repeat(7, minmax(110px, 1fr));
+      margin-bottom: 14px;
+    }
+    .td-summary .kpi.td-ok    { border-color: rgba(0,230,118,0.4);  background: linear-gradient(135deg, var(--panel-alt), rgba(0,230,118,0.06)); }
+    .td-summary .kpi.td-warn  { border-color: rgba(255,171,0,0.4);  background: linear-gradient(135deg, var(--panel-alt), rgba(255,171,0,0.06)); }
+    .td-summary .kpi.td-fail  { border-color: rgba(255,82,82,0.4);  background: linear-gradient(135deg, var(--panel-alt), rgba(255,82,82,0.06)); }
+    .td-summary .kpi .v.td-ok-v   { color: var(--ok); }
+    .td-summary .kpi .v.td-warn-v { color: var(--warn); }
+    .td-summary .kpi .v.td-fail-v { color: var(--bad); }
+    .td-heatmap {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .td-cell {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: var(--panel-alt);
+      position: relative;
+      overflow: hidden;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+    .td-cell:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 6px 20px rgba(0,200,255,0.1); }
+    .td-cell::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+      background: var(--accent);
+    }
+    .td-cell.td-c-ok::before    { background: var(--ok); }
+    .td-cell.td-c-warn::before  { background: var(--warn); }
+    .td-cell.td-c-fail::before  { background: var(--bad); }
+    .td-cell.td-c-insufficient_data::before { background: var(--muted); }
+    .td-cell .td-team { font-weight: 700; font-size: 13px; color: var(--ink); }
+    .td-cell .td-match { font-size: 10px; color: var(--muted); margin-top: 2px; }
+    .td-cell .td-row { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 6px; }
+    .td-cell .td-row b { color: var(--ink); font-weight: 600; }
+    .td-cell .td-bar {
+      margin-top: 8px;
+      height: 5px;
+      background: rgba(30,52,86,0.8);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .td-cell .td-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--ok), var(--warn), var(--bad));
+      transition: width 0.4s ease;
+    }
+    /* Sprint 13: Mouse-follow spotlight on rec-card */
+    .rec-card { --mx: 50%; --my: 50%; }
+    .rec-card::after {
+      content: "";
+      position: absolute; inset: 0;
+      background: radial-gradient(420px circle at var(--mx) var(--my), rgba(0,200,255,0.10), transparent 55%);
+      opacity: 0;
+      transition: opacity 0.25s ease;
+      pointer-events: none;
+    }
+    .rec-card:hover::after { opacity: 1; }
   </style>
 </head>
 <body>
@@ -427,6 +490,7 @@
       <button class="tab" data-panel="pTeams">Team Markets</button>
       <button class="tab" data-panel="pLive">Live In-Game</button>
       <button class="tab" data-panel="pAccuracy">Accuracy</button>
+      <button class="tab" data-panel="pTeamDist">Team Distribution</button>
       <button class="tab" data-panel="pQa">Data Quality</button>
       <button class="tab" data-panel="pMethod">Methodology</button>
     </nav>
@@ -492,6 +556,26 @@
       <div id="tblAccuracySummary"></div>
       <div id="tblAccuracyDiag"></div>
       <div id="tblAccuracyWorst"></div>
+    </section>
+
+    <section id="pTeamDist" class="panel">
+      <div class="row">
+        <div class="title">Team Scoring Distribution vs Market</div>
+        <input type="text" id="searchTeamDist" placeholder="Search team or matchup...">
+        <select id="statusTeamDist">
+          <option value="">All status</option>
+          <option value="ok">OK</option>
+          <option value="warn">Warn</option>
+          <option value="fail">Fail</option>
+          <option value="insufficient_data">Insufficient</option>
+        </select>
+      </div>
+      <div class="td-summary kpis" id="teamDistSummary"></div>
+      <div id="teamDistMsg" class="empty"></div>
+      <div id="teamDistHeatmap"></div>
+      <div id="tblTeamDist"></div>
+      <div class="row-count" id="countTeamDist"></div>
+      <div class="foot">One-sample Kolmogorov–Smirnov: model team-score draws vs market-implied normal CDF (totals + spreads). Diagnostic only — never gates publish.</div>
     </section>
 
     <section id="pQa" class="panel">
@@ -919,6 +1003,130 @@
       ], "accWorst");
     }
 
+    /* Sprint 13: count-up animation for KPIs (eased) */
+    function animateCountUps(scope) {
+      const els = (scope || document).querySelectorAll("[data-countup]");
+      els.forEach(el => {
+        const target = Number(el.dataset.countup);
+        if (!Number.isFinite(target)) return;
+        const dur = 600;
+        const start = performance.now();
+        function step(now) {
+          const t = Math.min(1, (now - start) / dur);
+          const eased = 1 - Math.pow(1 - t, 3);
+          el.textContent = Math.round(target * eased).toString();
+          if (t < 1) requestAnimationFrame(step);
+        }
+        requestAnimationFrame(step);
+      });
+    }
+
+    /* Sprint 13: Mouse-follow spotlight on .rec-card (delegated) */
+    document.addEventListener("mousemove", (e) => {
+      const card = e.target.closest && e.target.closest(".rec-card");
+      if (!card) return;
+      const r = card.getBoundingClientRect();
+      card.style.setProperty("--mx", ((e.clientX - r.left) / r.width * 100) + "%");
+      card.style.setProperty("--my", ((e.clientY - r.top) / r.height * 100) + "%");
+    });
+
+    /* Sprint 13: Team distribution panel renderer.
+       Data source: state.accuracy.team_distribution. All string interpolations
+       below pass through esc() (HTML-escaped) or fmtNum/Number (numeric only),
+       same convention as buildTable / renderRecs above. */
+    function renderTeamDist() {
+      const td = (state.accuracy && state.accuracy.team_distribution) || {};
+      const summary = td.summary || {};
+      const perTeamAll = Array.isArray(td.per_team) ? td.per_team : [];
+      const summaryEl = document.getElementById("teamDistSummary");
+      const msgEl = document.getElementById("teamDistMsg");
+      const heatEl = document.getElementById("teamDistHeatmap");
+      const tblEl = document.getElementById("tblTeamDist");
+      const cntEl = document.getElementById("countTeamDist");
+
+      const nTotal = Number(summary.n_total ?? perTeamAll.length ?? 0);
+      const nOk    = Number(summary.n_ok ?? 0);
+      const nWarn  = Number(summary.n_warn ?? 0);
+      const nFail  = Number(summary.n_fail ?? 0);
+      const nIns   = Number(summary.n_insufficient ?? 0);
+      const medKs  = summary.median_ks;
+      const maxKs  = summary.max_ks;
+
+      const sumHtml = [
+        `<div class="kpi"><div class="k">Teams</div><div class="v" data-countup="${nTotal}">${nTotal}</div></div>`,
+        `<div class="kpi td-ok"><div class="k">OK</div><div class="v td-ok-v" data-countup="${nOk}">${nOk}</div></div>`,
+        `<div class="kpi td-warn"><div class="k">Warn</div><div class="v td-warn-v" data-countup="${nWarn}">${nWarn}</div></div>`,
+        `<div class="kpi td-fail"><div class="k">Fail</div><div class="v td-fail-v" data-countup="${nFail}">${nFail}</div></div>`,
+        `<div class="kpi"><div class="k">Insufficient</div><div class="v" data-countup="${nIns}">${nIns}</div></div>`,
+        `<div class="kpi"><div class="k">Median KS</div><div class="v">${Number.isFinite(medKs) ? fmtNum(medKs, 3) : "&mdash;"}</div></div>`,
+        `<div class="kpi"><div class="k">Max KS</div><div class="v">${Number.isFinite(maxKs) ? fmtNum(maxKs, 3) : "&mdash;"}</div></div>`
+      ].join("");
+      summaryEl.innerHTML = sumHtml;
+      animateCountUps(summaryEl);
+
+      if (perTeamAll.length === 0) {
+        msgEl.textContent = "No team-distribution rows for this slate. " + (td.message || "");
+        heatEl.innerHTML = "";
+        tblEl.innerHTML = "";
+        cntEl.textContent = "";
+        return;
+      }
+      msgEl.textContent = "";
+
+      const q = (document.getElementById("searchTeamDist")?.value || "").toLowerCase();
+      const stf = (document.getElementById("statusTeamDist")?.value || "");
+      const rows = perTeamAll.filter(r => {
+        const txt = `${r.team || ""} ${r.matchup || ""} ${r.opponent || ""}`.toLowerCase();
+        if (q && !txt.includes(q)) return false;
+        if (stf && String(r.status || "") !== stf) return false;
+        return true;
+      });
+
+      const heatRows = rows.filter(r => r.status !== "insufficient_data").slice(0, 60);
+      const heatCells = heatRows.map(r => {
+        const st = String(r.status || "insufficient_data");
+        const stClass = "td-c-" + (["ok","warn","fail","insufficient_data"].includes(st) ? st : "insufficient_data");
+        const ks = Number(r.ks_stat);
+        const w = Number.isFinite(ks) ? Math.max(2, Math.min(100, Math.round(ks * 250))) : 0;
+        const delta = Number(r.mean_delta);
+        const dStr = Number.isFinite(delta) ? (delta >= 0 ? "+" : "") + fmtNum(delta, 1) : "&mdash;";
+        const sdR = Number(r.sd_ratio);
+        const sdStr = Number.isFinite(sdR) ? fmtNum(sdR, 2) : "&mdash;";
+        const p = Number(r.ks_p_value);
+        const pStr = Number.isFinite(p) ? fmtNum(p, 3) : "&mdash;";
+        return [
+          `<div class="td-cell ${stClass}">`,
+          `<div class="td-team">${esc(r.team || "")}</div>`,
+          `<div class="td-match">${esc(r.matchup || "")} &middot; ${esc(r.side || "")}</div>`,
+          `<div class="td-row"><span>KS</span><b>${Number.isFinite(ks) ? fmtNum(ks, 3) : "&mdash;"}</b></div>`,
+          `<div class="td-row"><span>p-value</span><b>${pStr}</b></div>`,
+          `<div class="td-row"><span>&Delta; mean</span><b>${dStr}</b></div>`,
+          `<div class="td-row"><span>&sigma; ratio</span><b>${sdStr}</b></div>`,
+          `<div class="td-bar"><div class="td-bar-fill" style="width:${w}%"></div></div>`,
+          `</div>`
+        ].join("");
+      }).join("");
+      heatEl.innerHTML = heatRows.length === 0 ? "" : `<div class="td-heatmap">${heatCells}</div>`;
+
+      const cols = [
+        { key: "matchup", label: "Matchup" },
+        { key: "team", label: "Team" },
+        { key: "side", label: "Side" },
+        { key: "n_sim", label: "n_sim", num: true },
+        { key: "market_mean", label: "Mkt Mean", num: true, render: v => fmtNum(v, 1) },
+        { key: "market_sd", label: "Mkt SD", num: true, render: v => fmtNum(v, 2) },
+        { key: "ks_stat", label: "KS", num: true, render: v => fmtNum(v, 3) },
+        { key: "ks_p_value", label: "p", num: true, render: v => fmtNum(v, 3) },
+        { key: "mean_delta", label: "&Delta; Mean", num: true, render: v => fmtNum(v, 2) },
+        { key: "sd_ratio", label: "&sigma; Ratio", num: true, render: v => fmtNum(v, 2) },
+        { key: "status", label: "Status", render: (v) => {
+          const cls = v === "ok" ? "ok" : v === "warn" ? "warn" : v === "fail" ? "bad" : "warn";
+          return badge(String(v || ""), cls);
+        }}
+      ];
+      tblEl.innerHTML = buildTable(rows, cols, "teamDist", "countTeamDist");
+    }
+
     function renderMetaAndQa() {
       const m = state.meta || {};
       const qa = state.qa || {};
@@ -933,11 +1141,33 @@
         document.getElementById("qaFailures").textContent = fails;
         banner.classList.add("visible");
       }
-      document.getElementById("kGames").innerHTML = esc(m.n_games ?? 0);
-      document.getElementById("kProps").innerHTML = esc(m.n_props ?? 0);
-      document.getElementById("kTeams").innerHTML = esc(m.n_team_markets ?? 0);
-      const nLive = m.n_live ?? 0;
-      document.getElementById("kLive").innerHTML = nLive > 0 ? `<span class="pulse"></span>${esc(nLive)}` : esc(nLive);
+      function setKpi(id, n, prefix) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const val = Number(n ?? 0);
+        if (!Number.isFinite(val)) { el.textContent = String(n ?? "0"); return; }
+        const prev = Number(el.dataset.last ?? 0);
+        if (val !== prev) {
+          el.dataset.last = String(val);
+          const start = performance.now();
+          const dur = 600;
+          function step(now) {
+            const t = Math.min(1, (now - start) / dur);
+            const eased = 1 - Math.pow(1 - t, 3);
+            const cur = Math.round(prev + (val - prev) * eased);
+            el.innerHTML = (prefix || "") + cur;
+            if (t < 1) requestAnimationFrame(step);
+          }
+          requestAnimationFrame(step);
+        } else {
+          el.innerHTML = (prefix || "") + val;
+        }
+      }
+      setKpi("kGames", m.n_games);
+      setKpi("kProps", m.n_props);
+      setKpi("kTeams", m.n_team_markets);
+      const nLive = Number(m.n_live ?? 0);
+      setKpi("kLive", nLive, nLive > 0 ? `<span class="pulse"></span>` : "");
 
       const back = m.backtest || {};
       const prov = m.providers || {};
@@ -986,7 +1216,8 @@
         ["searchProps", renderProps], ["teamProps", renderProps], ["statProps", renderProps], ["bookProps", renderProps], ["staleProps", renderProps], ["statusProps", renderProps],
         ["searchTeams", renderTeams], ["teamTeams", renderTeams], ["bookTeams", renderTeams], ["staleTeams", renderTeams],
         ["searchLive", renderLive], ["teamLive", renderLive], ["bookLive", renderLive],
-        ["searchAccuracy", renderAccuracy]
+        ["searchAccuracy", renderAccuracy],
+        ["searchTeamDist", renderTeamDist], ["statusTeamDist", renderTeamDist]
       ];
       pairs.forEach(([id, fn]) => {
         const el = document.getElementById(id);
@@ -1007,7 +1238,8 @@
       const key = th.dataset.key;
       const isNum = th.dataset.num === "true";
       const renderMap = { recs: renderRecs, props: renderProps, teams: renderTeams, live: renderLive,
-        accSummary: renderAccuracy, accDiag: renderAccuracy, accWorst: renderAccuracy, qaSummary: renderMetaAndQa, qaChecks: renderMetaAndQa };
+        accSummary: renderAccuracy, accDiag: renderAccuracy, accWorst: renderAccuracy, qaSummary: renderMetaAndQa, qaChecks: renderMetaAndQa,
+        teamDist: renderTeamDist };
       toggleSort(tableId, key, isNum, renderMap[tableId]);
     });
 
@@ -1036,6 +1268,7 @@
         renderTeams();
         renderLive();
         renderAccuracy();
+        renderTeamDist();
       } catch (err) {
         document.getElementById("metaLine").innerHTML = `<span style="color:var(--bad)">Update error: ${esc(err.message || err)}</span>`;
       } finally {
