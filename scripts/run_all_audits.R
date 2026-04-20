@@ -5,6 +5,7 @@
 ## Usage:
 ##   Rscript scripts/run_all_audits.R
 ##   Rscript scripts/run_all_audits.R --skip=audit_live_vs_pregame.R,audit_skew_stat_tests.R
+##   AUDIT_SKIP=audit_live_vs_pregame.R Rscript scripts/run_all_audits.R
 ##
 ## Each audit runs in its own Rscript subprocess so a single failure does not
 ## abort the rest. Outputs (stdout + stderr) are tee'd to:
@@ -12,6 +13,8 @@
 ##
 ## A roll-up `manifest.json` records: script, exit_code, runtime_sec, log_path.
 ## Driver exits with code 1 if any audit returned a non-zero exit code.
+## On failure, prints GitHub-Actions-style `::error file=...` lines so CI
+## surfaces them in the PR checks view.
 ## =============================================================================
 
 suppressWarnings(suppressPackageStartupMessages({
@@ -25,8 +28,12 @@ args <- commandArgs(trailingOnly = TRUE)
   sub(paste0("^--", name, "="), "", hit[1])
 }
 
-skip_list <- strsplit(.flag("skip", ""), ",", fixed = TRUE)[[1]]
+## CLI flag wins over env var; concatenate both so CI can layer.
+env_skip <- Sys.getenv("AUDIT_SKIP", unset = "")
+raw_skip <- paste(c(.flag("skip", ""), env_skip), collapse = ",")
+skip_list <- strsplit(raw_skip, ",", fixed = TRUE)[[1]]
 skip_list <- trimws(skip_list[nzchar(skip_list)])
+skip_list <- unique(skip_list)
 
 scripts_dir <- "scripts"
 out_dir <- file.path("run_logs", "sprint13_audits")
@@ -101,6 +108,13 @@ if (length(failed) > 0L) {
     cat(sprintf("  - %s (exit=%s, error=%s)\n",
                 r$script, as.character(r$exit_code),
                 ifelse(is.na(r$error), "-", r$error)))
+  }
+  ## GitHub-Actions annotation so failures show up as PR-check errors.
+  if (nzchar(Sys.getenv("GITHUB_ACTIONS"))) {
+    for (r in failed) {
+      cat(sprintf("::error file=scripts/%s::audit exited %s (see %s)\n",
+                  r$script, as.character(r$exit_code), r$log_path))
+    }
   }
   quit(status = 1L)
 }

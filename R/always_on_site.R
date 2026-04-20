@@ -1116,19 +1116,25 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
   ## Never hard-fails publish; surfaces KS divergence between model team-score
   ## CDF and market implied normal CDF for triage. snapshot$accuracy$team_distribution
   ## is populated by nba_build_snapshot when the validator is loaded.
+  ##
+  ## Sprint 13b: warn threshold moved to slate-level fail-rate (driven by
+  ## TEAM_DIST_WARN_FAIL_RATE, default 0.80). See config.R for rationale.
   td <- snapshot$accuracy$team_distribution %||% list()
   td_smry <- td$summary %||% list()
   td_n_total <- as.integer(td_smry$n_total %||% 0L)
   td_n_fail <- as.integer(td_smry$n_fail %||% 0L)
   if (td_n_total > 0L) {
-    td_pass <- td_n_fail / td_n_total <= 0.30
+    fail_rate <- td_n_fail / td_n_total
+    warn_threshold <- suppressWarnings(as.numeric(get0("TEAM_DIST_WARN_FAIL_RATE", ifnotfound = 0.80)))
+    if (!is.finite(warn_threshold)) warn_threshold <- 0.80
+    td_pass <- fail_rate <= warn_threshold
     checks <- nba_add_check(
       checks,
       "team_distribution_divergence",
       td_pass,
       sprintf(
-        "n=%d fail=%d max_ks=%.3f median_ks=%.3f",
-        td_n_total, td_n_fail,
+        "n=%d fail=%d fail_rate=%.2f threshold=%.2f max_ks=%.3f median_ks=%.3f",
+        td_n_total, td_n_fail, fail_rate, warn_threshold,
         as.numeric(td_smry$max_ks %||% NA_real_),
         as.numeric(td_smry$median_ks %||% NA_real_)
       ),

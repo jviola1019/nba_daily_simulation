@@ -3,7 +3,9 @@
 # Loads walk-forward backtest CSV, computes per-stat actual over rate vs
 # model probability, and finds optimal offset minimizing Brier score.
 #
-# Usage: Rscript scripts/audit_per_stat_shrinkage.R
+# Usage:
+#   Rscript scripts/audit_per_stat_shrinkage.R
+#   Rscript scripts/audit_per_stat_shrinkage.R --backtest=<path>
 # Output: Console summary + CSV at output/audit_shrinkage_offsets.csv
 
 suppressPackageStartupMessages({
@@ -12,21 +14,20 @@ suppressPackageStartupMessages({
   library(tidyr)
 })
 
+source(file.path("R", "eval_utils.R"))
+
+.args <- commandArgs(trailingOnly = TRUE)
+.cli_backtest <- {
+  m <- grep("^--backtest=", .args, value = TRUE)
+  if (length(m)) sub("^--backtest=", "", m[1]) else NULL
+}
+
 cat("═══════════════════════════════════════════════════════════\n")
 cat("  Per-Stat Shrinkage Offset Analysis\n")
 cat("═══════════════════════════════════════════════════════════\n\n")
 
 # ── Load backtest data ──────────────────────────────────────────────────────
-bt_path <- "output/walk_forward_backtest.csv"
-if (!file.exists(bt_path)) {
-  bt_path <- list.files("output", pattern = "backtest.*\\.csv$",
-                        full.names = TRUE, recursive = TRUE)[1]
-}
-if (is.na(bt_path) || !file.exists(bt_path)) {
-
-  stop("No backtest CSV found in output/. Run pipeline first.")
-}
-
+bt_path <- resolve_walk_forward_csv(cli_arg = .cli_backtest)
 bt <- read_csv(bt_path, show_col_types = FALSE)
 cat(sprintf("Loaded %d rows from %s\n", nrow(bt), bt_path))
 
@@ -56,8 +57,7 @@ stats <- unique(bt$stat_type_clean)
 cat(sprintf("Stats found: %s\n\n", paste(stats, collapse = ", ")))
 
 # ── Per-stat analysis ──────────────────────────────────────────────────────
-## Sprint 21: source shared metric functions instead of inline defs
-source(file.path("R", "eval_utils.R"))
+## Metric helpers already sourced at top (`R/eval_utils.R`).
 
 results <- list()
 for (st in stats) {

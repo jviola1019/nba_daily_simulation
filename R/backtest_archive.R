@@ -1335,7 +1335,16 @@ suppressPackageStartupMessages({
     out$.team_norm != out$id_team_norm
   id_matchup_mismatch <- !is.na(out$actual_value_id) & !is.na(out$.matchup_any) & !is.na(out$id_matchup_any) &
     out$.matchup_any != out$id_matchup_any
-  id_valid <- !is.na(out$actual_value_id) & !id_team_mismatch & !id_matchup_mismatch
+  ## Date-consistency guard (Sprint 13b): a stale game_id in the prop cache
+  ## can point at a player's *previous* game when teams play back-to-back. If
+  ## the resolved boxscore date does not match the prop's game_date (within
+  ## the explicit rollover tolerance), reject the id-match and fall through
+  ## to the date_team_player path so the right night's stats are used.
+  id_date_skew <- !is.na(out$actual_value_id) & !is.na(out$id_game_date) &
+    !is.na(out$game_date) &
+    (as.Date(out$id_game_date) != as.Date(out$game_date))
+  id_valid <- !is.na(out$actual_value_id) & !id_team_mismatch &
+    !id_matchup_mismatch & !id_date_skew
   dtp_valid <- !is.na(out$actual_value_dtp) &
     (!is.na(out$.matchup_any) & nzchar(out$.matchup_any))
   dname_team_mismatch <- !is.na(out$actual_value_dname) & !is.na(out$.team_norm) & !is.na(out$dname_team_norm) &
@@ -1410,6 +1419,7 @@ suppressPackageStartupMessages({
     if (isTRUE(team_outside_matchup[[i]])) flags <- c(flags, "team_outside_matchup")
     if (isTRUE(id_team_mismatch[[i]])) flags <- c(flags, "id_team_mismatch")
     if (isTRUE(id_matchup_mismatch[[i]])) flags <- c(flags, "id_matchup_mismatch")
+    if (isTRUE(id_date_skew[[i]])) flags <- c(flags, "id_date_skew")
     if (isTRUE(dname_team_mismatch[[i]])) flags <- c(flags, "name_team_mismatch")
     if (isTRUE(out$dname_ambiguous[[i]])) flags <- c(flags, "name_match_ambiguous")
     if (isTRUE(rollover_not_confirmed[[i]])) flags <- c(flags, "rollover_not_confirmed")

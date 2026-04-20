@@ -147,3 +147,41 @@ test_that("real Apr-14 snapshot produces a non-empty validation tibble", {
   expect_equal(smry$n_total, nrow(res))
   expect_true(smry$n_evaluable + smry$n_insufficient == smry$n_total)
 })
+
+## Sprint 13b — aggregate warn threshold gate (TEAM_DIST_WARN_FAIL_RATE).
+## Verifies nba_snapshot_qa() produces PASS when slate fail-rate ≤ threshold
+## and FAIL above it. Uses a fabricated snapshot — synthetic is only
+## permitted for test fixtures; production data never uses synthetic lines.
+test_that("team_distribution_divergence fires only above slate-level threshold", {
+  skip_if_not(exists("nba_snapshot_qa", mode = "function"),
+              "nba_snapshot_qa() not loaded")
+
+  .mock_snap <- function(n_total, n_fail) {
+    list(
+      props = list(rows = tibble()),
+      teams = list(rows = tibble()),
+      live  = list(rows = tibble()),
+      accuracy = list(team_distribution = list(
+        summary = list(n_total = n_total, n_fail = n_fail,
+                       max_ks = 0.5, median_ks = 0.3)
+      ))
+    )
+  }
+
+  ## Below threshold → PASS. 4/8 = 0.50 ≤ 0.80.
+  qa_pass <- nba_snapshot_qa(.mock_snap(8L, 4L))
+  chk_pass <- qa_pass$checks %>%
+    dplyr::filter(check == "team_distribution_divergence")
+  expect_equal(nrow(chk_pass), 1L)
+  expect_equal(chk_pass$status, "PASS")
+  expect_true(grepl("fail_rate=0\\.50", chk_pass$detail))
+  expect_true(grepl("threshold=0\\.80", chk_pass$detail))
+
+  ## Above threshold → FAIL (warn severity; publish not blocked).
+  qa_fail <- nba_snapshot_qa(.mock_snap(8L, 8L))
+  chk_fail <- qa_fail$checks %>%
+    dplyr::filter(check == "team_distribution_divergence")
+  expect_equal(chk_fail$status, "FAIL")
+  expect_equal(chk_fail$severity, "warning")
+  expect_true(qa_fail$ok)  ## still ok — warning-only
+})

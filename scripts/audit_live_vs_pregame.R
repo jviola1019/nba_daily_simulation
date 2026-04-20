@@ -2,6 +2,10 @@
 ## =============================================================================
 ## Live vs Pregame Prop Comparison
 ## =============================================================================
+## SKIPPED BY run_all_audits.R (--skip default) because it requires
+## run_logs/live_props/ — logs only produced when the always-on site is
+## serving live in-game snapshots. It is still runnable on demand.
+## ==============================================================================
 ## Joins live-loop prop snapshots (run_logs/live_props/) against resolved
 ## pregame backtest (backtest/results/walk_forward_*.csv) to compare:
 ##   1. Probability accuracy (Brier, logloss) live vs pregame

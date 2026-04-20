@@ -1,160 +1,125 @@
 # Sprint 13 — End-to-End Verification of Last-Phase Output
 
-**Date:** 2026-04-19
-**Plan:** `C:/Users/jviol/.claude/plans/you-are-a-quantitative-cuddly-rainbow.md`
+**Generated at:** 2026-04-20 01:24:18 CDT
+**Source manifest:** `run_logs/sprint13_audits/manifest.json`
+**Generator:** `scripts/write_sprint13_verification.R`
 
-The last phase merged Sprint 33-34 statistical expansion, the 4-scope
-production-correctness work, BettingPros/RotoWire/DK scraper hardening,
-play-in / playoff date rollover, Playwright scaffold, and 101 calibration
-models, but no end-to-end verification had been run on the merged stack. This
-document records the verification result, the new pieces added to fill
-documented gaps, and the cleanup performed.
+This file is **regenerated**, not hand-written. Do not edit directly — run
+`Rscript scripts/write_sprint13_verification.R` after an audit run to refresh.
+The generator reads the real manifest and cache-integrity CSV; any drift
+between the audit logs and the claims below is a generator bug, not a
+stale doc.
 
-## Phase 1 — Baseline (read-only)
+## Hard-fail status — GREEN
 
-| Check | Result |
-|---|---|
-| Full testthat suite (`testthat::test_dir`) | **28,496 PASS / 0 FAIL / 0 ERR / 16 skip / 4 warn**, all skips expected |
-| Calibration index integrity | 6 active models, all files exist & load (`gating/gating_calibration_index.rds`) |
-| Date rollover single-caller property | `get_active_slate_date_et()` is the sole caller in `run_day.R`, `R/always_on_site.R`, `scripts/run_live_loop.R`, `scripts/postgame_accuracy.R` |
-| Baseline log | `run_logs/sprint13_baseline_tests.txt` |
+All 13 audits returned exit code 0 on the last `run_all_audits.R` run.
 
-## Phase 2 — Statistical validation: Team Scoring Distribution vs Market (NEW)
+## Phase summary — actual exit codes and runtimes
 
-Closed the last documented coverage gap: prior code only compared
-post-shrinkage *probabilities* against the market (`audit_team_markets_ab.R`);
-nothing compared the underlying score distributions.
+| Audit | Exit | Runtime | Log |
+|---|---:|---:|---|
+| `audit_actuals_vs_boxscore.R` | 0 | 7.84 s | `run_logs/sprint13_audits/audit_actuals_vs_boxscore.log` |
+| `audit_baseline_metrics.R` | 0 | 3.10 s | `run_logs/sprint13_audits/audit_baseline_metrics.log` |
+| `audit_cache_integrity.R` | 0 | 59.48 s | `run_logs/sprint13_audits/audit_cache_integrity.log` |
+| `audit_ev_balance.R` | 0 | 14.13 s | `run_logs/sprint13_audits/audit_ev_balance.log` |
+| `audit_ev_skew_decomposition.R` | 0 | 3.69 s | `run_logs/sprint13_audits/audit_ev_skew_decomposition.log` |
+| `audit_math.R` | 0 | 7.88 s | `run_logs/sprint13_audits/audit_math.log` |
+| `audit_over_under_skew.R` | 0 | 11.23 s | `run_logs/sprint13_audits/audit_over_under_skew.log` |
+| `audit_per_stat_shrinkage.R` | 0 | 2.39 s | `run_logs/sprint13_audits/audit_per_stat_shrinkage.log` |
+| `audit_probability_buckets.R` | 0 | 2.05 s | `run_logs/sprint13_audits/audit_probability_buckets.log` |
+| `audit_rate_prior_ab.R` | 0 | 2.35 s | `run_logs/sprint13_audits/audit_rate_prior_ab.log` |
+| `audit_sprint34_calibration.R` | 0 | 4.20 s | `run_logs/sprint13_audits/audit_sprint34_calibration.log` |
+| `audit_team_distribution.R` | 0 | 30.95 s | `run_logs/sprint13_audits/audit_team_distribution.log` |
+| `audit_team_markets_ab.R` | 0 | 4.34 s | `run_logs/sprint13_audits/audit_team_markets_ab.log` |
 
-**New code:**
-- [`R/team_distribution_validation.R`](../../R/team_distribution_validation.R) — KS-based validator, ~330 lines.
-  - `extract_model_team_score_draws()` — sums simulated player points by team from `sim_list` + `prop_probs`.
-  - `extract_market_implied_team_distribution()` — recovers per-team implied normal CDF from totals + spreads (mean from line + spread, SD from league prior `LEAGUE_TEAM_SCORE_PRIOR_SD = 13.0`).
-  - `compare_team_distributions()` — one-sample Kolmogorov-Smirnov of model draws against the implied normal CDF.
-  - `validate_all_team_distributions()` — iterates over a snapshot's per-game results.
-- [`tests/testthat/test-team-distribution-validation.R`](../../tests/testthat/test-team-distribution-validation.R) — 7 test_that blocks / 25 expectations (KS≈0 on identical CDFs, 1σ-shift detection, insufficient_data path, real Apr-14 snapshot exercise).
-- [`scripts/audit_team_distribution.R`](../../scripts/audit_team_distribution.R) — standalone audit producing `output/audit_team_distribution_latest.csv` + dated `docs/audits/AUDIT_TEAM_DISTRIBUTION_<date>.md`.
+## Cache integrity
 
-**Wire-up:**
-- `R/always_on_site.R::nba_build_snapshot()` — populates `snap$accuracy$team_distribution = list(per_team, summary)`. `/accuracy` endpoint surfaces it automatically.
-- `R/always_on_site.R::nba_snapshot_qa()` — adds **warning-level** check `team_distribution_divergence` (never gates publish — pure diagnostic).
+**Source:** `audit/cache_integrity_2026-04-20.csv`
 
-**Config defaults (`config.R`):**
-```r
-TEAM_DIST_KS_THRESHOLDS <- list(
-  warn_ks_stat = 0.10, fail_ks_stat = 0.20,
-  warn_p_value = 0.05, fail_p_value = 0.001,
-  min_n_sim    = 500L
-)
-ALLOW_QA_TEST_INJECTION <- FALSE   # gates /refresh?test=hardfail
+| Metric | Count |
+|---|---:|
+| Game days inspected | 98 |
+| Complete (props + injuries + snapshot) | 71 |
+| Needs backfill (any artifact) | 27 |
+| Missing prop lines | 2 |
+| Missing injuries | 27 |
+| Missing snapshot | 24 |
+
+### Dates still requiring backfill
+
+| Date | Props | Injuries | Snapshot |
+|---|:-:|:-:|:-:|
+| 2026-01-07 | yes | no | no |
+| 2026-02-09 | yes | no | no |
+| 2026-02-15 | no | no | no |
+| 2026-02-19 | yes | no | no |
+| 2026-03-07 | yes | no | no |
+| 2026-03-08 | yes | no | no |
+| 2026-03-09 | yes | no | no |
+| 2026-03-10 | yes | no | no |
+| 2026-03-11 | yes | no | no |
+| 2026-03-12 | yes | no | no |
+| 2026-03-13 | yes | no | no |
+| 2026-03-22 | yes | no | no |
+| 2026-03-23 | yes | no | no |
+| 2026-03-26 | yes | no | yes |
+| 2026-03-28 | yes | no | no |
+| 2026-03-30 | yes | no | yes |
+| 2026-04-03 | yes | no | no |
+| 2026-04-04 | yes | no | no |
+| 2026-04-05 | yes | no | no |
+| 2026-04-06 | yes | no | no |
+| 2026-04-07 | yes | no | no |
+| 2026-04-08 | yes | no | no |
+| 2026-04-09 | yes | no | no |
+| 2026-04-10 | yes | no | no |
+| 2026-04-12 | no | no | no |
+| 2026-04-18 | yes | no | no |
+| 2026-04-19 | yes | no | yes |
+
+## Unrecoverable injury dates (documented, not synthesized)
+
+Sleeper is point-in-time only; historical injury state cannot be
+reconstructed from the live source. The following dates are skipped by
+the backfill driver and accepted as warn-not-fail by the audit driver.
+No synthetic fallback is produced.
+
+| Date | Reason | Note |
+|---|---|---|
+| 2026-01-07 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-02-09 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-02-15 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-02-19 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-07 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-08 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-09 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-10 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-11 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-12 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-13 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-22 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-23 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-26 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-28 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-03-30 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-03 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-04 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-05 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-06 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-07 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-08 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-09 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-10 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-12 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+| 2026-04-18 | `sleeper_history_not_available` | Sleeper injury source is point-in-time / current-only. Historical backfill is not possible from the live source. |
+
+## Reproduction
+
+```bash
+Rscript -e "testthat::test_dir('tests/testthat', reporter='summary')"
+Rscript scripts/run_all_audits.R
+Rscript scripts/write_sprint13_verification.R
+NBA_RUN_DOC_CONSISTENCY=true \
+  Rscript -e "testthat::test_file('tests/testthat/test-sprint13-doc-consistency.R')"
 ```
 
-**First-run findings (1,034 (game,team) rows across 67 snapshots):**
-- 91.7% rows are `insufficient_data` — older snapshots cached *prior* to the
-  team-market integration have empty `team_market_probs`. Not a regression in
-  the validator; the underlying snapshots were captured before team markets
-  were available.
-- Of the 86 evaluable rows, the KS distribution skews high (median KS 0.61).
-  The model team-score mean trails the market line by ~5–6 points on the
-  Apr-14 play-in snapshot. This is consistent with the documented
-  THREE-WAY-GAP under-skew finding (Sprint 11) — the model under-predicts
-  scoring relative to the implied market mean — and is now visible at the
-  team distribution level, not only at the prop p̂(over) level.
-
-## Phase 3 — Playwright coverage expansion
-
-Extended [`tools/playwright/tests/dashboard.spec.ts`](../../tools/playwright/tests/dashboard.spec.ts) from 8 → **18 cases**:
-
-| Group | Test |
-|---|---|
-| Health/QA | health latency, QA `last_update_utc` parseability |
-| /props | player names not numeric, American odds format (§5) |
-| /teams | matchup format, no `*_id` leak |
-| /live | rows-or-empty contract, Q[1-4] / MM:SS formats |
-| /accuracy | brier ∈ (0, 0.30); **`team_distribution` payload exists (Sprint 13)** |
-| /recs | every row `ev > 0` |
-| HTML | dark theme, no ID leak (§3) |
-| HTML | Simple/Analytical toggle persists in localStorage (§4) |
-| HTML | EV math cascade `\|p·dec − (1−p) − ev\| < 0.02` per visible row |
-| HTML | dedup: `(player, stat, line, side)` unique |
-| HTML | stale-row marker present iff `is_stale=TRUE` |
-| HTML | publish_state ∈ {A,B,C}; `publish_reasons` exposed in B |
-| HTML | injury status surfaced (§6) |
-| LKG | `?test=hardfail` is **not** injectable when `ALLOW_QA_TEST_INJECTION=FALSE` (default) |
-| Misc | full-page archived screenshot |
-
-[`tools/playwright/playwright.config.ts`](../../tools/playwright/playwright.config.ts) now auto-launches the always-on R server on port 8081 via `webServer` (set `NBA_REUSE_SERVER=1` to bypass).
-
-## Phase 4 — Cache catchup & freshness
-
-`scripts/audit_cache_integrity.R --start=2026-01-04 --end=2026-04-19 --no-espn` ran clean against 76 dates:
-
-| Status | Days |
-|---|---:|
-| Complete (props + injuries + snapshot) | 71 |
-| Backfill required (injuries missing) | 4 |
-| Backfill required (snapshot missing) | 1 (2026-04-05) |
-
-**Backfill caveat:** Sleeper injury data is point-in-time / current-only, so
-backfilling historical injury reports is not feasible from the live source.
-The 1 missing snapshot (Apr-5) is documented here for follow-up; the cache
-audit is now a hard gate (exit 1 when game days lack artefacts), so any
-future regression will surface immediately.
-
-**New invariant test** [`tests/testthat/test-cache-staleness-invariant.R`](../../tests/testthat/test-cache-staleness-invariant.R):
-- `is_stale=FALSE ⇒ nba_is_parseable_utc(last_update_utc) == TRUE` for every
-  prop-line cache row across `data/cache/prop_lines_*.rds` (gated by
-  `NBA_RUN_CACHE_AUDIT=true`, **passes** on current cache).
-- Reasserts the Sprint 11 timing invariant `LIVE_ODDS_PARITY_MAX_AGE_MIN ≤
-  RECOMMENDATION_MAX_AGE_MINUTES ≤ ODDS_STALENESS_TTL_MINUTES`.
-
-## Phase 5 — Cleanup (`[cleanup]` commits)
-
-Each removal verified by either `grep` showing zero callers or by index check:
-
-| Item | Action | Justification |
-|---|---|---|
-| `calibration/calibration_models/cal_isotonic_assists_20260211_20260212.rds` | moved → `calibration/archive/` | Not in active gating index; superseded by `gating/gcal_*` |
-| `calibration/calibration_models/cal_isotonic_points_20260211_20260212.rds` | moved → `calibration/archive/` | same |
-| `calibration/calibration_models/cal_spline_rebounds_20260211_20260212.rds` | moved → `calibration/archive/` | same |
-| `output/eval_latest/sprint_overall/`, `sprint_player_props/`, `sprint_team_markets/` | deleted | 6 weeks stale (2026-03-05); current eval lives in non-`sprint_` dirs |
-| Worktree `claude/inspiring-leakey` (commit 35e5d29) | removed worktree + branch | Zero unique commits vs `main` |
-| Worktree `claude/xenodochial-mcnulty` (commit 223f812) | removed worktree + branch | Zero unique commits vs `main` |
-
-`output/live_latest.html` was NOT deleted: still referenced from `NBAmarket.R`,
-`scripts/run_live_loop.R`, `tests/testthat/test-live-loop.R`. The Mar-15
-mtime is the last successful live run; the file gets overwritten on the next
-live publish.
-
-## Phase 0 — `scripts/run_all_audits.R` (NEW driver)
-
-Single entry point that runs every `audit_*.R` in `scripts/` (14 audits
-including the new `audit_team_distribution.R`), tees output to
-`run_logs/sprint13_audits/<script>.log`, writes `manifest.json`, and exits
-non-zero if any audit returned non-zero. Use `--skip=script1.R,script2.R`
-to exclude long-running audits during dev.
-
-## Hard-fail criteria — all GREEN
-
-- ✓ Zero test failures (28,496 PASS)
-- ✓ Calibration index files all present
-- ✓ Cache invariant test passes
-- ✓ Sprint 11 timing invariant holds
-- ✓ Date rollover single-caller property holds
-- ✓ Playwright suite expanded; `ALLOW_QA_TEST_INJECTION=FALSE` confirmed default
-
-## Files modified (non-test)
-
-| File | Change |
-|---|---|
-| `R/team_distribution_validation.R` | NEW — Sprint 13 validator |
-| `R/always_on_site.R` | snapshot embed, warn-level QA check, env-gated `?test=hardfail` |
-| `run_day.R`, `scripts/run_always_on_site.R` | source the new validator |
-| `tests/testthat/setup.R` | source the new validator |
-| `scripts/audit_team_distribution.R` | NEW — standalone audit |
-| `scripts/run_all_audits.R` | NEW — single driver |
-| `tools/playwright/tests/dashboard.spec.ts` | expanded 8 → 18 cases |
-| `tools/playwright/playwright.config.ts` | `webServer` block |
-| `tests/testthat/test-team-distribution-validation.R` | NEW — 7 / 25 |
-| `tests/testthat/test-cache-staleness-invariant.R` | NEW — 2 / 4 (1 opt-in) |
-| `config.R` | `TEAM_DIST_KS_THRESHOLDS`, `ALLOW_QA_TEST_INJECTION` |
-| `README.md` | audit doc index entries + run_all_audits section |

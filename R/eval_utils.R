@@ -87,3 +87,48 @@ calibration_fit <- function(p, y) {
 
 ## Alias used by older audit scripts
 clamp_p <- clamp_prob
+
+#' Resolve the walk-forward backtest CSV path used by downstream audits.
+#'
+#' Search order:
+#'   1. `cli_arg` (explicit `--backtest=<path>`).
+#'   2. Newest `backtest/results/walk_forward_*.csv` (canonical pipeline output,
+#'      see `R/backtest_archive.R` ~line 1601).
+#'   3. Legacy `output/walk_forward_backtest.csv` for back-compat.
+#'
+#' Returns the first match. On miss, raises an error listing every directory
+#' searched so the user sees what the resolver did.
+resolve_walk_forward_csv <- function(cli_arg = NULL,
+                                     project_root = getwd(),
+                                     archive_dir = "backtest/results",
+                                     legacy_path = "output/walk_forward_backtest.csv") {
+  if (!is.null(cli_arg) && nzchar(cli_arg)) {
+    cand <- if (file.exists(cli_arg)) cli_arg else file.path(project_root, cli_arg)
+    if (file.exists(cand)) return(normalizePath(cand, winslash = "/", mustWork = TRUE))
+    stop(sprintf("resolve_walk_forward_csv: --backtest='%s' not found", cli_arg),
+         call. = FALSE)
+  }
+
+  archive_path <- file.path(project_root, archive_dir)
+  if (dir.exists(archive_path)) {
+    files <- list.files(archive_path,
+                        pattern = "^walk_forward_\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}\\.csv$",
+                        full.names = TRUE)
+    if (length(files) > 0L) {
+      mtimes <- file.info(files)$mtime
+      return(normalizePath(files[which.max(mtimes)], winslash = "/", mustWork = TRUE))
+    }
+  }
+
+  legacy_full <- file.path(project_root, legacy_path)
+  if (file.exists(legacy_full)) {
+    return(normalizePath(legacy_full, winslash = "/", mustWork = TRUE))
+  }
+
+  stop(sprintf(
+    "resolve_walk_forward_csv: no backtest CSV found. Searched:\n  - cli_arg=%s\n  - %s/walk_forward_*.csv\n  - %s",
+    if (is.null(cli_arg)) "(none)" else cli_arg,
+    archive_path,
+    legacy_full
+  ), call. = FALSE)
+}

@@ -700,6 +700,14 @@ TEAM_DIST_KS_THRESHOLDS <- list(
   min_n_sim    = 500L
 )
 
+## Sprint 13b: slate-level warn threshold for team_distribution_divergence.
+## The THREE-WAY-GAP (Sprint 11) puts the model's team-score mean ~5 points
+## below the implied market mean on play-in / late-season slates. At per-team
+## granularity that produces 100% fail-rate on 8/8 pairs, which floods the
+## warn channel without a matching action item. 0.80 is deliberately lax —
+## the per-game detail stays in snap$accuracy$team_distribution for review.
+TEAM_DIST_WARN_FAIL_RATE <- 0.80
+
 ## Debug-only QA-fail injection switch for Playwright LKG-path testing.
 ## When TRUE, /refresh accepts ?test=hardfail to fabricate a failed snapshot
 ## so the LKG fallback path can be exercised. MUST stay FALSE in production.

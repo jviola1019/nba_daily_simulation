@@ -2,6 +2,11 @@
 ## =============================================================================
 ## Skew Statistical Tests Audit
 ## =============================================================================
+## SKIPPED BY run_all_audits.R (--skip default) because some of the Sprint 34
+## tests depend on heavy optional packages (e.g. rstan via brms) that are not
+## part of the CI image. Run locally with a full R environment:
+##   Rscript scripts/audit_skew_stat_tests.R
+## ==============================================================================
 ## Performs 15 statistical tests on the walk-forward backtest data to verify
 ## whether the model's EV under-skew is market-structural or a model defect.
 ##

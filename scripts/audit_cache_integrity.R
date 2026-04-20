@@ -176,7 +176,7 @@ today_tag    <- format(Sys.Date(), "%Y-%m-%d")
 csv_out      <- file.path(audit_dir, sprintf("cache_integrity_%s.csv", today_tag))
 md_out       <- file.path(audit_dir, sprintf("cache_integrity_%s.md",  today_tag))
 
-readr::write_csv(report, csv_out)
+## Write CSV after recoverable_gap computed (below).
 
 ## Summary
 total_days   <- nrow(report)
@@ -185,6 +185,47 @@ backfill_n   <- sum(report$needs_backfill, na.rm = TRUE)
 miss_inj     <- sum(report$is_game_day & !report$ok_injuries, na.rm = TRUE)
 miss_props   <- sum(report$is_game_day & !report$ok_props, na.rm = TRUE)
 miss_snap    <- sum(report$is_game_day & !report$ok_snapshot, na.rm = TRUE)
+
+## Documented unrecoverable gaps (warn, do not fail).
+## Format: date,artifact,reason — artifact ∈ {injuries, props, snapshot}.
+## Sprint 13b accepts these because Sleeper is point-in-time only and
+## BettingPros historical has known date gaps that cannot be synthesized.
+unrec_path <- file.path("run_logs", "sprint13_audits",
+                        "unrecoverable_backfill.csv")
+unrec <- tryCatch(
+  if (file.exists(unrec_path)) {
+    readr::read_csv(unrec_path, show_col_types = FALSE)
+  } else tibble::tibble(date = as.Date(character()),
+                       artifact = character(),
+                       reason = character()),
+  error = function(e) tibble::tibble(date = as.Date(character()),
+                                     artifact = character(),
+                                     reason = character())
+)
+if (nrow(unrec) > 0L) {
+  unrec$date <- as.Date(unrec$date)
+  is_documented <- function(d, art) {
+    any(unrec$date == d & unrec$artifact == art)
+  }
+  report$recoverable_gap <- vapply(seq_len(nrow(report)), function(i) {
+    if (!isTRUE(report$is_game_day[i]) || !isTRUE(report$needs_backfill[i])) {
+      return(FALSE)
+    }
+    d <- as.Date(report$date[i])
+    gaps <- c(
+      if (!isTRUE(report$ok_injuries[i]) && !is_documented(d, "injuries")) "inj",
+      if (!isTRUE(report$ok_props[i])    && !is_documented(d, "props"))    "props",
+      if (!isTRUE(report$ok_snapshot[i]) && !is_documented(d, "snapshot")) "snap"
+    )
+    length(gaps) > 0L
+  }, logical(1L))
+} else {
+  report$recoverable_gap <- report$needs_backfill
+}
+recoverable_n <- sum(report$recoverable_gap, na.rm = TRUE)
+unrecoverable_n <- backfill_n - recoverable_n
+
+readr::write_csv(report, csv_out)
 
 md_lines <- c(
   sprintf("# Cache Integrity Audit — %s", today_tag),
@@ -216,6 +257,8 @@ cat("  ", csv_out, "\n")
 cat("  ", md_out,  "\n")
 cat(sprintf("\nSUMMARY: %d/%d game days need backfill (inj=%d props=%d snap=%d)\n",
             backfill_n, game_days, miss_inj, miss_props, miss_snap))
+cat(sprintf("         recoverable=%d unrecoverable=%d (see %s)\n",
+            recoverable_n, unrecoverable_n, unrec_path))
 
-if (backfill_n > 0) quit(status = 1)
+if (recoverable_n > 0) quit(status = 1)
 quit(status = 0)

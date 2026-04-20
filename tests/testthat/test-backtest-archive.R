@@ -373,6 +373,57 @@ test_that("backtest resolver matches by game_id, date-team-player, rollover, and
   expect_true(is.na(dnp$match_reason[[1]]))
 })
 
+test_that("backtest resolver rejects stale game_id pointing at wrong-night game (back-to-back)", {
+  skip_if_not(exists(".bt_resolve_actuals", mode = "function"))
+
+  ## Scenario: OKC plays Jan 4 and Jan 5. The prop scrape for the Jan 5
+  ## game cached game_id="b2b_jan04" (the prior night). The resolver
+  ## must NOT trust the stale id; it must fall through to
+  ## date_team_player and pick the Jan 5 stats.
+  bt <- tibble::tibble(
+    game_date = as.Date("2026-01-05"),
+    game_id = "b2b_jan04",
+    event_id = "b2b_jan04",
+    home_team = "OKC",
+    away_team = "DAL",
+    player_id = "p_aw",
+    player_name = "Aaron Wiggins",
+    team = "OKC",
+    stat = "points",
+    line = 8.5,
+    over_odds = -110, under_odds = -110,
+    prob_over = 0.55, prob_over_cal = 0.55,
+    blended_prob_over = 0.55, prob_over_recal = NA_real_,
+    market_prob_over = 0.50,
+    bookmaker = "draftkings",
+    commence_time_utc = NA_character_,
+    line_timestamp_utc = NA_character_,
+    market_key = "k_b2b",
+    source = "unit_test",
+    snapshot_file = "simulation_results_2026-01-05.rds"
+  )
+
+  logs <- tibble::tibble(
+    game_id = c("b2b_jan04", "b2b_jan05"),
+    game_date = as.Date(c("2026-01-04", "2026-01-05")),
+    player_id = c("p_aw", "p_aw"),
+    player_name = c("Aaron Wiggins", "Aaron Wiggins"),
+    team = c("OKC", "OKC"),
+    opponent = c("LAL", "DAL"),
+    minutes = c(19, 25),
+    points = c(5, 11),
+    rebounds = c(4, 2),
+    assists = c(0, 0)
+  )
+
+  out <- .bt_resolve_actuals(bt, logs)
+
+  expect_equal(out$match_reason[[1]], "date_team_player")
+  expect_equal(as.numeric(out$actual_value[[1]]), 11)
+  expect_equal(as.Date(out$resolved_game_date[[1]]), as.Date("2026-01-05"))
+  expect_true(grepl("id_date_skew", out$match_mismatch_flags[[1]] %||% ""))
+})
+
 test_that("snapshot rebuild over a synthetic 45-day cache yields >=30 resolved span days", {
   skip_if_not(exists("build_backtest_csv_from_snapshots", mode = "function"))
 

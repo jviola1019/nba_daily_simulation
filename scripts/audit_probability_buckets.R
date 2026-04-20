@@ -14,20 +14,18 @@ suppressPackageStartupMessages({
 
 source(file.path("R", "eval_utils.R"))
 
+.args <- commandArgs(trailingOnly = TRUE)
+.cli_backtest <- {
+  m <- grep("^--backtest=", .args, value = TRUE)
+  if (length(m)) sub("^--backtest=", "", m[1]) else NULL
+}
+
 cat("═══════════════════════════════════════════════════════════\n")
 cat("  Probability-Bucketed Calibration Analysis\n")
 cat("═══════════════════════════════════════════════════════════\n\n")
 
 # ── Load backtest data ──────────────────────────────────────────────────────
-bt_path <- "output/walk_forward_backtest.csv"
-if (!file.exists(bt_path)) {
-  bt_path <- list.files("output", pattern = "backtest.*\\.csv$",
-                        full.names = TRUE, recursive = TRUE)[1]
-}
-if (is.na(bt_path) || !file.exists(bt_path)) {
-  stop("No backtest CSV found in output/. Run pipeline first.")
-}
-
+bt_path <- resolve_walk_forward_csv(cli_arg = .cli_backtest)
 bt <- read_csv(bt_path, show_col_types = FALSE)
 cat(sprintf("Loaded %d rows from %s\n", nrow(bt), bt_path))
 
