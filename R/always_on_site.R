@@ -1829,6 +1829,22 @@ nba_build_http_app <- function(output_dir = "output",
         return(nba_http_response(200L, html, "text/html; charset=utf-8"))
       }
 
+      ## Sprint 14: serve shared design-system CSS from reporting/theme/.
+      ## Whitelisted filenames only; no path traversal. See reporting/theme/README.md.
+      if (startsWith(path, "/assets/theme/")) {
+        fname <- sub("^/assets/theme/", "", path)
+        allowed <- c("tokens.css", "base.css", "mode-live.css")
+        if (!(fname %in% allowed)) {
+          return(nba_http_response(404L, "Not Found"))
+        }
+        fpath <- file.path("reporting", "theme", fname)
+        if (!file.exists(fpath)) {
+          return(nba_http_response(404L, sprintf("Missing theme asset: %s", fname)))
+        }
+        body <- paste(readLines(fpath, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+        return(nba_http_response(200L, body, "text/css; charset=utf-8"))
+      }
+
       if (path == "/live-health") {
         lh <- list(
           uptime_sec = if (!is.null(update_state) && is.environment(update_state) && !is.null(update_state$start_utc)) {

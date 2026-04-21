@@ -115,3 +115,33 @@ jobs:
           name: cache-boxscore-report-${{ github.run_id }}
           path: output/audit_actuals_vs_boxscore_*.csv
           retention-days: 30
+
+  verify-runs:
+    name: End-to-end run verification (nightly only)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: "4.5"
+          use-public-rspm: true
+      - name: Install R packages
+        run: |
+          Rscript -e 'pkgs <- c("dplyr","tibble","tidyr","readr","lubridate","purrr","MASS","mvtnorm","jsonlite","stringr","Hmisc","httpuv","later","processx"); to_install <- setdiff(pkgs, rownames(installed.packages())); if (length(to_install)) install.packages(to_install, repos="https://cloud.r-project.org")'
+      - name: Verify always-on smoke
+        run: Rscript scripts/verify_always_on_smoke.R
+        env:
+          ALLOW_QA_TEST_INJECTION: "FALSE"
+      - name: Upload verify reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-runs-${{ github.run_id }}
+          path: |
+            run_logs/verify_*.md
+            run_logs/verify_*.log
+          retention-days: 14

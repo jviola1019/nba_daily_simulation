@@ -387,4 +387,100 @@ test.describe("NBA dashboard contract", () => {
       contentType: "image/png",
     });
   });
+
+  // ───────────────── Sprint 14 UX upgrades ─────────────────
+
+  test("edge-tier class applied to recommendation cards", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForTimeout(1500);
+
+    const recs = await fetchJson(page, "/recs");
+    const rows = rowsOf(recs).filter((r: any) =>
+      typeof r?.edge_tier === "string" && r.edge_tier.length > 0
+    );
+    if (rows.length === 0) {
+      // No edge_tier signal in this payload — nothing to assert against.
+      test.skip();
+      return;
+    }
+
+    const cards = page.locator(".rec-card");
+    const count = await cards.count();
+    if (count === 0) {
+      test.skip();
+      return;
+    }
+
+    // At least one card must carry a rec-tier-* class (A+, A, B, C, D).
+    let tiered = 0;
+    for (let i = 0; i < count; i++) {
+      const cls = (await cards.nth(i).getAttribute("class")) ?? "";
+      if (/\brec-tier-(Aplus|A|B|C|D)\b/.test(cls)) tiered++;
+    }
+    expect(tiered, "at least one rec-card carries a rec-tier-* class").toBeGreaterThan(0);
+  });
+
+  test("LKG badge visibility tracks /health.lkg_age_seconds", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForTimeout(1500);
+
+    const health = await fetchJson(page, "/health");
+    const badge = page.locator("#lkgBadge");
+    await expect(badge, "lkgBadge element exists in DOM").toHaveCount(1);
+
+    const age = Number(health?.lkg_age_seconds);
+    if (Number.isFinite(age) && age > 0) {
+      await expect(badge, "lkgBadge visible when serving LKG").toHaveClass(/visible/);
+    } else {
+      const cls = (await badge.getAttribute("class")) ?? "";
+      expect(cls.includes("visible"), "lkgBadge must NOT be .visible with fresh snapshot").toBeFalsy();
+    }
+  });
+
+  test("command palette opens on Ctrl+K and dismisses on Escape", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForTimeout(1000);
+
+    const overlay = page.locator("#cmdOverlay");
+    await expect(overlay, "#cmdOverlay element exists").toHaveCount(1);
+
+    // Initial state: closed
+    let cls = (await overlay.getAttribute("class")) ?? "";
+    expect(cls.includes("open"), "palette starts closed").toBeFalsy();
+
+    // Open via Ctrl+K
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(200);
+    cls = (await overlay.getAttribute("class")) ?? "";
+    expect(cls.includes("open"), "palette opens on Ctrl+K").toBeTruthy();
+
+    // Close via Escape
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    cls = (await overlay.getAttribute("class")) ?? "";
+    expect(cls.includes("open"), "palette closes on Escape").toBeFalsy();
+  });
+
+  test("team distribution summary KPIs parse as finite numbers", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForLoadState("domcontentloaded");
+    await page.waitForTimeout(1500);
+
+    const summary = page.locator("#teamDistSummary .kpi");
+    const count = await summary.count();
+    expect(count, "teamDistSummary renders 7 KPI cards").toBe(7);
+
+    // At least the numeric ones must parse (labels: games, pass_rate, etc.).
+    // Skip the label-only cards — assertion is that ≥ 1 numeric card is finite.
+    let numeric_ok = 0;
+    for (let i = 0; i < count; i++) {
+      const text = (await summary.nth(i).textContent()) ?? "";
+      const nums = text.match(/-?\d+(?:\.\d+)?/g) ?? [];
+      if (nums.length > 0 && Number.isFinite(Number(nums[0]))) numeric_ok++;
+    }
+    expect(numeric_ok, "≥ 1 teamDistSummary KPI contains a finite number").toBeGreaterThan(0);
+  });
 });

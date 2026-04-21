@@ -1357,12 +1357,28 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     )
   }
 
+  ## Sprint 14: for past-date historical replay (walk-forward regeneration,
+  ## backfill, audit rebuild), finished games must be scored -- the default
+  ## hide_finished=TRUE drops them and produces an empty schedule.
+  ## ALLOW_PAST_DATE_PUBLISH=TRUE or an auto-detected past run_date both flip
+  ## the filter off so `run_day.R 2026-04-18` actually rebuilds that slate.
+  .hide_finished_effective <- LIVE_HIDE_FINISHED_GAMES
+  .allow_past_publish <- tolower(Sys.getenv("ALLOW_PAST_DATE_PUBLISH", unset = "auto"))
+  .is_past_date <- !is.na(run_date) && as.Date(run_date) < Sys.Date() && !isTRUE(live_mode)
+  if (.is_past_date && (.allow_past_publish %in% c("true", "1", "yes", "auto"))) {
+    .hide_finished_effective <- FALSE
+    if (exists("log_info", mode = "function")) {
+      log_info("Past-date replay detected (run_date=%s < today=%s); hide_finished=FALSE",
+               as.character(run_date), as.character(Sys.Date()))
+    }
+  }
+
   results <- .stage("score_games_today_initial", score_games_today(
     date = run_date,
     n_sim = SIMULATION_COUNT,
     force_refresh = isTRUE(force_refresh_cycle),
     live_mode = live_mode,
-    hide_finished = LIVE_HIDE_FINISHED_GAMES,
+    hide_finished = .hide_finished_effective,
     only_live_games = isTRUE(live_mode),
     allow_rollover = isTRUE(allow_rollover_run)
   ))

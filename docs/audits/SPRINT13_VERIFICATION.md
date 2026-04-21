@@ -1,6 +1,6 @@
 # Sprint 13 — End-to-End Verification of Last-Phase Output
 
-**Generated at:** 2026-04-20 01:24:18 CDT
+**Generated at:** 2026-04-20 21:37:24 CDT
 **Source manifest:** `run_logs/sprint13_audits/manifest.json`
 **Generator:** `scripts/write_sprint13_verification.R`
 
@@ -12,25 +12,27 @@ stale doc.
 
 ## Hard-fail status — GREEN
 
-All 13 audits returned exit code 0 on the last `run_all_audits.R` run.
+All 15 audits returned exit code 0 on the last `run_all_audits.R` run.
 
 ## Phase summary — actual exit codes and runtimes
 
 | Audit | Exit | Runtime | Log |
 |---|---:|---:|---|
-| `audit_actuals_vs_boxscore.R` | 0 | 7.84 s | `run_logs/sprint13_audits/audit_actuals_vs_boxscore.log` |
-| `audit_baseline_metrics.R` | 0 | 3.10 s | `run_logs/sprint13_audits/audit_baseline_metrics.log` |
-| `audit_cache_integrity.R` | 0 | 59.48 s | `run_logs/sprint13_audits/audit_cache_integrity.log` |
-| `audit_ev_balance.R` | 0 | 14.13 s | `run_logs/sprint13_audits/audit_ev_balance.log` |
-| `audit_ev_skew_decomposition.R` | 0 | 3.69 s | `run_logs/sprint13_audits/audit_ev_skew_decomposition.log` |
-| `audit_math.R` | 0 | 7.88 s | `run_logs/sprint13_audits/audit_math.log` |
-| `audit_over_under_skew.R` | 0 | 11.23 s | `run_logs/sprint13_audits/audit_over_under_skew.log` |
-| `audit_per_stat_shrinkage.R` | 0 | 2.39 s | `run_logs/sprint13_audits/audit_per_stat_shrinkage.log` |
-| `audit_probability_buckets.R` | 0 | 2.05 s | `run_logs/sprint13_audits/audit_probability_buckets.log` |
-| `audit_rate_prior_ab.R` | 0 | 2.35 s | `run_logs/sprint13_audits/audit_rate_prior_ab.log` |
-| `audit_sprint34_calibration.R` | 0 | 4.20 s | `run_logs/sprint13_audits/audit_sprint34_calibration.log` |
-| `audit_team_distribution.R` | 0 | 30.95 s | `run_logs/sprint13_audits/audit_team_distribution.log` |
-| `audit_team_markets_ab.R` | 0 | 4.34 s | `run_logs/sprint13_audits/audit_team_markets_ab.log` |
+| `audit_actuals_vs_boxscore.R` | 0 | 9.37 s | `run_logs/sprint13_audits/audit_actuals_vs_boxscore.log` |
+| `audit_baseline_metrics.R` | 0 | 3.16 s | `run_logs/sprint13_audits/audit_baseline_metrics.log` |
+| `audit_cache_integrity.R` | 0 | 62.15 s | `run_logs/sprint13_audits/audit_cache_integrity.log` |
+| `audit_ev_balance.R` | 0 | 10.31 s | `run_logs/sprint13_audits/audit_ev_balance.log` |
+| `audit_ev_skew_decomposition.R` | 0 | 1.61 s | `run_logs/sprint13_audits/audit_ev_skew_decomposition.log` |
+| `audit_live_vs_pregame.R` | 0 | 3.33 s | `run_logs/sprint13_audits/audit_live_vs_pregame.log` |
+| `audit_math.R` | 0 | 3.82 s | `run_logs/sprint13_audits/audit_math.log` |
+| `audit_over_under_skew.R` | 0 | 10.76 s | `run_logs/sprint13_audits/audit_over_under_skew.log` |
+| `audit_per_stat_shrinkage.R` | 0 | 2.41 s | `run_logs/sprint13_audits/audit_per_stat_shrinkage.log` |
+| `audit_probability_buckets.R` | 0 | 2.18 s | `run_logs/sprint13_audits/audit_probability_buckets.log` |
+| `audit_rate_prior_ab.R` | 0 | 2.51 s | `run_logs/sprint13_audits/audit_rate_prior_ab.log` |
+| `audit_skew_stat_tests.R` | 0 | 7.46 s | `run_logs/sprint13_audits/audit_skew_stat_tests.log` |
+| `audit_sprint34_calibration.R` | 0 | 4.07 s | `run_logs/sprint13_audits/audit_sprint34_calibration.log` |
+| `audit_team_distribution.R` | 0 | 35.08 s | `run_logs/sprint13_audits/audit_team_distribution.log` |
+| `audit_team_markets_ab.R` | 0 | 4.81 s | `run_logs/sprint13_audits/audit_team_markets_ab.log` |
 
 ## Cache integrity
 
@@ -39,11 +41,11 @@ All 13 audits returned exit code 0 on the last `run_all_audits.R` run.
 | Metric | Count |
 |---|---:|
 | Game days inspected | 98 |
-| Complete (props + injuries + snapshot) | 71 |
-| Needs backfill (any artifact) | 27 |
+| Complete (props + injuries + snapshot) | 72 |
+| Needs backfill (any artifact) | 26 |
 | Missing prop lines | 2 |
-| Missing injuries | 27 |
-| Missing snapshot | 24 |
+| Missing injuries | 26 |
+| Missing snapshot | 23 |
 
 ### Dates still requiring backfill
 
@@ -74,7 +76,6 @@ All 13 audits returned exit code 0 on the last `run_all_audits.R` run.
 | 2026-04-09 | yes | no | no |
 | 2026-04-10 | yes | no | no |
 | 2026-04-12 | no | no | no |
-| 2026-04-18 | yes | no | no |
 | 2026-04-19 | yes | no | yes |
 
 ## Unrecoverable injury dates (documented, not synthesized)

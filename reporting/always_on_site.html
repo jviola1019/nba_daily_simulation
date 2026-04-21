@@ -4,466 +4,25 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>NBA Monte Carlo Live Site</title>
-  <style>
-    :root {
-      --bg: #060e1a;
-      --panel: #111d32;
-      --panel-alt: #162744;
-      --ink: #e4eaf0;
-      --muted: #7e91a7;
-      --line: #1e3456;
-      --accent: #00c8ff;
-      --accent-soft: rgba(0, 200, 255, 0.06);
-      --ok: #00e676;
-      --warn: #ffab00;
-      --bad: #ff5252;
-      --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: linear-gradient(135deg, #060e1a, #0b2240, #0d1a30, #060e1a);
-      background-size: 400% 400%;
-      animation: drift 30s ease infinite;
-      color: var(--ink);
-      font-family: "Inter", "Segoe UI", "Avenir Next", system-ui, sans-serif;
-      min-height: 100vh;
-    }
-    @keyframes drift {
-      0%, 100% { background-position: 0% 50%; }
-      50% { background-position: 100% 50%; }
-    }
-    body::before {
-      content: "";
-      position: fixed; inset: 0;
-      background-image:
-        linear-gradient(rgba(0,200,255,0.025) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(0,200,255,0.025) 1px, transparent 1px);
-      background-size: 60px 60px;
-      pointer-events: none;
-      z-index: 0;
-    }
-    .shell {
-      position: relative;
-      z-index: 1;
-      max-width: 1500px;
-      margin: 0 auto;
-      padding: 16px;
-    }
-    .head {
-      background: rgba(17, 29, 50, 0.85);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid var(--line);
-      border-radius: 16px;
-      box-shadow: var(--shadow);
-      padding: 20px;
-    }
-    h1 {
-      margin: 0;
-      font-size: 24px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      background: linear-gradient(135deg, var(--accent), #8dd8ff);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
-    }
-    .meta-line {
-      margin-top: 6px;
-      color: var(--muted);
-      font-size: 12px;
-      letter-spacing: 0.2px;
-    }
-    .kpis {
-      margin-top: 14px;
-      display: grid;
-      grid-template-columns: repeat(6, minmax(110px, 1fr));
-      gap: 10px;
-    }
-    .kpi {
-      border: 1px solid var(--line);
-      background: var(--panel-alt);
-      border-radius: 12px;
-      padding: 12px;
-      transition: border-color 0.2s;
-    }
-    /* hover defined in Sprint 34 block below */
-    .kpi .k {
-      font-size: 11px;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    .kpi .v {
-      margin-top: 4px;
-      font-size: 20px;
-      font-weight: 700;
-    }
-    .tabs {
-      margin-top: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .tab {
-      border: 1px solid var(--line);
-      background: var(--panel);
-      color: var(--muted);
-      border-radius: 10px;
-      padding: 9px 16px;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 13px;
-      transition: all 0.2s;
-    }
-    .tab:hover { border-color: var(--accent); color: var(--ink); }
-    .tab.active {
-      background: linear-gradient(135deg, #0b4a7a, #0a3560);
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-    .panel {
-      display: none;
-      margin-top: 14px;
-      background: rgba(17, 29, 50, 0.85);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border: 1px solid var(--line);
-      border-radius: 16px;
-      box-shadow: var(--shadow);
-      padding: 16px;
-      animation: fadeIn 0.25s ease;
-    }
-    .panel.active { display: block; }
-    .row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 12px;
-    }
-    .row .title {
-      font-size: 16px;
-      font-weight: 700;
-      margin-right: auto;
-      color: var(--ink);
-    }
-    .row-count {
-      font-size: 11px;
-      color: var(--muted);
-      margin-top: 6px;
-    }
-    input[type="text"], select {
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      padding: 7px 12px;
-      font-size: 12px;
-      background: var(--panel-alt);
-      color: var(--ink);
-      outline: none;
-      transition: border-color 0.2s;
-    }
-    input[type="text"]:focus, select:focus { border-color: var(--accent); }
-    input[type="text"]::placeholder { color: var(--muted); }
-    .table-wrap {
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      overflow: auto;
-      max-height: 68vh;
-      background: var(--panel);
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }
-    th, td {
-      border-bottom: 1px solid rgba(30, 52, 86, 0.6);
-      padding: 9px 10px;
-      text-align: left;
-      white-space: nowrap;
-      vertical-align: top;
-    }
-    th {
-      position: sticky;
-      top: 0;
-      background: var(--panel-alt);
-      z-index: 2;
-      color: var(--muted);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
-      cursor: pointer;
-      user-select: none;
-      transition: color 0.15s;
-    }
-    th:hover { color: var(--accent); }
-    th .sort-arrow { font-size: 10px; margin-left: 3px; opacity: 0.4; }
-    th.sorted .sort-arrow { opacity: 1; color: var(--accent); }
-    td.num, th.num { text-align: right; }
-    tr { transition: background 0.12s; }
-    /* tr:hover defined in Sprint 34 block below */
-    tr.ev-pos { border-left: 3px solid var(--ok); }
-    tr.ev-neg { border-left: 3px solid transparent; }
-    .empty {
-      color: var(--muted);
-      font-size: 13px;
-      padding: 12px 4px;
-    }
-    .badge {
-      border-radius: 999px;
-      padding: 2px 10px;
-      font-size: 11px;
-      font-weight: 700;
-      border: 1px solid transparent;
-    }
-    .badge.ok { color: var(--ok); border-color: rgba(0,230,118,0.3); background: rgba(0,230,118,0.08); }
-    .badge.warn { color: var(--warn); border-color: rgba(255,171,0,0.3); background: rgba(255,171,0,0.08); }
-    .badge.bad { color: var(--bad); border-color: rgba(255,82,82,0.3); background: rgba(255,82,82,0.08); }
-    .bar-chart {
-      margin: 8px 0 14px 0;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 12px;
-      background: var(--panel-alt);
-    }
-    .bar-row {
-      display: grid;
-      grid-template-columns: minmax(200px, 1fr) minmax(180px, 2fr) 70px;
-      gap: 10px;
-      align-items: center;
-      margin: 6px 0;
-    }
-    .bar-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 12px;
-    }
-    .bar-track {
-      background: rgba(30, 52, 86, 0.8);
-      border-radius: 999px;
-      height: 8px;
-      overflow: hidden;
-    }
-    .bar-fill {
-      height: 100%;
-      background: linear-gradient(90deg, var(--accent), var(--ok));
-      border-radius: 999px;
-      transition: width 0.3s ease;
-    }
-    .foot {
-      margin-top: 14px;
-      color: var(--muted);
-      font-size: 11px;
-    }
-    .view-toggle {
-      margin-top: 12px;
-      display: flex;
-      gap: 4px;
-    }
-    .view-btn {
-      border: 1px solid var(--line);
-      background: var(--panel);
-      color: var(--muted);
-      border-radius: 8px;
-      padding: 6px 16px;
-      cursor: pointer;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.3px;
-      text-transform: uppercase;
-      transition: all 0.2s;
-    }
-    .view-btn:hover { border-color: var(--accent); }
-    .view-btn.active {
-      background: linear-gradient(135deg, #0b4a7a, #0a3560);
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-    .qa-banner {
-      display: none;
-      margin-top: 10px;
-      padding: 12px 18px;
-      border-radius: 12px;
-      font-weight: 700;
-      font-size: 13px;
-      background: rgba(255,82,82,0.08);
-      border: 1px solid rgba(255,82,82,0.3);
-      color: var(--bad);
-    }
-    .qa-banner.visible { display: block; }
-    .pulse {
-      display: inline-block;
-      width: 8px; height: 8px;
-      border-radius: 50%;
-      background: var(--ok);
-      margin-right: 6px;
-      animation: pulseAnim 2s ease infinite;
-    }
-    @keyframes pulseAnim {
-      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,230,118,0.4); }
-      50% { opacity: 0.5; box-shadow: 0 0 0 6px rgba(0,230,118,0); }
-    }
-    /* Sprint 34: Particle canvas */
-    #particles {
-      position: fixed; inset: 0; z-index: 0;
-      pointer-events: none;
-    }
-    /* Sprint 34: Micro-animations */
-    @keyframes evGlow {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(0,230,118,0.15); }
-      50% { box-shadow: 0 0 8px 2px rgba(0,230,118,0.25); }
-    }
-    @keyframes shimmer {
-      0% { background-position: 0% 50%; }
-      50% { background-position: 100% 50%; }
-      100% { background-position: 0% 50%; }
-    }
-    @keyframes skeletonShimmer {
-      0% { background-position: 200% 0; }
-      100% { background-position: -200% 0; }
-    }
-    .badge.ok { animation: evGlow 2.5s ease infinite; }
-    h1 { background-size: 200% 200%; animation: shimmer 8s ease infinite; }
-    .kpi {
-      transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.2s;
-    }
-    .kpi:hover {
-      border-color: var(--accent);
-      transform: translateY(-2px);
-      box-shadow: 0 6px 20px rgba(0,200,255,0.1);
-    }
-    .tab.active {
-      box-shadow: 0 2px 8px rgba(0,200,255,0.3);
-    }
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(8px) scale(0.998); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
-    }
-    tr:hover { background: rgba(0,200,255,0.06); }
-    /* Sprint 34: Recommendation cards */
-    .rec-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-      gap: 12px;
-      margin-bottom: 16px;
-    }
-    .rec-card {
-      background: linear-gradient(135deg, var(--panel), var(--panel-alt));
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 16px;
-      transition: all 0.3s ease;
-      position: relative;
-      overflow: hidden;
-    }
-    .rec-card::before {
-      content: "";
-      position: absolute;
-      top: 0; left: 0; right: 0;
-      height: 3px;
-      background: linear-gradient(90deg, var(--accent), var(--ok));
-    }
-    .rec-card:hover {
-      border-color: var(--accent);
-      transform: translateY(-3px);
-      box-shadow: 0 12px 32px rgba(0,200,255,0.12);
-    }
-    .rec-card .rc-player { font-size: 1.05em; font-weight: 600; color: var(--ink); margin-bottom: 4px; }
-    .rec-card .rc-detail { color: var(--muted); font-size: 0.82em; margin-bottom: 8px; }
-    .rec-card .rc-bottom { display: flex; justify-content: space-between; align-items: center; }
-    .rec-card .rc-ev { font-size: 1.25em; font-weight: 700; }
-    .rec-card .rc-ev.positive { color: var(--ok); }
-    .rec-card .rc-ev.negative { color: var(--bad); }
-    .rec-card .rc-odds { color: var(--muted); font-size: 0.85em; }
-    .rec-card .rc-edge { font-size: 0.75em; padding: 2px 8px; border-radius: 999px; background: rgba(0,200,255,0.1); color: var(--accent); }
-    /* Sprint 34: Loading skeleton */
-    .skeleton {
-      background: linear-gradient(90deg, var(--panel) 25%, var(--panel-alt) 50%, var(--panel) 75%);
-      background-size: 200% 100%;
-      animation: skeletonShimmer 1.5s infinite;
-      border-radius: 12px;
-      min-height: 120px;
-    }
-    @media (max-width: 960px) {
-      .kpis { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
-      .bar-row { grid-template-columns: 1fr; gap: 6px; }
-      .rec-grid { grid-template-columns: 1fr; }
-    }
-    /* Sprint 13: Team distribution panel */
-    .td-summary {
-      grid-template-columns: repeat(7, minmax(110px, 1fr));
-      margin-bottom: 14px;
-    }
-    .td-summary .kpi.td-ok    { border-color: rgba(0,230,118,0.4);  background: linear-gradient(135deg, var(--panel-alt), rgba(0,230,118,0.06)); }
-    .td-summary .kpi.td-warn  { border-color: rgba(255,171,0,0.4);  background: linear-gradient(135deg, var(--panel-alt), rgba(255,171,0,0.06)); }
-    .td-summary .kpi.td-fail  { border-color: rgba(255,82,82,0.4);  background: linear-gradient(135deg, var(--panel-alt), rgba(255,82,82,0.06)); }
-    .td-summary .kpi .v.td-ok-v   { color: var(--ok); }
-    .td-summary .kpi .v.td-warn-v { color: var(--warn); }
-    .td-summary .kpi .v.td-fail-v { color: var(--bad); }
-    .td-heatmap {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-    .td-cell {
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 10px 12px;
-      background: var(--panel-alt);
-      position: relative;
-      overflow: hidden;
-      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
-    }
-    .td-cell:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 6px 20px rgba(0,200,255,0.1); }
-    .td-cell::before {
-      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
-      background: var(--accent);
-    }
-    .td-cell.td-c-ok::before    { background: var(--ok); }
-    .td-cell.td-c-warn::before  { background: var(--warn); }
-    .td-cell.td-c-fail::before  { background: var(--bad); }
-    .td-cell.td-c-insufficient_data::before { background: var(--muted); }
-    .td-cell .td-team { font-weight: 700; font-size: 13px; color: var(--ink); }
-    .td-cell .td-match { font-size: 10px; color: var(--muted); margin-top: 2px; }
-    .td-cell .td-row { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 6px; }
-    .td-cell .td-row b { color: var(--ink); font-weight: 600; }
-    .td-cell .td-bar {
-      margin-top: 8px;
-      height: 5px;
-      background: rgba(30,52,86,0.8);
-      border-radius: 999px;
-      overflow: hidden;
-    }
-    .td-cell .td-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      background: linear-gradient(90deg, var(--ok), var(--warn), var(--bad));
-      transition: width 0.4s ease;
-    }
-    /* Sprint 13: Mouse-follow spotlight on rec-card */
-    .rec-card { --mx: 50%; --my: 50%; }
-    .rec-card::after {
-      content: "";
-      position: absolute; inset: 0;
-      background: radial-gradient(420px circle at var(--mx) var(--my), rgba(0,200,255,0.10), transparent 55%);
-      opacity: 0;
-      transition: opacity 0.25s ease;
-      pointer-events: none;
-    }
-    .rec-card:hover::after { opacity: 1; }
-  </style>
+  <link rel="stylesheet" href="/assets/theme/tokens.css" />
+  <link rel="stylesheet" href="/assets/theme/base.css" />
+  <link rel="stylesheet" href="/assets/theme/mode-live.css" />
 </head>
 <body>
   <canvas id="particles"></canvas>
+  <!-- Sprint 14: keyboard command palette. Ctrl/Cmd-K toggles .visible. -->
+  <div class="cmd-overlay" id="cmdOverlay" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="cmd-box">
+      <input type="text" class="cmd-input" id="cmdInput" placeholder="Search recs, props, teams...  (Esc to close)" aria-label="Search" />
+      <div class="cmd-list" id="cmdList"></div>
+    </div>
+  </div>
   <div class="shell">
     <section class="head">
       <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
         <h1>NBA Monte Carlo</h1>
         <span style="color:var(--muted);font-size:12px;letter-spacing:0.5px;font-weight:500;margin-bottom:1px;">PLAYER PROPS &amp; TEAM MARKETS</span>
+        <span class="lkg-badge" id="lkgBadge" title="Last-known-good snapshot being served"></span>
       </div>
       <div class="meta-line" id="metaLine">Connecting to live data...</div>
       <div class="kpis">
@@ -834,8 +393,12 @@
             const ev = Number(r.ev) || 0;
             const evCls = ev > 0 ? "positive" : "negative";
             const edgeVal = fmtNum(r.edge, 3);
-            return `<div class="rec-card">
-              <div class="rc-player">${esc(r.selection || r.player_name || "")}</div>
+            /* Sprint 14: edge_tier drives a left-border accent via .rec-tier-* */
+            const tier = String(r.edge_tier || "").replace(/[^A-Za-z+]/g, "");
+            const tierCls = tier ? ("rec-tier-" + tier.replace("+", "plus")) : "";
+            const tierBadge = tier ? `<span class="rc-tier">${esc(tier)}</span>` : "";
+            return `<div class="rec-card ${tierCls}">
+              <div class="rc-player">${esc(r.selection || r.player_name || "")} ${tierBadge}</div>
               <div class="rc-detail">${esc(r.stat_type || "")} ${esc(r.side || "")} ${esc(r.line || "")} &middot; ${esc(r.market_type || "prop")}</div>
               <div class="rc-bottom">
                 <span class="rc-ev ${evCls}">${ev > 0 ? "+" : ""}${fmtNum(ev, 3)} EV</span>
@@ -1249,10 +812,32 @@
       pollTimer = setTimeout(refreshAll, delayMs);
     }
 
+    /* Sprint 14: LKG-age header badge. Reads /health.lkg_age_seconds so the
+     * user can tell when the served snapshot has fallen back to last-known-good. */
+    function renderLkgBadge(health) {
+      const badge = document.getElementById("lkgBadge");
+      if (!badge) return;
+      if (!health || health.lkg_serving !== true) {
+        badge.classList.remove("visible");
+        badge.textContent = "";
+        return;
+      }
+      const sec = Number(health.lkg_age_seconds);
+      let label = "LKG";
+      if (Number.isFinite(sec) && sec > 0) {
+        if (sec < 60) label += " " + Math.round(sec) + "s";
+        else if (sec < 3600) label += " " + Math.round(sec / 60) + "m";
+        else label += " " + Math.round(sec / 3600) + "h";
+      }
+      badge.textContent = label;
+      badge.classList.add("visible");
+    }
+
     async function refreshAll() {
       try {
-        const [meta, recs, props, teams, live, accuracy, qa] = await Promise.all([
-          getJson("/meta"), getJson("/recs"), getJson("/props"), getJson("/teams"), getJson("/live"), getJson("/accuracy"), getJson("/qa")
+        const [meta, recs, props, teams, live, accuracy, qa, health] = await Promise.all([
+          getJson("/meta"), getJson("/recs"), getJson("/props"), getJson("/teams"), getJson("/live"), getJson("/accuracy"), getJson("/qa"),
+          getJson("/health").catch(() => null)
         ]);
         state.meta = meta || {};
         state.recs = recs || { rows: [] };
@@ -1261,7 +846,9 @@
         state.live = live || { rows: [] };
         state.accuracy = accuracy || {};
         state.qa = qa || {};
+        state.health = health || {};
 
+        renderLkgBadge(state.health);
         renderMetaAndQa();
         renderRecs();
         renderProps();
@@ -1278,6 +865,105 @@
 
     bindRerenderTriggers();
     refreshAll();
+
+    /* Sprint 14: Keyboard command palette (Ctrl/Cmd-K). Searches recs, props,
+     * teams, live across a few text columns and jumps to the matching row.
+     * Builds DOM via createElement + textContent so user data never touches
+     * innerHTML. */
+    (function initCommandPalette() {
+      const overlay = document.getElementById("cmdOverlay");
+      const input   = document.getElementById("cmdInput");
+      const list    = document.getElementById("cmdList");
+      if (!overlay || !input || !list) return;
+
+      let activeIdx = 0;
+      let items = [];
+
+      function gatherItems() {
+        const out = [];
+        const push = (src, cat, rows) => {
+          (rows || []).forEach((r, i) => {
+            const name = r.selection || r.player_name || r.matchup || r.description || "";
+            const detail = [r.stat_type, r.side, r.line, r.market_type].filter(Boolean).join(" ");
+            if (!name && !detail) return;
+            out.push({ cat, text: (name + " " + detail).toLowerCase(), label: name, detail, src, idx: i });
+          });
+        };
+        push("recs",  "Rec",   (state.recs  || {}).rows);
+        push("props", "Prop",  (state.props || {}).rows);
+        push("teams", "Team",  (state.teams || {}).rows);
+        push("live",  "Live",  (state.live  || {}).rows);
+        return out;
+      }
+
+      function render(query) {
+        const q = (query || "").trim().toLowerCase();
+        const pool = gatherItems();
+        const hits = q ? pool.filter(x => x.text.indexOf(q) !== -1).slice(0, 30) : pool.slice(0, 20);
+        items = hits;
+        activeIdx = 0;
+        while (list.firstChild) list.removeChild(list.firstChild);
+        if (hits.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "cmd-empty";
+          empty.textContent = "No matches.";
+          list.appendChild(empty);
+          return;
+        }
+        hits.forEach((h, i) => {
+          const row = document.createElement("div");
+          row.className = "cmd-item" + (i === 0 ? " active" : "");
+          row.dataset.idx = String(i);
+          const cat = document.createElement("span"); cat.className = "cmd-cat"; cat.textContent = h.cat;
+          const lbl = document.createElement("span"); lbl.className = "cmd-label"; lbl.textContent = h.label;
+          const det = document.createElement("span"); det.className = "cmd-detail"; det.textContent = h.detail;
+          row.appendChild(cat); row.appendChild(lbl); row.appendChild(det);
+          list.appendChild(row);
+        });
+      }
+
+      function open() {
+        overlay.classList.add("visible");
+        input.value = "";
+        render("");
+        setTimeout(() => input.focus(), 10);
+      }
+      function close() {
+        overlay.classList.remove("visible");
+      }
+      function jump(h) {
+        if (!h) return;
+        close();
+        const tabBtn = document.querySelector(`button.tab[data-panel="${h.src}"]`);
+        if (tabBtn) tabBtn.click();
+      }
+      function moveActive(delta) {
+        const nodes = list.querySelectorAll(".cmd-item");
+        if (!nodes.length) return;
+        nodes[activeIdx] && nodes[activeIdx].classList.remove("active");
+        activeIdx = (activeIdx + delta + nodes.length) % nodes.length;
+        nodes[activeIdx].classList.add("active");
+        nodes[activeIdx].scrollIntoView({ block: "nearest" });
+      }
+
+      document.addEventListener("keydown", (e) => {
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && (e.key === "k" || e.key === "K")) { e.preventDefault(); open(); return; }
+        if (!overlay.classList.contains("visible")) return;
+        if (e.key === "Escape") { e.preventDefault(); close(); return; }
+        if (e.key === "ArrowDown") { e.preventDefault(); moveActive(1); return; }
+        if (e.key === "ArrowUp")   { e.preventDefault(); moveActive(-1); return; }
+        if (e.key === "Enter")     { e.preventDefault(); jump(items[activeIdx]); return; }
+      });
+      input.addEventListener("input", () => render(input.value));
+      list.addEventListener("click", (e) => {
+        const item = e.target.closest(".cmd-item");
+        if (!item) return;
+        const i = Number(item.dataset.idx);
+        jump(items[i]);
+      });
+      overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+    })();
 
     /* Sprint 34: Particle canvas animation */
     (function initParticles() {

@@ -1,0 +1,47 @@
+/* ============================================================================
+ * NBA Monte Carlo - live-mode overrides (Sprint 14)
+ * ----------------------------------------------------------------------------
+ * Token swaps live in tokens.css under body.mode-live. This file holds the
+ * *behavioral* differences that a token swap cannot express: gradient
+ * composition, keyframe animations, and decorative pseudo-elements that
+ * differ between pregame and live surfaces.
+ *
+ * Load order: tokens.css  ->  base.css  ->  mode-live.css
+ * ========================================================================== */
+
+body.mode-live {
+  background:
+    radial-gradient(1200px 600px at 8% -10%, rgba(255, 95, 87, 0.22), transparent 60%),
+    radial-gradient(900px 520px at 100% 0, rgba(0, 213, 255, 0.18), transparent 58%),
+    linear-gradient(155deg, var(--bg-a), var(--bg-b));
+}
+
+body.mode-live .kpi::before {
+  background: radial-gradient(circle, rgba(255, 95, 87, 0.30), transparent 65%);
+}
+
+/* Live heartbeat on the red dot that sits in the header next to "LIVE". */
+body.mode-live .live-dot {
+  animation: livePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes livePulse {
+  0%   { box-shadow: 0 0 0 0   color-mix(in srgb, var(--accent-alt) 55%, transparent); }
+  70%  { box-shadow: 0 0 0 12px transparent; }
+  100% { box-shadow: 0 0 0 0   transparent; }
+}
+
+/* Rows that represent an active in-game projection get a left accent bar
+ * even when no EV classification applies. Scoped to mode-live so pregame
+ * tables stay clean. */
+body.mode-live tr.row-live td:first-child {
+  box-shadow: inset 3px 0 0 rgba(0, 213, 255, 0.65);
+}
+
+/* When reduce-motion is on, the pulse is already neutralized by tokens.css,
+ * but we keep the dot visible with a steady faint halo. */
+@media (prefers-reduced-motion: reduce) {
+  body.mode-live .live-dot {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-alt) 28%, transparent);
+  }
+}

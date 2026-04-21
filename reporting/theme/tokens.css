@@ -1,0 +1,88 @@
+/* ============================================================================
+ * NBA Monte Carlo - shared design tokens (Sprint 14)
+ * ----------------------------------------------------------------------------
+ * Single source of truth for colors, fonts, and effect tokens used by every
+ * dashboard: pregame (output/nba_latest.html), live (output/live_latest.html),
+ * and always-on (served at /). Each surface links this file (always-on) or
+ * inlines it at render time (pregame/live via .render_site_css()).
+ *
+ * Token naming keeps legacy aliases (--ink/--text, --panel-alt/--panel-soft,
+ * --bg/--bg-a) so existing selectors do not have to change. Adding a new
+ * palette swap is one block - see body.mode-live below.
+ * ========================================================================== */
+
+@import url("https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&family=Rajdhani:wght@500;600;700&display=swap");
+
+:root {
+  /* Surface */
+  --bg: #060e1a;
+  --bg-a: #060e1a;
+  --bg-b: #0b2240;
+  --panel: #111d32;
+  --panel-alt: #162744;
+  --panel-soft: #162744;
+
+  /* Ink */
+  --ink: #e4eaf0;
+  --text: #e4eaf0;
+  --muted: #7e91a7;
+
+  /* Structural */
+  --line: #1e3456;
+  --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+
+  /* Accent */
+  --accent: #00c8ff;
+  --accent-alt: #8d7bff;
+  --accent-soft: rgba(0, 200, 255, 0.06);
+
+  /* Status */
+  --ok: #00e676;
+  --warn: #ffab00;
+  --bad: #ff5252;
+
+  /* Row striping */
+  --row-even: rgba(255, 255, 255, 0.012);
+  --row-hover: rgba(0, 200, 255, 0.08);
+
+  /* Typography stacks */
+  --font-body: "Barlow", "Inter", "Segoe UI", "Trebuchet MS", system-ui, sans-serif;
+  --font-numeric: "Rajdhani", "Barlow", "Trebuchet MS", sans-serif;
+
+  /* Motion */
+  --ease-std: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 0.15s;
+  --dur-med: 0.25s;
+  --dur-slow: 0.4s;
+}
+
+/* Live palette - activate by adding body.mode-live */
+body.mode-live {
+  --bg: #09070c;
+  --bg-a: #09070c;
+  --bg-b: #170d13;
+  --panel: #17101a;
+  --panel-alt: #211628;
+  --panel-soft: #211628;
+
+  --ink: #f7eef3;
+  --text: #f7eef3;
+  --muted: #c6afbc;
+
+  --line: #3c2743;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+
+  --accent: #00d5ff;
+  --accent-alt: #ff5f57;
+
+  --ok: #33d17a;
+  --warn: #ffc266;
+  --bad: #ff6f86;
+
+  --row-even: rgba(255, 255, 255, 0.015);
+  --row-hover: rgba(0, 213, 255, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

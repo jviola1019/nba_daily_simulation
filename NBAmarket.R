@@ -2306,6 +2306,22 @@ validate_outputs <- function(props_df,
 
 .render_site_css <- function(mode = c("pregame", "live")) {
   mode <- match.arg(mode)
+
+  ## Sprint 14: splice the shared design-system files from reporting/theme/
+  ## into the one-shot HTML output. These are the same files served by the
+  ## always-on site at /assets/theme/, so all three surfaces render from a
+  ## single source of truth. If any file is missing, fall back to the
+  ## legacy inline rules below so a bad deploy still produces a usable page.
+  .read_theme_file <- function(fname) {
+    p <- file.path("reporting", "theme", fname)
+    if (!file.exists(p)) return("")
+    paste(readLines(p, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+  }
+  .theme_tokens    <- .read_theme_file("tokens.css")
+  .theme_base      <- .read_theme_file("base.css")
+  .theme_mode_live <- .read_theme_file("mode-live.css")
+  .theme_shared <- paste(.theme_tokens, .theme_base, .theme_mode_live, sep = "\n\n")
+
   if (identical(mode, "live")) {
     bg_a <- "#09070c"
     bg_b <- "#170d13"
@@ -2341,6 +2357,8 @@ validate_outputs <- function(props_df,
   }
 
   paste0(
+    .theme_shared,
+    "\n\n/* Legacy inline overrides - kept so existing rules still apply. */\n",
     "@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&family=Rajdhani:wght@500;600;700&display=swap');",
     ":root{",
     "--bg-a:", bg_a, ";--bg-b:", bg_b, ";--panel:", panel, ";--panel-soft:", panel_soft, ";",

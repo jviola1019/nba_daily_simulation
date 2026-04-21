@@ -1,0 +1,66 @@
+name: Playwright (always-on dashboard)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/playwright/**"
+      - "R/always_on_site.R"
+      - "reporting/**"
+      - ".github/workflows/playwright.yml"
+  push:
+    branches: [main]
+    paths:
+      - "tools/playwright/**"
+      - "R/always_on_site.R"
+      - "reporting/**"
+
+permissions:
+  contents: read
+
+jobs:
+  playwright:
+    name: Playwright (18 cases)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tools/playwright
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: "4.5"
+          use-public-rspm: true
+
+      - name: Install R packages for always-on server
+        run: |
+          Rscript -e 'pkgs <- c("dplyr","tibble","tidyr","readr","lubridate","purrr","MASS","mvtnorm","jsonlite","httpuv","stringr"); to_install <- setdiff(pkgs, rownames(installed.packages())); if (length(to_install)) install.packages(to_install, repos="https://cloud.r-project.org")'
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: tools/playwright/package-lock.json
+
+      - name: Install Node deps
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        env:
+          NBA_REUSE_SERVER: "0"
+        run: npx playwright test
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ github.run_id }}
+          path: tools/playwright/playwright-report/
+          retention-days: 14

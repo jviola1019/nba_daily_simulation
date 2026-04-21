@@ -1,5 +1,8 @@
 # NBA Daily Monte Carlo (Player + Team)
 
+[![Audits & Tests](https://github.com/jviola1019/nba/actions/workflows/audits.yml/badge.svg?branch=main)](https://github.com/jviola1019/nba/actions/workflows/audits.yml)
+[![Playwright](https://github.com/jviola1019/nba/actions/workflows/playwright.yml/badge.svg?branch=main)](https://github.com/jviola1019/nba/actions/workflows/playwright.yml)
+
 Daily NBA betting research pipeline with:
 - player prop simulation
 - team market simulation (moneyline, spreads, totals, team totals when available)

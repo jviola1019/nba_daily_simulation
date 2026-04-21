@@ -32,17 +32,19 @@ if (!file.exists("config.R")) stop("Cannot locate config.R. Run from project roo
 ## into Rtmp/* instead of backtest/results/.
 options(nba_sim.show_config = FALSE)
 source("config.R")
-src_one <- function(p) tryCatch(source(p), error = function(e)
-  message("Note: could not source ", p, ": ", conditionMessage(e)))
+## Source production modules directly in the global env. A previous tryCatch
+## wrapper caused source() to evaluate in the wrapper function's local env
+## under some R versions, which silently stripped function bindings like
+## .bt_resolve_actuals and made the resolver return zero matches.
 for (f in c("R/nba_utils.R", "R/eval_utils.R",
             "R/historical_logs.R", "R/feature_engineering.R",
             "R/calibration.R", "R/gating_calibration.R",
             "R/backtest_integrity.R", "R/backtest_archive.R")) {
-  if (file.exists(f)) src_one(f)
+  if (file.exists(f)) source(f)
 }
 ## NBAsimulation.R defines safe_load_player_logs() which the resolver needs
 ## to load actual player-game stats. Without this, resolved==0.
-if (file.exists("NBAsimulation.R")) src_one("NBAsimulation.R")
+if (file.exists("NBAsimulation.R")) source("NBAsimulation.R")
 
 start_date <- parse_arg("start")
 end_date <- parse_arg("end", format(Sys.Date() - 1L, "%Y-%m-%d"))
