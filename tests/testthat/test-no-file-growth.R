@@ -36,7 +36,11 @@ test_that("latest snapshot artifacts overwrite in place by default", {
 
   files <- sort(list.files(td))
   expect_equal(files, sort(c(
+    ## Sprint 15: latest_qa_attempted.* records every QA attempt (including
+    ## failed ones), alongside latest_qa.* which records only published QA.
+    ## Both are fixed-name overwrite-in-place artifacts — no growth.
     "latest_qa.json", "latest_qa.rds",
+    "latest_qa_attempted.json", "latest_qa_attempted.rds",
     "latest_snapshot.json", "latest_snapshot.rds",
     "latest_snapshot_lkg.json", "latest_snapshot_lkg.rds"
   )))

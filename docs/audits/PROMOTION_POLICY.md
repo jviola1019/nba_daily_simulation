@@ -1,0 +1,107 @@
+# Model Promotion Policy — Sprint 15+
+
+This document codifies the rules under which a challenger model may be
+promoted to production against the current NegBin+copula+market-shrinkage
+baseline. It is referenced by the shootout harness
+(`scripts/run_model_shootout.R`), enforced at test time
+(`tests/testthat/test-promotion-rules.R`), and frozen for the 2026 playoff
+window.
+
+## Pre-registration (immutability)
+
+- The evaluation window and baseline artifacts are frozen in
+  [`backtest/eval_windows_sprint15.json`](../../backtest/eval_windows_sprint15.json).
+- The hash `source_csv.sha256` pins the exact walk-forward CSV used for
+  evaluation. Changing the CSV changes the hash and invalidates the
+  registration — the spec must be re-frozen under a new sprint tag.
+- `folds.seed` (20260423) pins the fold construction. Re-running the
+  shootout with this seed reproduces identical folds bit-for-bit.
+
+## The four promotion rules
+
+A challenger model is eligible for promotion to production **only if all
+four rules below hold** on the pre-registered window.
+
+### Rule 1 — Non-inferiority vs current baseline
+
+The challenger's **overall weighted** Brier and logloss must satisfy:
+
+```
+delta_brier_vs_current   <= 0
+delta_logloss_vs_current <= 0
+```
+
+with the one-sided upper bound of a 10,000-draw paired bootstrap 95%
+confidence interval also `≤ 0`.
+
+Rationale: no challenger replaces a working production model on point
+estimates alone. The bootstrap CI protects against fold-specific flukes.
+
+### Rule 2 — Above-market claim gate
+
+The challenger's **overall weighted** Brier and logloss must satisfy:
+
+```
+delta_brier_vs_market   <= 0
+delta_logloss_vs_market <= 0
+```
+
+with Diebold-Mariano (equal-predictive-ability) test agreement at
+`alpha = 0.05` in the same direction. McNemar (paired directional
+accuracy) is reported as a secondary signal.
+
+Rationale: "model is more accurate than market" is a strong claim. It
+ships only when two independent tests (paired bootstrap + DM) agree and
+point estimates fall on the correct side of zero.
+
+### Rule 3 — Per-stat regression guard
+
+No individual stat may worsen by more than `+0.002` Brier (absolute)
+versus the current baseline, unless the challenger produces a larger
+offsetting gain on another stat AND the side-skew ratio (over-EV count
+/ under-EV count) does not move further from 1.0.
+
+Rationale: a "net-win" challenger that crushes a single stat is a hidden
+regression. The guard blocks swapping a known problem for a new one.
+
+### Rule 4 — Honest-result default
+
+If no challenger clears rules 1–3, Sprint 15 publishes the shootout
+results honestly and **defers promotion**. The current model stays in
+production. No "above market" language ships in README, the site, or any
+audit until a challenger passes rules 1 and 2 on the pre-registered
+window.
+
+## Harness outputs
+
+The shootout harness (`scripts/run_model_shootout.R`) writes:
+
+- `run_logs/model_shootout_<YYYYMMDD>_per_row.csv`
+- `run_logs/model_shootout_<YYYYMMDD>_per_model.csv` — per (stat, model)
+  Brier / logloss / ECE / cal_slope / directional_accuracy / BSS
+- `run_logs/model_shootout_<YYYYMMDD>_comparisons.csv` — paired bootstrap
+  CIs per (stat, challenger, baseline)
+- `run_logs/model_shootout_<YYYYMMDD>_stat_tests.csv` — DM, McNemar, KS,
+  Levene, permutation-uplift p-values
+- `run_logs/model_shootout_<YYYYMMDD>_leaderboard.csv` — overall weighted
+  leaderboard with deltas vs market and vs current
+- `run_logs/model_shootout_<YYYYMMDD>_promotion_gates.csv` — per-model
+  per-rule PASS / FAIL with machine-readable reasons
+- `docs/audits/AUDIT_MODEL_SHOOTOUT_SPRINT15.md` — canonical narrative
+  report
+
+## What does NOT ship without all four rules
+
+- No "accuracy above market" claim in README, site copy, or any audit doc.
+- No changes to production calibration or shrinkage defaults driven by a
+  single challenger.
+- No changes to `MAX_PROP_EDGE` or ranking weights driven by a single
+  challenger.
+
+## Manual-review gate
+
+A challenger that clears rules 1–3 but fails Rule 2 (above-market) may
+be proposed for promotion-without-claim: a strictly internal swap that
+does not ship above-market copy. This path requires an explicit audit
+doc entry referencing this policy and the shootout run that produced the
+evidence.

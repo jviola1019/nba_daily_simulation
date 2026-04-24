@@ -442,3 +442,126 @@ test_that(".render_colorbends_html uses slow animation speed", {
   expect_true(grepl("uTime\\.value\\+=0\\.008", html),
     info = "Silk shader time increment should be 0.008 for smooth slow animation")
 })
+
+test_that("secondary ESPN fallback repopulates team markets with structured health metadata", {
+  skip_if_not(exists("load_team_markets_multi_source", mode = "function"))
+
+  old_odds <- if (exists("theodds_load_team_markets", mode = "function")) get("theodds_load_team_markets", mode = "function") else NULL
+  old_espn_sum <- if (exists("espn_load_team_markets_summary", mode = "function")) get("espn_load_team_markets_summary", mode = "function") else NULL
+  old_status <- if (exists("get_odds_api_last_team_status", mode = "function")) get("get_odds_api_last_team_status", mode = "function") else NULL
+  on.exit({
+    if (!is.null(old_odds)) assign("theodds_load_team_markets", old_odds, envir = .GlobalEnv)
+    if (!is.null(old_espn_sum)) assign("espn_load_team_markets_summary", old_espn_sum, envir = .GlobalEnv)
+    if (!is.null(old_status)) assign("get_odds_api_last_team_status", old_status, envir = .GlobalEnv)
+  }, add = TRUE)
+
+  assign("theodds_load_team_markets", function(...) tibble::tibble(), envir = .GlobalEnv)
+  assign("espn_load_team_markets_summary", function(...) {
+    tibble::tibble(
+      event_id = "g1",
+      game_id = "g1",
+      home_team = "BOS",
+      away_team = "MIA",
+      market_type = "totals",
+      side = "over",
+      line = 220.5,
+      odds = -110,
+      market_prob = 0.5,
+      blended_prob = 0.54,
+      ev = 0.03,
+      edge = 0.04,
+      stake_units = 0.01,
+      stake_usd = 1,
+      bookmaker = "draftkings",
+      source = "espn_summary",
+      last_update_utc = "2026-02-18T18:00:00Z",
+      is_stale = FALSE
+    )
+  }, envir = .GlobalEnv)
+  assign("get_odds_api_last_team_status", function() 401L, envir = .GlobalEnv)
+
+  out <- load_team_markets_multi_source(
+    date = as.Date("2026-02-18"),
+    schedule = tibble::tibble(game_id = "g1", home_team = "BOS", away_team = "MIA"),
+    force_refresh = TRUE,
+    sources = c("odds_api", "espn_summary")
+  )
+  health <- attr(out, "team_market_health")
+
+  expect_gt(nrow(out), 0L)
+  expect_equal(health$selected_source, "espn_summary")
+  expect_equal(health$status, "primary_unavailable_promoted_secondary")
+  expect_true("odds_api" %in% health$attempted_sources)
+  expect_true("espn_summary" %in% health$attempted_sources)
+})
+
+test_that("recommendation table preserves raw versus clamped edge semantics and ranks tied clamps professionally", {
+  skip_if_not(exists(".build_recommendation_table", mode = "function"))
+
+  player_tbl <- tibble::tibble(
+    game_id = c("g1", "g2"),
+    matchup = c("MIA @ BOS", "LAL @ NYK"),
+    player_name = c("Player Alpha", "Player Beta"),
+    team = c("BOS", "NYK"),
+    stat_type = c("points", "points"),
+    line = c(20.5, 21.5),
+    odds_over = c(-110, -110),
+    odds_under = c(-110, -110),
+    market_prob_over = c(0.50, 0.50),
+    market_prob_under = c(0.50, 0.50),
+    prob_over_cal = c(0.66, 0.61),
+    prob_over_recal = c(0.58, 0.58),
+    prob_under = c(0.34, 0.39),
+    prob_under_recal = c(0.42, 0.42),
+    ev_over = c(0.04, 0.04),
+    ev_under = c(-0.02, -0.02),
+    stake_units_over = c(0.01, 0.01),
+    stake_units_under = c(NA_real_, NA_real_),
+    stake_usd_over = c(1, 1),
+    stake_usd_under = c(NA_real_, NA_real_),
+    bookmaker = c("draftkings", "draftkings"),
+    last_update_utc = c("2026-02-18T18:00:00Z", "2026-02-18T18:00:00Z"),
+    is_stale = c(FALSE, FALSE)
+  )
+
+  out <- .build_recommendation_table(
+    player_table = player_tbl,
+    team_table = tibble::tibble(),
+    live_table = tibble::tibble(),
+    execution_enabled = TRUE,
+    staking_enabled = TRUE,
+    ref_time = as.POSIXct("2026-02-18 18:05:00", tz = "UTC")
+  )
+
+  expect_equal(nrow(out), 2L)
+  expect_equal(round(out$clamped_edge[1], 3), 0.08)
+  expect_equal(round(out$clamped_edge[2], 3), 0.08)
+  expect_true(out$raw_edge[1] > out$raw_edge[2])
+  expect_true(out$rank_score[1] > out$rank_score[2])
+  expect_equal(out$display_edge_pct[1], "8.0%")
+  expect_equal(out$display_ev_pct[1], "4.0%")
+})
+
+test_that("curated recommendation portfolio enforces player cap and keeps stat diversity when feasible", {
+  skip_if_not(exists(".build_recommendation_portfolio", mode = "function"))
+
+  recs <- tibble::tibble(
+    selection = c("Player A POINTS Over 20.5", "Player A REBOUNDS Over 8.5", "Player A ASSISTS Over 6.5", "Player B POINTS Under 18.5", "Player C REBOUNDS Over 9.5"),
+    player_name = c("Player A", "Player A", "Player A", "Player B", "Player C"),
+    stat_type = c("points", "rebounds", "assists", "points", "rebounds"),
+    side = c("over", "over", "over", "under", "over"),
+    ev = c(0.05, 0.045, 0.044, 0.041, 0.040),
+    raw_edge = c(0.11, 0.10, 0.095, 0.09, 0.085),
+    clamped_edge = c(0.08, 0.08, 0.08, 0.07, 0.07),
+    rank_score = c(20, 19, 18, 17, 16),
+    stake_units = c(0.01, 0.01, 0.01, 0.01, 0.01),
+    age_minutes = c(3, 4, 5, 6, 7)
+  )
+
+  portfolio <- .build_recommendation_portfolio(recs, top_n = 4L)
+  rows <- portfolio$rows
+
+  expect_lte(max(table(rows$player_name)), 2L)
+  expect_gte(dplyr::n_distinct(rows$stat_type), 2L)
+  expect_true(any(rows$side == "under"))
+})

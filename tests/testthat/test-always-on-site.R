@@ -3,9 +3,14 @@ context("Always-on site snapshot and server")
 library(testthat)
 
 .mock_snapshot <- function(qa_ok = TRUE, generated_utc = "2026-02-18T18:00:00Z") {
+  cycle_id <- paste0("20260218_", gsub("[^0-9TZ]", "", generated_utc))
   list(
     meta = list(
       generated_utc = generated_utc,
+      cycle_id = cycle_id,
+      source_cycle_utc = generated_utc,
+      snapshot_age_seconds = 0,
+      audit_cycle_id = cycle_id,
       publish_state = "A",
       execution_enabled = TRUE,
       staking_enabled = TRUE,
@@ -32,6 +37,12 @@ library(testthat)
         model_prob = 0.55,
         ev = 0.10,
         edge = 0.10,
+        raw_edge = 0.12,
+        clamped_edge = 0.10,
+        rank_score = 17.2,
+        rank_reason = "raw_edge=0.120 clamped=0.100 ev=0.100 fresh=0m stake=NA warnings=0",
+        display_edge_pct = "10.0%",
+        display_ev_pct = "10.0%",
         bookmaker = "draftkings",
         warning_stale_price = "no",
         warning_injury_uncertainty = "no",
@@ -137,8 +148,30 @@ test_that("QA hard-fail keeps last-known-good snapshot", {
   hash_after <- unname(tools::md5sum(file.path(td, "latest_snapshot.json")))
   expect_equal(hash_after, hash_before)
 
-  qa <- jsonlite::fromJSON(file.path(td, "latest_qa.json"))
-  expect_false(isTRUE(qa$ok))
+  qa_attempted <- jsonlite::fromJSON(file.path(td, "latest_qa_attempted.json"))
+  expect_false(isTRUE(qa_attempted$ok))
+})
+
+test_that("published QA stays synced with published snapshot cycle and attempted QA is preserved", {
+  skip_if_not(exists("nba_write_snapshot_files", mode = "function"))
+
+  td <- tempfile("always_on_cycle_sync_")
+  dir.create(td, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+
+  good <- .mock_snapshot(qa_ok = TRUE, generated_utc = "2026-02-18T18:00:00Z")
+  bad <- .mock_snapshot(qa_ok = FALSE, generated_utc = "2026-02-18T18:30:00Z")
+
+  nba_write_snapshot_files(good, output_dir = td, keep_history = FALSE)
+  nba_write_snapshot_files(bad, output_dir = td, keep_history = FALSE)
+
+  latest_snap <- readRDS(file.path(td, "latest_snapshot.rds"))
+  latest_qa <- readRDS(file.path(td, "latest_qa.rds"))
+  attempted_qa <- readRDS(file.path(td, "latest_qa_attempted.rds"))
+
+  expect_equal(latest_snap$meta$cycle_id, latest_qa$audit_cycle_id)
+  expect_false(isTRUE(attempted_qa$ok))
+  expect_false(identical(latest_qa$audit_cycle_id, attempted_qa$audit_cycle_id))
 })
 
 test_that("display sanitization strips ID columns and long ID tokens", {
@@ -185,6 +218,36 @@ test_that("staleness coherence enforces timestamp when is_stale is FALSE", {
   expect_false(isTRUE(out$is_stale[[2]]))
   expect_true(isTRUE(out$timestamp_missing[[1]]))
   expect_false(isTRUE(out$timestamp_missing[[2]]))
+})
+
+test_that("snapshot QA flags stale snapshots", {
+  skip_if_not(exists("nba_snapshot_qa", mode = "function"))
+
+  snap <- .mock_snapshot(qa_ok = TRUE, generated_utc = "2026-02-10T18:00:00Z")
+  snap$meta$cycle_id <- "20260210_20260210T180000Z"
+  snap$meta$audit_cycle_id <- "20260210_20260210T180000Z"
+  snap$meta$source_cycle_utc <- "2026-02-10T18:00:00Z"
+  snap$meta$snapshot_age_seconds <- 999999
+  qa <- nba_snapshot_qa(snap)
+  chk <- qa$checks %>% dplyr::filter(check == "snapshot_staleness")
+  expect_equal(nrow(chk), 1L)
+  expect_equal(chk$status, "FAIL")
+})
+
+test_that("snapshot QA fails when team market recovery exists but rows remain empty", {
+  skip_if_not(exists("nba_snapshot_qa", mode = "function"))
+
+  snap <- .mock_snapshot(qa_ok = TRUE)
+  snap$teams$rows <- tibble::tibble()
+  snap$meta$providers <- list(team_markets = list(
+    available = TRUE,
+    selected_source = "espn_summary",
+    attempted_sources = c("odds_api", "espn_summary")
+  ))
+  qa <- nba_snapshot_qa(snap)
+  chk <- qa$checks %>% dplyr::filter(check == "team_market_recovery_sync")
+  expect_equal(nrow(chk), 1L)
+  expect_equal(chk$status, "FAIL")
 })
 
 test_that("staleness coherence preserves timestamp_missing without forcing stale by default", {

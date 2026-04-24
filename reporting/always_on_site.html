@@ -61,6 +61,7 @@
         <select id="bookRecs"><option value="">All books</option></select>
       </div>
       <div id="recsGate" class="empty"></div>
+      <div id="recsNote" class="empty"></div>
       <div id="recsCards"></div>
       <div id="recsChart" class="bar-chart"></div>
       <div id="tblRecs"></div>
@@ -186,7 +187,7 @@
           <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--bad),#ff8888)"></div>
           <div style="color:var(--bad);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Edge &amp; EV Controls</div>
           <div style="font-size:13px;line-height:1.7;color:var(--ink);">
-            MAX_PROP_EDGE=0.08 caps |model&minus;market| before EV. MAX_DISPLAY_EV=0.12 hard-caps output. Kelly fraction=1/8. Max stake=2% bankroll. EV under-skew is market-structural (over-prices overs ~2.5pp).
+            MAX_PROP_EDGE=0.08 caps |model&minus;market| before EV. MAX_DISPLAY_EV=0.12 hard-caps output. Kelly fraction=1/8. Max stake=2% bankroll. Over/under skew and market-structure claims are benchmarked each window before they are surfaced as conclusions.
           </div>
         </div>
 
@@ -194,7 +195,7 @@
           <div style="position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#00c8ff,var(--ok))"></div>
           <div style="color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Statistical Validation</div>
           <div style="font-size:13px;line-height:1.7;color:var(--ink);">
-            15 statistical tests: chi-square, Wilcoxon, ANOVA+Tukey, DM test, AUC/ROC, KS, Shapiro-Wilk, Levene, McNemar, stratified 5-fold CV. Backtest: 4,500+ resolved rows, 88-day span.
+            Benchmark outputs include proper scoring, calibration, paired bootstrap tests, DM-style forecast comparisons, KS/Levene diagnostics, and blocked or stratified validation. Market-beating claims are only valid when the current walk-forward window clears those gates.
           </div>
         </div>
 
@@ -235,6 +236,11 @@
       const n = Number(v);
       if (!Number.isFinite(n)) return "";
       return n.toFixed(d).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
+    }
+    function fmtPct(v, d = 1) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return "";
+      return `${(n * 100).toFixed(d).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1")}%`;
     }
     function badge(text, cls) { return `<span class="badge ${cls}">${esc(text)}</span>`; }
     function relTime(utcStr) {
@@ -349,11 +355,15 @@
     function renderRecs() {
       const qaOk = !!state.qa.ok;
       const exec = !!state.meta.execution_enabled;
-      const rowsAll = Array.isArray(state.recs.rows) ? state.recs.rows : [];
+      const rowsAll = Array.isArray(state.recs.best_rows) && state.recs.best_rows.length > 0
+        ? state.recs.best_rows
+        : (Array.isArray(state.recs.rows) ? state.recs.rows : []);
       const gate = document.getElementById("recsGate");
+      const note = document.getElementById("recsNote");
       if (!qaOk || !exec) {
         gate.innerHTML = "Recommendations hidden unless execution is enabled and QA passes.";
       } else { gate.innerHTML = ""; }
+      note.innerHTML = qaOk && exec && state.recs.portfolio_note ? esc(state.recs.portfolio_note) : "";
       setOptions("bookRecs", optionsFrom(rowsAll, "bookmaker"), "All books");
       const q = (document.getElementById("searchRecs").value || "").toLowerCase();
       const b = (document.getElementById("bookRecs").value || "").toLowerCase();
@@ -370,14 +380,18 @@
         { key: "line", label: "Line", num: true },
         { key: "odds_display", label: "Odds" },
         { key: "model_prob", label: "Model P", num: true },
-        { key: "ev", label: "EV", num: true },
-        { key: "edge", label: "Edge", num: true },
+        { key: "ev", label: "EV", num: true, render: (_, r) => viewMode === "analytical" ? fmtNum(r.ev, 3) : esc(r.display_ev_pct || fmtPct(r.ev, 1)) },
+        { key: "edge", label: "Edge", num: true, render: (_, r) => viewMode === "analytical" ? fmtNum(r.edge, 3) : esc(r.display_edge_pct || fmtPct(r.edge, 1)) },
         { key: "bookmaker", label: "Book" },
         { key: "warning_stale_price", label: "Stale" },
         { key: "warning_injury_uncertainty", label: "Injury" }
       ];
       if (viewMode === "analytical") {
         recsCols.splice(7, 0, { key: "market_prob", label: "Mkt P", num: true });
+        recsCols.push({ key: "raw_edge", label: "Raw Edge", num: true });
+        recsCols.push({ key: "clamped_edge", label: "Clamped Edge", num: true });
+        recsCols.push({ key: "rank_score", label: "Rank", num: true });
+        recsCols.push({ key: "rank_reason", label: "Rank Reason" });
         recsCols.push({ key: "rationale", label: "Rationale" });
         recsCols.push({ key: "kelly_fraction", label: "Kelly", num: true });
         recsCols.push({ key: "edge_tier", label: "Edge Tier" });
@@ -388,11 +402,14 @@
       const cardContainer = document.getElementById("recsCards");
       if (cardContainer) {
         if (rows.length > 0 && rows.length <= 15) {
-          const top = [...rows].filter(r => Number.isFinite(Number(r.ev))).sort((a,b) => Number(b.ev) - Number(a.ev)).slice(0, 12);
+          const top = [...rows]
+            .filter(r => Number.isFinite(Number(r.rank_score)) || Number.isFinite(Number(r.ev)))
+            .sort((a,b) => (Number(b.rank_score) || Number(b.ev) || 0) - (Number(a.rank_score) || Number(a.ev) || 0))
+            .slice(0, 12);
           cardContainer.innerHTML = `<div class="rec-grid">${top.map(r => {
             const ev = Number(r.ev) || 0;
             const evCls = ev > 0 ? "positive" : "negative";
-            const edgeVal = fmtNum(r.edge, 3);
+            const edgeVal = r.display_edge_pct || fmtPct(r.edge, 1);
             /* Sprint 14: edge_tier drives a left-border accent via .rec-tier-* */
             const tier = String(r.edge_tier || "").replace(/[^A-Za-z+]/g, "");
             const tierCls = tier ? ("rec-tier-" + tier.replace("+", "plus")) : "";
@@ -401,9 +418,9 @@
               <div class="rc-player">${esc(r.selection || r.player_name || "")} ${tierBadge}</div>
               <div class="rc-detail">${esc(r.stat_type || "")} ${esc(r.side || "")} ${esc(r.line || "")} &middot; ${esc(r.market_type || "prop")}</div>
               <div class="rc-bottom">
-                <span class="rc-ev ${evCls}">${ev > 0 ? "+" : ""}${fmtNum(ev, 3)} EV</span>
+                <span class="rc-ev ${evCls}">${esc(r.display_ev_pct || fmtPct(ev, 1))} EV</span>
                 <span class="rc-odds">${esc(r.odds_display || "")}</span>
-                <span class="rc-edge">${edgeVal} edge</span>
+                <span class="rc-edge">${esc(edgeVal)} edge</span>
               </div>
             </div>`;
           }).join("")}</div>`;
@@ -417,12 +434,16 @@
         chartBox.innerHTML = `<div class="empty">No recommendations.</div>`;
         return;
       }
-      const top = [...rows].filter(r => Number.isFinite(Number(r.edge))).sort((a, b) => Number(b.edge) - Number(a.edge)).slice(0, 10);
-      const maxEdge = Math.max(...top.map(x => Math.max(0.001, Number(x.edge) || 0.001)));
+      const top = [...rows]
+        .filter(r => Number.isFinite(Number(r.rank_score)) || Number.isFinite(Number(r.edge)))
+        .sort((a, b) => (Number(b.rank_score) || Number(b.edge) || 0) - (Number(a.rank_score) || Number(a.edge) || 0))
+        .slice(0, 10);
+      const maxRank = Math.max(...top.map(x => Math.max(0.001, Number(x.rank_score) || Number(x.edge) || 0.001)));
       chartBox.innerHTML = top.map(r => {
-        const edge = Number(r.edge) || 0;
-        const w = Math.max(2, Math.min(100, Math.round((edge / maxEdge) * 100)));
-        return `<div class="bar-row"><div class="bar-label">${esc(r.selection || "")}</div><div class="bar-track"><div class="bar-fill" style="width:${w}%"></div></div><div style="font-size:12px;color:var(--ok)">${fmtNum(edge, 3)}</div></div>`;
+        const rank = Number(r.rank_score) || Number(r.edge) || 0;
+        const w = Math.max(2, Math.min(100, Math.round((rank / maxRank) * 100)));
+        const edgeLabel = r.display_edge_pct || fmtPct(r.edge, 1);
+        return `<div class="bar-row"><div class="bar-label">${esc(r.selection || "")}</div><div class="bar-track"><div class="bar-fill" style="width:${w}%"></div></div><div style="font-size:12px;color:var(--ok)">${esc(edgeLabel)}</div></div>`;
       }).join("");
     }
 
@@ -445,8 +466,8 @@
         { key: "line", label: "Line", num: true },
         { key: "odds_display", label: "Odds" },
         { key: "model_prob", label: "Model P", num: true },
-        { key: "ev", label: "EV", num: true },
-        { key: "edge", label: "Edge", num: true },
+        { key: "ev", label: "EV", num: true, render: (_, r) => viewMode === "analytical" ? fmtNum(r.ev, 3) : esc(r.display_ev_pct || fmtPct(r.ev, 1)) },
+        { key: "edge", label: "Edge", num: true, render: (_, r) => viewMode === "analytical" ? fmtNum(r.edge, 3) : esc(r.display_edge_pct || fmtPct(r.edge, 1)) },
         { key: "bookmaker", label: "Book" },
         { key: "injury_status", label: "Injury" },
         { key: "is_stale", label: "Stale" }
@@ -478,8 +499,8 @@
         { key: "line", label: "Line", num: true },
         { key: "odds_display", label: "Odds" },
         { key: "model_prob", label: "Model P", num: true },
-        { key: "ev", label: "EV", num: true },
-        { key: "edge", label: "Edge", num: true },
+        { key: "ev", label: "EV", num: true, render: (_, r) => viewMode === "analytical" ? fmtNum(r.ev, 3) : esc(r.display_ev_pct || fmtPct(r.ev, 1)) },
+        { key: "edge", label: "Edge", num: true, render: (_, r) => viewMode === "analytical" ? fmtNum(r.edge, 3) : esc(r.display_edge_pct || fmtPct(r.edge, 1)) },
         { key: "bookmaker", label: "Book" },
         { key: "is_stale", label: "Stale" }
       ];
@@ -693,8 +714,9 @@
     function renderMetaAndQa() {
       const m = state.meta || {};
       const qa = state.qa || {};
+      const sourceAge = Number(m.snapshot_age_seconds);
       document.getElementById("metaLine").innerHTML =
-        `Slate: ${esc(m.active_slate_date || "")} &middot; Updated: ${esc(relTime(m.generated_utc))} &middot; Next: ${esc(m.recommended_poll_seconds || 30)}s`;
+        `Slate: ${esc(m.active_slate_date || "")} &middot; Updated: ${esc(relTime(m.generated_utc))} &middot; Source Age: ${esc(Number.isFinite(sourceAge) ? Math.round(sourceAge) + "s" : "n/a")} &middot; Next: ${esc(m.recommended_poll_seconds || 30)}s`;
       document.getElementById("kPublish").innerHTML = esc(m.publish_state || "-");
       document.getElementById("kQa").innerHTML = qa.ok ? badge("PASS", "ok") : badge("FAIL", "bad");
       const banner = document.getElementById("qaBanner");
@@ -739,6 +761,8 @@
         { metric: "Execution", value: String(!!m.execution_enabled) },
         { metric: "Staking", value: String(!!m.staking_enabled) },
         { metric: "Team Domain", value: m.team_market_domain_disabled ? "Degraded" : "Active" },
+        { metric: "Cycle", value: m.cycle_id || "" },
+        { metric: "Source Cycle UTC", value: m.source_cycle_utc || "" },
         { metric: "Backtest Rows", value: back.rows ?? 0 },
         { metric: "Resolved", value: back.resolved_non_push ?? 0 },
         { metric: "Span (days)", value: back.resolved_span_days ?? 0 },
@@ -754,8 +778,14 @@
       const teamHealth = prov.team_markets || {};
       providerRows.push({
         metric: "Team Markets",
-        value: `status=${teamHealth.status || ""} severity=${teamHealth.severity || ""}`
+        value: `status=${teamHealth.status || ""} severity=${teamHealth.severity || ""} selected=${teamHealth.selected_source || ""}`
       });
+      if (Array.isArray(teamHealth.attempted_sources) && teamHealth.attempted_sources.length > 0) {
+        providerRows.push({
+          metric: "Team Sources",
+          value: teamHealth.attempted_sources.join(", ")
+        });
+      }
       if (Array.isArray(m.publish_reasons) && m.publish_reasons.length > 0) {
         m.publish_reasons.forEach((x, i) => providerRows.push({ metric: `Gate ${i + 1}`, value: String(x) }));
       }

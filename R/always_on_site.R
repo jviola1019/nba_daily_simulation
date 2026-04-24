@@ -557,8 +557,16 @@ nba_live_rows <- function(live_tbl) {
 }
 
 nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_policy) {
-  if (!exists(".build_recommendation_table", mode = "function")) return(tibble())
-  recs <- .build_recommendation_table(
+  if (!exists(".build_recommendation_table", mode = "function")) {
+    return(list(
+      rows = tibble(),
+      raw_rows = tibble(),
+      best_rows = tibble(),
+      portfolio_note = "",
+      summary = list(candidate_rows = 0L, selected_rows = 0L)
+    ))
+  }
+  raw_recs <- .build_recommendation_table(
     player_table = player_tbl,
     team_table = team_tbl,
     live_table = live_tbl,
@@ -566,14 +574,78 @@ nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_pol
     staking_enabled = isTRUE(publish_policy$staking_enabled %||% TRUE),
     disabled_markets = publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
   )
-  if (is.null(recs) || nrow(recs) == 0) return(tibble())
-  recs %>%
-    mutate(
-      odds_display = nba_format_american_odds(odds),
-      last_update_utc = nba_display_timestamp(last_update_utc)
-    ) %>%
-    nba_sanitize_display_df() %>%
-    slice_head(n = 50)
+  if (is.null(raw_recs) || nrow(raw_recs) == 0) {
+    return(list(
+      rows = tibble(),
+      raw_rows = tibble(),
+      best_rows = tibble(),
+      portfolio_note = "",
+      summary = list(candidate_rows = 0L, selected_rows = 0L)
+    ))
+  }
+  portfolio <- if (exists(".build_recommendation_portfolio", mode = "function")) {
+    .build_recommendation_portfolio(raw_recs, top_n = 12L)
+  } else {
+    list(
+      rows = raw_recs %>% slice_head(n = 12L),
+      note = "",
+      summary = list(candidate_rows = as.integer(nrow(raw_recs)), selected_rows = as.integer(min(12L, nrow(raw_recs))))
+    )
+  }
+  format_rec_rows <- function(df) {
+    as_tibble(df %||% tibble()) %>%
+      mutate(
+        odds_display = nba_format_american_odds(odds),
+        last_update_utc = nba_display_timestamp(last_update_utc)
+      ) %>%
+      nba_sanitize_display_df()
+  }
+  list(
+    rows = format_rec_rows(raw_recs),
+    raw_rows = format_rec_rows(raw_recs),
+    best_rows = format_rec_rows(portfolio$rows %||% tibble()),
+    portfolio_note = as.character(portfolio$note %||% ""),
+    summary = portfolio$summary %||% list(candidate_rows = as.integer(nrow(raw_recs)), selected_rows = as.integer(nrow(portfolio$rows %||% tibble())))
+  )
+}
+
+nba_snapshot_source_cycle_utc <- function(results_payload, fallback = nba_now_utc()) {
+  meta <- results_payload$meta %||% list()
+  candidates <- c(
+    as.character(meta$run_timestamp_utc %||% NA_character_),
+    as.character(meta$score_completed_utc %||% NA_character_),
+    as.character(meta$report_render_ts_utc %||% NA_character_),
+    as.character(meta$lines_refetch_ts_utc %||% NA_character_),
+    as.character(meta$lines_fetch_ts_utc %||% NA_character_),
+    as.character(fallback %||% NA_character_)
+  )
+  candidates <- candidates[!is.na(candidates) & nzchar(candidates)]
+  if (length(candidates) == 0L) return(as.character(fallback %||% nba_now_utc()))
+  candidates[[1]]
+}
+
+nba_snapshot_age_seconds <- function(generated_utc, reference_utc) {
+  gen <- nba_parse_utc(generated_utc %||% NA_character_)
+  ref <- nba_parse_utc(reference_utc %||% NA_character_)
+  if (length(gen) == 0L || length(ref) == 0L || is.na(gen[[1]]) || is.na(ref[[1]])) return(NA_real_)
+  as.numeric(difftime(gen[[1]], ref[[1]], units = "secs"))
+}
+
+nba_snapshot_is_stale <- function(snapshot,
+                                  max_age_seconds = nba_int_env("MAX_LKG_AGE_SECONDS", 7200L, min_value = 60L),
+                                  now = Sys.time()) {
+  meta_age <- suppressWarnings(as.numeric(snapshot$meta$snapshot_age_seconds %||% NA_real_))
+  if (is.finite(meta_age)) return(meta_age > as.numeric(max_age_seconds))
+  gen <- nba_parse_utc(snapshot$meta$generated_utc %||% NA_character_)
+  if (length(gen) == 0L || is.na(gen[[1]])) return(NA)
+  age_sec <- as.numeric(difftime(now, gen[[1]], units = "secs"))
+  is.finite(age_sec) && age_sec > as.numeric(max_age_seconds)
+}
+
+nba_snapshot_cycle_id <- function(active_slate_date, source_cycle_utc, generated_utc = nba_now_utc()) {
+  slate <- gsub("[^0-9]", "", as.character(active_slate_date %||% "unknown"))
+  source_ts <- gsub("[^0-9TZ]", "", as.character(source_cycle_utc %||% generated_utc %||% nba_now_utc()))
+  paste0(ifelse(nzchar(slate), slate, "unknown"), "_", ifelse(nzchar(source_ts), source_ts, format(Sys.time(), "%Y%m%dT%H%M%SZ", tz = "UTC")))
 }
 
 nba_latest_backtest_metrics <- function(backtest_dir = if (exists("SEASON_BACKTEST_RESULTS_DIR")) SEASON_BACKTEST_RESULTS_DIR else file.path("backtest", "results")) {
@@ -684,6 +756,13 @@ nba_provider_health <- function(results_payload, props_rows, team_rows) {
     player_props = prop_updates,
     team_markets = list(
       domain_disabled = isTRUE(team_domain_disabled),
+      requested_date = as.character(tm_health$requested_date %||% NA_character_),
+      primary_source = as.character(tm_health$primary_source %||% NA_character_),
+      selected_source = as.character(tm_health$selected_source %||% NA_character_),
+      attempted_sources = as.character(tm_health$attempted_sources %||% character()),
+      source_rows = tm_health$source_rows %||% list(),
+      recovery_reason = as.character(tm_health$recovery_reason %||% NA_character_),
+      available = isTRUE(tm_health$available),
       status = as.character(tm_health$status %||% NA_character_),
       severity = as.character(tm_health$severity %||% NA_character_),
       primary_status = suppressWarnings(as.integer(tm_health$primary_status %||% NA_integer_)),
@@ -734,6 +813,12 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
   recommendations_enabled <- isTRUE(policy$recommendations_enabled %||% rp$recommendations_enabled %||% execution_enabled)
 
   recs <- nba_best_recommendations(tables$player, tables$team, tables$live, policy)
+  rec_rows <- as_tibble(recs$rows %||% tibble())
+  rec_best_rows <- as_tibble(recs$best_rows %||% tibble())
+  source_cycle_utc <- nba_snapshot_source_cycle_utc(rp, fallback = nba_now_utc())
+  generated_utc <- nba_now_utc()
+  cycle_id <- nba_snapshot_cycle_id(rp$schedule_date_used %||% run_date, source_cycle_utc, generated_utc = generated_utc)
+  snapshot_age_seconds <- nba_snapshot_age_seconds(generated_utc, source_cycle_utc)
   schedule_tbl <- as_tibble(rp$schedule %||% tibble())
   is_live <- nrow(live_rows) > 0 ||
     (nrow(schedule_tbl) > 0 && "game_status" %in% names(schedule_tbl) &&
@@ -789,7 +874,11 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
 
   snapshot <- list(
     meta = list(
-      generated_utc = nba_now_utc(),
+      generated_utc = generated_utc,
+      cycle_id = cycle_id,
+      source_cycle_utc = as.character(source_cycle_utc %||% NA_character_),
+      snapshot_age_seconds = suppressWarnings(as.numeric(snapshot_age_seconds)),
+      audit_cycle_id = cycle_id,
       run_date = as.character(run_date),
       active_slate_date = as.character(rp$schedule_date_used %||% run_date),
       requested_date = as.character(rp$requested_date %||% run_date),
@@ -803,6 +892,8 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       n_games = as.integer(length(rp$results %||% list())),
       n_props = as.integer(nrow(props_rows)),
       n_team_markets = as.integer(nrow(team_rows)),
+      n_recommendations_raw = as.integer(nrow(rec_rows)),
+      n_recommendations_best = as.integer(nrow(rec_best_rows)),
       n_live = as.integer(nrow(live_rows)),
       is_live = isTRUE(is_live),
       recommended_poll_seconds = as.integer(nba_recommended_poll_seconds(is_live)),
@@ -824,12 +915,19 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       benchmark_pct = as.numeric(policy$benchmark_pct %||% NA_real_),
       partial_game_ids = as.character(policy$partial_game_ids %||% character())
     ),
-    recommendations = list(rows = recs),
+    recommendations = list(
+      rows = rec_rows,
+      raw_rows = rec_rows,
+      best_rows = rec_best_rows,
+      portfolio_note = as.character(recs$portfolio_note %||% ""),
+      summary = recs$summary %||% list()
+    ),
     props = list(rows = props_rows),
     teams = list(
       rows = team_rows,
       domain_disabled = isTRUE(policy$team_market_domain_disabled %||% FALSE),
-      message = as.character((providers$team_markets$detail %||% "") %||% "")
+      message = as.character((providers$team_markets$detail %||% "") %||% ""),
+      source_health = providers$team_markets %||% list()
     ),
     live = list(
       rows = live_rows,
@@ -937,6 +1035,8 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
   props <- as_tibble(snapshot$props$rows %||% tibble())
   teams <- as_tibble(snapshot$teams$rows %||% tibble())
   live <- as_tibble(snapshot$live$rows %||% tibble())
+  meta <- snapshot$meta %||% list()
+  tm_provider <- meta$providers$team_markets %||% list()
 
   check_prob_bounds <- function(df, label) {
     if (is.null(df) || nrow(df) == 0) return(nba_add_check(checks, paste0(label, "_prob_bounds"), TRUE, "no rows", "critical"))
@@ -1034,6 +1134,46 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     group_cols = c("matchup", "market_type", "player_name", "stat_type", "line", "bookmaker")
   )
 
+  cycle_id <- as.character(meta$cycle_id %||% "")
+  audit_cycle_id <- as.character(meta$audit_cycle_id %||% "")
+  source_cycle_utc <- as.character(meta$source_cycle_utc %||% "")
+  meta_present <- nzchar(cycle_id) || nzchar(audit_cycle_id) || nzchar(source_cycle_utc) || nzchar(as.character(meta$generated_utc %||% ""))
+  meta_ok <- if (!meta_present) {
+    TRUE
+  } else {
+    nzchar(cycle_id) && nzchar(audit_cycle_id) &&
+      identical(cycle_id, audit_cycle_id) &&
+      nba_is_parseable_utc(meta$generated_utc %||% NA_character_) &&
+      nba_is_parseable_utc(source_cycle_utc)
+  }
+  checks <- nba_add_check(
+    checks,
+    "snapshot_cycle_metadata",
+    meta_ok,
+    sprintf(
+      "cycle_id=%s audit_cycle_id=%s generated_utc=%s source_cycle_utc=%s",
+      cycle_id %||% "",
+      audit_cycle_id %||% "",
+      as.character(meta$generated_utc %||% ""),
+      source_cycle_utc
+    ),
+    "critical"
+  )
+
+  snap_stale <- nba_snapshot_is_stale(snapshot)
+  checks <- nba_add_check(
+    checks,
+    "snapshot_staleness",
+    if (!nzchar(as.character(meta$generated_utc %||% ""))) TRUE else !isTRUE(snap_stale),
+    sprintf(
+      "generated_utc=%s stale=%s max_age_seconds=%d",
+      as.character(meta$generated_utc %||% ""),
+      as.character(isTRUE(snap_stale)),
+      nba_int_env("MAX_LKG_AGE_SECONDS", 7200L, min_value = 60L)
+    ),
+    "critical"
+  )
+
   odds_bad <- 0L
   for (df in list(props, teams, live)) {
     if (!all(c("odds", "odds_display") %in% names(df)) || nrow(df) == 0) next
@@ -1085,6 +1225,23 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
     "domain_isolation",
     isolation_pass,
     sprintf("team_degraded=%s props_rows=%d publish_state=%s", team_degraded, nrow(props), state),
+    "critical"
+  )
+
+  team_recovered_with_zero_rows <- isTRUE(tm_provider$available) &&
+    nzchar(as.character(tm_provider$selected_source %||% "")) &&
+    nrow(teams) == 0L
+  checks <- nba_add_check(
+    checks,
+    "team_market_recovery_sync",
+    !team_recovered_with_zero_rows,
+    sprintf(
+      "available=%s selected_source=%s team_rows=%d attempted=%s",
+      as.character(isTRUE(tm_provider$available)),
+      as.character(tm_provider$selected_source %||% ""),
+      nrow(teams),
+      paste(as.character(tm_provider$attempted_sources %||% character()), collapse = ",")
+    ),
     "critical"
   )
 
@@ -1237,23 +1394,49 @@ nba_write_snapshot_files <- function(snapshot,
   lkg_rds <- file.path(output_dir, "latest_snapshot_lkg.rds")
   qa_json <- file.path(output_dir, "latest_qa.json")
   qa_rds <- file.path(output_dir, "latest_qa.rds")
+  attempted_qa_json <- file.path(output_dir, "latest_qa_attempted.json")
+  attempted_qa_rds <- file.path(output_dir, "latest_qa_attempted.rds")
 
+  cycle_id <- as.character(snapshot$meta$cycle_id %||% snapshot$meta$audit_cycle_id %||% nba_now_utc())
+  snapshot$meta$cycle_id <- cycle_id
+  snapshot$meta$audit_cycle_id <- cycle_id
   qa_payload <- snapshot$qa %||% list(ok = FALSE, checks = tibble(), failures = "missing_qa")
-  .atomic_write_json(qa_payload, qa_json)
-  .atomic_save_rds(qa_payload, qa_rds)
+  qa_payload$audit_cycle_id <- cycle_id
+  qa_payload$cycle_id <- cycle_id
+  qa_payload$generated_utc <- as.character(snapshot$meta$generated_utc %||% nba_now_utc())
+  snapshot$qa <- qa_payload
+
+  .atomic_write_json(qa_payload, attempted_qa_json)
+  .atomic_save_rds(qa_payload, attempted_qa_rds)
 
   wrote_latest <- FALSE
   status <- "qa_failed_lkg_kept"
   if (isTRUE(snapshot$qa$ok %||% FALSE)) {
+    snapshot$meta$snapshot_publish_status <- "published"
+    snapshot$meta$snapshot_written <- TRUE
     .atomic_write_json(snapshot, latest_json)
     .atomic_save_rds(snapshot, latest_rds)
     .atomic_copy(latest_json, lkg_json)
     .atomic_copy(latest_rds, lkg_rds)
+    .atomic_write_json(qa_payload, qa_json)
+    .atomic_save_rds(qa_payload, qa_rds)
     wrote_latest <- TRUE
     status <- "published"
   } else {
+    snapshot$meta$snapshot_publish_status <- "qa_failed_lkg_kept"
+    snapshot$meta$snapshot_written <- FALSE
     if (!file.exists(latest_json) && file.exists(lkg_json)) .atomic_copy(lkg_json, latest_json)
     if (!file.exists(latest_rds) && file.exists(lkg_rds)) .atomic_copy(lkg_rds, latest_rds)
+    if (!file.exists(qa_json) || !file.exists(qa_rds)) {
+      published_snap <- if (file.exists(latest_rds)) tryCatch(readRDS(latest_rds), error = function(e) NULL) else NULL
+      published_qa <- published_snap$qa %||% list(ok = FALSE, checks = tibble(), failures = "qa_missing")
+      published_cycle <- as.character(published_snap$meta$cycle_id %||% published_snap$meta$audit_cycle_id %||% cycle_id)
+      published_qa$audit_cycle_id <- published_cycle
+      published_qa$cycle_id <- published_cycle
+      published_qa$generated_utc <- as.character(published_snap$meta$generated_utc %||% nba_now_utc())
+      .atomic_write_json(published_qa, qa_json)
+      .atomic_save_rds(published_qa, qa_rds)
+    }
   }
 
   if (isTRUE(keep_history)) {
@@ -1276,11 +1459,13 @@ nba_write_snapshot_files <- function(snapshot,
   }
 
   list(
+    snapshot = snapshot,
     wrote_latest = isTRUE(wrote_latest),
     status = status,
     latest_json = latest_json,
     latest_rds = latest_rds,
-    qa_json = qa_json
+    qa_json = qa_json,
+    attempted_qa_json = attempted_qa_json
   )
 }
 
@@ -1298,9 +1483,7 @@ nba_publish_snapshot_from_results <- function(results_payload,
     keep_history = keep_history,
     history_retention = history_retention
   )
-  snap$meta$snapshot_publish_status <- as.character(write_meta$status)
-  snap$meta$snapshot_written <- isTRUE(write_meta$wrote_latest)
-  snap
+  write_meta$snapshot
 }
 
 nba_load_snapshot_bundle <- function(output_dir = "output") {
@@ -1347,7 +1530,15 @@ nba_load_snapshot_bundle <- function(output_dir = "output") {
     )
   }
   qa <- if (file.exists(qa_rds)) tryCatch(readRDS(qa_rds), error = function(e) NULL) else NULL
-  if (!is.null(qa)) snap$qa <- qa
+  if (!is.null(qa)) {
+    snap_cycle <- as.character(snap$meta$cycle_id %||% snap$meta$audit_cycle_id %||% "")
+    qa_cycle <- as.character(qa$audit_cycle_id %||% qa$cycle_id %||% "")
+    if (!nzchar(snap_cycle) || !nzchar(qa_cycle) || identical(snap_cycle, qa_cycle)) {
+      snap$qa <- qa
+    } else if (exists("log_warn", mode = "function")) {
+      log_warn("[ALWAYS_ON] Ignoring latest_qa cycle mismatch: snapshot=%s qa=%s", snap_cycle, qa_cycle)
+    }
+  }
   list(snapshot = snap, source = source)
 }
 
@@ -1869,7 +2060,7 @@ nba_build_http_app <- function(output_dir = "output",
         return(nba_json_response(lh))
       }
 
-      if (path %in% c("/meta", "/recs", "/props", "/teams", "/live", "/accuracy", "/qa", "/health", "/refresh", "/coverage")) {
+      if (path %in% c("/meta", "/recs", "/recs-raw", "/props", "/teams", "/live", "/accuracy", "/qa", "/health", "/refresh", "/coverage")) {
         bundle <- nba_load_snapshot_bundle(output_dir = output_dir)
         snap <- bundle$snapshot
         if (path == "/meta") {
@@ -1890,6 +2081,17 @@ nba_build_http_app <- function(output_dir = "output",
           return(nba_json_response(meta))
         }
         if (path == "/recs") return(nba_json_response(snap$recommendations %||% list(rows = tibble())))
+        if (path == "/recs-raw") {
+          recs <- snap$recommendations %||% list(rows = tibble())
+          raw_payload <- list(
+            rows = recs$raw_rows %||% recs$rows %||% tibble(),
+            summary = recs$summary %||% list(),
+            portfolio_note = recs$portfolio_note %||% NA_character_,
+            cycle_id = as.character(snap$meta$cycle_id %||% NA_character_),
+            source_cycle_utc = as.character(snap$meta$source_cycle_utc %||% NA_character_)
+          )
+          return(nba_json_response(raw_payload))
+        }
         if (path == "/props") return(nba_json_response(snap$props %||% list(rows = tibble())))
         if (path == "/teams") return(nba_json_response(snap$teams %||% list(rows = tibble())))
         if (path == "/live") return(nba_json_response(snap$live %||% list(rows = tibble(), message = "No live games detected.")))
@@ -1937,10 +2139,18 @@ nba_build_http_app <- function(output_dir = "output",
           ## Only a truly *fresh* snapshot (age within .max_lkg_age) ends grace early.
           .has_fresh_snap <- !is.na(.snap_age_sec) && .snap_age_sec <= .max_lkg_age
           .health_ok <- if (.in_grace && !.has_fresh_snap) TRUE else (!.lkg_degraded && !.lkg_stale)
+          ## Sprint 15: surface cycle identity + team-market last-healthy UTC
+          .tm_provider <- snap$providers$team_markets %||% list()
+          .tm_last_healthy <- as.character(.tm_provider$last_healthy_utc %||% NA_character_)
           return(nba_json_response(list(
             ok = .health_ok,
             snapshot_source = bundle$source,
             generated_utc = snap$meta$generated_utc %||% NA_character_,
+            cycle_id = as.character(snap$meta$cycle_id %||% NA_character_),
+            source_cycle_utc = as.character(snap$meta$source_cycle_utc %||% NA_character_),
+            snapshot_age_seconds = suppressWarnings(as.numeric(snap$meta$snapshot_age_seconds %||% NA_real_)),
+            team_market_last_healthy_utc = .tm_last_healthy,
+            team_market_recovery_reason = as.character(.tm_provider$recovery_reason %||% NA_character_),
             lkg_serving = identical(bundle$source, "lkg"),
             lkg_degraded = .lkg_degraded,
             lkg_stale = .lkg_stale,

@@ -143,6 +143,9 @@ tryCatch(source(file.path(project_root, "NBAmarket.R")), error = function(e) {
 tryCatch(source(file.path(project_root, "R", "always_on_site.R")), error = function(e) {
   message("Could not source always_on_site.R: ", conditionMessage(e))
 })
+tryCatch(source(file.path(project_root, "R", "schema_validators.R")), error = function(e) {
+  message("Could not source schema_validators.R: ", conditionMessage(e))
+})
 tryCatch(source(file.path(project_root, "R", "postgame_accuracy.R")), error = function(e) {
   message("Could not source postgame_accuracy.R: ", conditionMessage(e))
 })
@@ -218,7 +221,8 @@ tryCatch(source(file.path(project_root, "R", "eval_utils.R")), error = function(
 ## Source model shootout wrappers (Sprint 24)
 for (.mf in c("model_interface.R", "model_negbin_copula.R",
               "model_glm.R", "model_gbm.R", "model_xgboost.R",
-              "model_prod.R")) {
+              "model_hier_nb.R", "model_dyn_form.R",
+              "model_team_decomp.R", "model_prod.R")) {
   tryCatch(
     source(file.path(project_root, "R", "models", .mf)),
     error = function(e) {

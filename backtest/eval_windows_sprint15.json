@@ -1,0 +1,52 @@
+{
+  "sprint": "sprint15",
+  "frozen_at_utc": "2026-04-24T02:14:52Z",
+  "description": "Pre-registered model-shootout evaluation windows for Sprint 15. All stats and splits frozen once at sprint start; any change requires a new file (no mid-sprint mutation).",
+  "source_csv": {
+    "path": "backtest/results/walk_forward_2026-01-04_2026-04-19.csv",
+    "size_bytes": 4387664,
+    "sha256": "1edc49814d1d0e87737080cd26745d38553dda4c95664608bc3d1dae282da05a"
+  },
+  "player_props": {
+    "stats": ["points", "rebounds", "assists"],
+    "window": {
+      "start": "2026-01-04",
+      "end": "2026-04-19"
+    },
+    "n_rows_total": 5786,
+    "n_rows_resolved": 4363,
+    "n_rows_per_stat": {
+      "assists": 1174,
+      "points": 1662,
+      "rebounds": 1527
+    },
+    "unique_dates": 43
+  },
+  "team_markets": {
+    "stats": ["h2h", "spreads", "totals"],
+    "window": {
+      "start": "2026-03-24",
+      "end": "2026-04-19"
+    },
+    "n_rows_total": 292,
+    "n_rows_resolved": 292,
+    "n_rows_per_stat": {
+      "h2h": 98,
+      "spreads": 96,
+      "totals": 98
+    },
+    "unique_dates": 11
+  },
+  "folds": {
+    "method": "walk_forward_expanding",
+    "initial_window_days": 30,
+    "assess_window_days": 14,
+    "step_days": 7,
+    "seed": 20260423
+  },
+  "metrics": ["brier", "logloss", "auc", "ece", "cal_slope", "cal_intercept", "bss_vs_market", "directional_accuracy"],
+  "stat_tests": ["paired_bootstrap_B10000", "diebold_mariano", "mcnemar", "ks_test", "levene_test", "permutation_uplift"],
+  "promotion_rules_file": "docs/audits/PROMOTION_POLICY.md",
+  "notes": "Blocked by date (walk-forward) to prevent within-slate leakage. Stats filtered to canonical set; resolver takes closing-line rows only. Hash-lock of source_csv.sha256 is the immutable reference.",
+  "spec_sha256": "9d188c71f3756498ee2f30f44eb577507f4ada45110f38d145b7949cb330963b"
+}
