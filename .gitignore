@@ -16,6 +16,7 @@ run_logs/
 # Cache (regenerated)
 data/cache/
 data/snapshots/
+data/snapshots_sprint17_*/
 data/props/prop_lines.csv
 data/props/prop_lines_*.csv
 
