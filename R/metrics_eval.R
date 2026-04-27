@@ -305,6 +305,139 @@ metric_paired_comparison <- function(pred_a, pred_b, actual, n_boot = 1000L, see
   )
 }
 
+metric_paired_comparison_block <- function(pred_a, pred_b, actual,
+                                           dates = NULL,
+                                           folds = NULL,
+                                           n_boot = 1000L,
+                                           seed = 42L,
+                                           block_length = 14L,
+                                           block_mode = c("fold", "date", "iid")) {
+  block_mode <- match.arg(block_mode)
+  if (identical(block_mode, "iid")) {
+    out <- metric_paired_comparison(pred_a, pred_b, actual, n_boot = n_boot, seed = seed)
+    out$block_mode <- "iid"
+    out$block_length <- NA_integer_
+    return(out)
+  }
+
+  pa <- clamp_prob_eval(pred_a)
+  pb <- clamp_prob_eval(pred_b)
+  y <- as.numeric(actual)
+  ok <- !is.na(pa) & !is.na(pb) & !is.na(y)
+  if (!is.null(dates)) {
+    d <- as.Date(dates)
+    ok <- ok & !is.na(d)
+  } else {
+    d <- rep(as.Date(NA), length(pa))
+  }
+  if (!is.null(folds)) {
+    f <- as.character(folds)
+  } else {
+    f <- rep(NA_character_, length(pa))
+  }
+  pa <- pa[ok]
+  pb <- pb[ok]
+  y <- y[ok]
+  d <- d[ok]
+  f <- f[ok]
+  n <- length(pa)
+  if (n < 20) {
+    return(list(
+      n = n, logloss_diff = NA_real_, brier_diff = NA_real_,
+      logloss_p = NA_real_, brier_p = NA_real_,
+      logloss_ci_lo = NA_real_, logloss_ci_hi = NA_real_,
+      brier_ci_lo = NA_real_, brier_ci_hi = NA_real_,
+      a_better_logloss = NA, a_better_brier = NA,
+      block_mode = block_mode, block_length = as.integer(block_length)
+    ))
+  }
+
+  if (identical(block_mode, "date") && any(!is.na(d))) {
+    ord <- order(d)
+  } else if (identical(block_mode, "fold") && any(!is.na(f))) {
+    ord <- order(f, d)
+  } else {
+    ord <- seq_len(n)
+  }
+  pa <- pa[ord]
+  pb <- pb[ord]
+  y <- y[ord]
+
+  ll_a <- -(y * log(pa) + (1 - y) * log(1 - pa))
+  ll_b <- -(y * log(pb) + (1 - y) * log(1 - pb))
+  br_a <- (pa - y)^2
+  br_b <- (pb - y)^2
+  ll_diff <- ll_a - ll_b
+  br_diff <- br_a - br_b
+  obs_ll <- mean(ll_diff)
+  obs_br <- mean(br_diff)
+
+  block_length <- suppressWarnings(as.integer(block_length))
+  if (is.na(block_length) || block_length < 1L) block_length <- 14L
+  block_length <- min(block_length, n)
+
+  boot_stat <- function(z, ...) mean(z, na.rm = TRUE)
+  set.seed(seed)
+  if (requireNamespace("boot", quietly = TRUE)) {
+    boot_ll <- as.numeric(boot::tsboot(ll_diff, statistic = boot_stat,
+                                       R = as.integer(n_boot), l = block_length,
+                                       sim = "fixed")$t)
+    boot_br <- as.numeric(boot::tsboot(br_diff, statistic = boot_stat,
+                                       R = as.integer(n_boot), l = block_length,
+                                       sim = "fixed")$t)
+  } else {
+    starts <- seq_len(max(1L, n - block_length + 1L))
+    draw_blocks <- function(vals) {
+      replicate(as.integer(n_boot), {
+        pieces <- numeric(0)
+        while (length(pieces) < n) {
+          s <- sample(starts, 1L)
+          pieces <- c(pieces, vals[s:min(n, s + block_length - 1L)])
+        }
+        mean(pieces[seq_len(n)], na.rm = TRUE)
+      })
+    }
+    boot_ll <- draw_blocks(ll_diff)
+    boot_br <- draw_blocks(br_diff)
+  }
+
+  ll_p <- mean(boot_ll > 0, na.rm = TRUE)
+  if (obs_ll < 0) ll_p <- 1 - ll_p
+  ll_p <- 2 * min(ll_p, 1 - ll_p)
+
+  br_p <- mean(boot_br > 0, na.rm = TRUE)
+  if (obs_br < 0) br_p <- 1 - br_p
+  br_p <- 2 * min(br_p, 1 - br_p)
+
+  list(
+    n = n,
+    logloss_diff = obs_ll,
+    brier_diff = obs_br,
+    logloss_p = ll_p,
+    brier_p = br_p,
+    logloss_ci_lo = quantile(boot_ll, 0.025, names = FALSE, na.rm = TRUE),
+    logloss_ci_hi = quantile(boot_ll, 0.975, names = FALSE, na.rm = TRUE),
+    brier_ci_lo = quantile(boot_br, 0.025, names = FALSE, na.rm = TRUE),
+    brier_ci_hi = quantile(boot_br, 0.975, names = FALSE, na.rm = TRUE),
+    a_better_logloss = obs_ll < 0,
+    a_better_brier = obs_br < 0,
+    block_mode = block_mode,
+    block_length = as.integer(block_length)
+  )
+}
+
+metric_apply_bh <- function(df, p_cols) {
+  out <- as_tibble(df %||% tibble())
+  for (nm in intersect(as.character(p_cols), names(out))) {
+    vals <- suppressWarnings(as.numeric(out[[nm]]))
+    adj <- rep(NA_real_, length(vals))
+    ok <- is.finite(vals)
+    if (any(ok)) adj[ok] <- p.adjust(vals[ok], method = "BH")
+    out[[paste0(nm, "_bh")]] <- adj
+  }
+  out
+}
+
 metric_permutation_uplift <- function(pred_a, pred_b, actual, n_perm = 1000L, seed = 42L) {
   pa <- clamp_prob_eval(pred_a)
   pb <- clamp_prob_eval(pred_b)
@@ -451,7 +584,13 @@ metric_diebold_mariano <- function(pred_a, pred_b, actual, loss = "squared") {
   ok <- !is.na(pa) & !is.na(pb) & !is.na(y)
   pa <- pa[ok]; pb <- pb[ok]; y <- y[ok]
   n  <- length(y)
-  if (n < 20) return(list(stat = NA_real_, p_value = NA_real_, n = n, mean_diff = NA_real_, a_better = NA))
+  if (n < 20) {
+    out <- list(stat = NA_real_, p_value = NA_real_, n = n,
+                mean_diff = NA_real_, a_better = NA)
+    attr(out, "dm_stat_raw") <- NA_real_
+    attr(out, "method") <- "insufficient_n"
+    return(out)
+  }
 
   if (loss == "squared") {
     ea <- (pa - y)^2
@@ -474,9 +613,24 @@ metric_diebold_mariano <- function(pred_a, pred_b, actual, loss = "squared") {
   }
   hac_var <- max(hac_var, 1e-12)
   dm_stat <- d_bar / sqrt(hac_var / n)
-  p_value <- 2 * pnorm(-abs(dm_stat))
+  h <- 1
+  if (n < 150L) {
+    hln_scale <- sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+    dm_hln <- dm_stat * hln_scale
+    p_value <- 2 * pt(-abs(dm_hln), df = n - 1)
+    method <- "HLN_t"
+    stat_out <- dm_hln
+  } else {
+    p_value <- 2 * pnorm(-abs(dm_stat))
+    method <- "normal"
+    stat_out <- dm_stat
+  }
 
-  list(stat = dm_stat, p_value = p_value, n = n, mean_diff = d_bar, a_better = d_bar < 0)
+  out <- list(stat = stat_out, p_value = p_value, n = n,
+              mean_diff = d_bar, a_better = d_bar < 0)
+  attr(out, "dm_stat_raw") <- dm_stat
+  attr(out, "method") <- method
+  out
 }
 
 ## AUC/ROC curve — pure R trapezoidal implementation (no pROC dependency)
@@ -578,7 +732,14 @@ metric_mcnemar <- function(pred_before, pred_after, actual, threshold = 0.5) {
   ok <- !is.na(pb) & !is.na(pa) & !is.na(y) & (y == 0 | y == 1)
   pb <- pb[ok]; pa <- pa[ok]; y <- y[ok]
   n <- length(y)
-  if (n < 20) return(list(chi2 = NA_real_, p_value = NA_real_, n = n, before_accuracy = NA_real_, after_accuracy = NA_real_))
+  if (n < 20) {
+    out <- list(chi2 = NA_real_, p_value = NA_real_, n = n,
+                before_accuracy = NA_real_, after_accuracy = NA_real_)
+    attr(out, "b") <- NA_integer_
+    attr(out, "c") <- NA_integer_
+    attr(out, "correct") <- NA
+    return(out)
+  }
 
   correct_b <- as.integer((pb >= threshold) == y)
   correct_a <- as.integer((pa >= threshold) == y)
@@ -587,23 +748,35 @@ metric_mcnemar <- function(pred_before, pred_after, actual, threshold = 0.5) {
   b <- sum(correct_b == 1 & correct_a == 0)  # before right, after wrong
   c_val <- sum(correct_b == 0 & correct_a == 1)  # before wrong, after right
 
-  if (b + c_val < 1)
-    return(list(chi2 = 0, p_value = 1, n = n,
-                before_accuracy = mean(correct_b), after_accuracy = mean(correct_a)))
+  if (b + c_val < 1) {
+    out <- list(chi2 = 0, p_value = 1, n = n,
+                before_accuracy = mean(correct_b), after_accuracy = mean(correct_a))
+    attr(out, "b") <- b
+    attr(out, "c") <- c_val
+    attr(out, "correct") <- FALSE
+    return(out)
+  }
 
   ## Exact binomial if counts small, else chi-squared approximation
   if (b + c_val < 25) {
     p_value <- binom.test(c_val, b + c_val, 0.5)$p.value
     chi2 <- (b - c_val)^2 / (b + c_val)
+    correct <- FALSE
   } else {
+    correct <- (b + c_val) < 50
     mt <- mcnemar.test(matrix(c(sum(correct_b & correct_a), b, c_val,
-                                 sum(!correct_b & !correct_a)), nrow = 2))
+                                 sum(!correct_b & !correct_a)), nrow = 2),
+                        correct = correct)
     chi2 <- unname(mt$statistic)
     p_value <- mt$p.value
   }
 
-  list(chi2 = chi2, p_value = p_value, n = n,
-       before_accuracy = mean(correct_b), after_accuracy = mean(correct_a))
+  out <- list(chi2 = chi2, p_value = p_value, n = n,
+              before_accuracy = mean(correct_b), after_accuracy = mean(correct_a))
+  attr(out, "b") <- b
+  attr(out, "c") <- c_val
+  attr(out, "correct") <- correct
+  out
 }
 
 print_metrics_eval <- function(metrics, title = "Evaluation Metrics") {

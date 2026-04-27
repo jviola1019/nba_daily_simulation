@@ -1,5 +1,7 @@
 # EV Balance + Calibration Audit (2026-04-21)
 
+Superseded by Sprint 16 edge-engine audit policy; retained as historical EV-balance evidence.
+
 ## Scope
 - Source: `backtest/results/walk_forward_2026-01-04_2026-04-19.csv`
 - Resolved prop rows: 4,079  |  Team market rows: 268

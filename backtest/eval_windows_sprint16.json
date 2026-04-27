@@ -1,0 +1,62 @@
+{
+  "sprint": "sprint16",
+  "frozen_at_utc": "2026-04-24T12:00:00Z",
+  "description": "Sprint 16 pre-registered edge-engine evaluation window. Sprint 15 remains immutable; this file registers CLV-primary gates, block bootstrap, BH correction, and SGP ticket tracking.",
+  "source_csv": {
+    "path": "backtest/results/walk_forward_2026-01-04_2026-04-19.csv",
+    "size_bytes": 4387664,
+    "sha256": "1edc49814d1d0e87737080cd26745d38553dda4c95664608bc3d1dae282da05a"
+  },
+  "player_props": {
+    "stats": ["points", "rebounds", "assists"],
+    "window": {
+      "start": "2026-01-04",
+      "end": "2026-04-19"
+    },
+    "n_rows_total": 5786,
+    "n_rows_resolved": 4363,
+    "n_rows_per_stat": {
+      "assists": 1174,
+      "points": 1662,
+      "rebounds": 1527
+    },
+    "unique_dates": 43
+  },
+  "team_markets": {
+    "stats": ["h2h", "spreads", "totals"],
+    "window": {
+      "start": "2026-03-24",
+      "end": "2026-04-19"
+    },
+    "n_rows_total": 292,
+    "n_rows_resolved": 292,
+    "n_rows_per_stat": {
+      "h2h": 98,
+      "spreads": 96,
+      "totals": 98
+    },
+    "unique_dates": 11
+  },
+  "folds": {
+    "method": "walk_forward_expanding",
+    "initial_window_days": 30,
+    "assess_window_days": 14,
+    "step_days": 7,
+    "seed": 20260517
+  },
+  "clv_registration": {
+    "opening_ledger": "output/opening_lines_ledger.csv",
+    "closing_ledger": "output/closing_lines_ledger.csv",
+    "log_file": "run_logs/clv_log.csv",
+    "hash_locked_at_utc": "2026-04-24T12:00:00Z"
+  },
+  "sgp_registration": {
+    "published_tickets_file": "run_logs/audit_sgp_performance.csv",
+    "max_legs": 3,
+    "min_edge_vs_book": 0.015
+  },
+  "metrics": ["clv_bps", "brier", "logloss", "ece", "cal_slope", "directional_accuracy", "roi"],
+  "stat_tests": ["paired_bootstrap_block_B10000", "paired_bootstrap_iid_B10000", "diebold_mariano_hln", "mcnemar_yates", "ks_test", "levene_test", "tukey_hsd", "bh_fdr"],
+  "promotion_rules_file": "docs/audits/PROMOTION_POLICY.md",
+  "notes": "Promotion claims are CLV-primary. P-values are BH-adjusted and block-bootstrap CIs are gate-primary; IID CIs are diagnostic. No Sprint 15 hash-locked file is mutated."
+}

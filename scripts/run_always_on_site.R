@@ -26,6 +26,13 @@ source(file.path("R", "nba_utils.R"))
 tryCatch(source(file.path("R", "playoffs.R")), error = function(e) {
   message("Note: Could not source R/playoffs.R: ", conditionMessage(e))
 })
+for (.s16_file in c("clv_tracking.R", "sgp_engine.R", "blowout_model.R",
+                    "late_news_detector.R", "usage_reallocation.R",
+                    "referee_ingestion.R")) {
+  tryCatch(source(file.path("R", .s16_file)), error = function(e) {
+    message("Note: Could not source R/", .s16_file, ": ", conditionMessage(e))
+  })
+}
 source("NBAsimulation.R")
 tryCatch(source(file.path("R", "models", "model_prod.R")), error = function(e) {
   message("Note: Could not source R/models/model_prod.R: ", conditionMessage(e))

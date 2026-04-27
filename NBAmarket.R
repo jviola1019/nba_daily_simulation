@@ -318,7 +318,8 @@ build_player_prop_table <- function(prop_probs, ref_time = Sys.time()) {
 build_player_recommendations <- function(player_table) {
   .empty_player_recs <- function() {
     tibble(
-      game_id = character(), market_key = character(), market_type = character(),
+      event_id = character(), game_id = character(), player_id = character(),
+      market_key = character(), market_type = character(),
       matchup = character(), player_name = character(), team = character(),
       stat_type = character(), recommendation_type = character(), selection = character(),
       side = character(), line = numeric(), odds = numeric(), market_prob = numeric(),
@@ -349,7 +350,9 @@ build_player_recommendations <- function(player_table) {
   market_prob_under <- num_col("market_prob_under")
 
   over <- tibble(
+    event_id = chr_col("event_id"),
     game_id = chr_col("game_id"),
+    player_id = chr_col("player_id"),
     market_key = paste0("player_", stat),
     market_type = "player_prop",
     matchup = chr_col("matchup"),
@@ -374,7 +377,9 @@ build_player_recommendations <- function(player_table) {
   )
 
   under <- tibble(
+    event_id = chr_col("event_id"),
     game_id = chr_col("game_id"),
+    player_id = chr_col("player_id"),
     market_key = paste0("player_", stat),
     market_type = "player_prop",
     matchup = chr_col("matchup"),
@@ -1988,9 +1993,19 @@ validate_outputs <- function(props_df,
   if (nrow(tbl) == 0L) {
     return(list(rows = tibble(), note = "", summary = list(candidate_rows = 0L)))
   }
+  if (!"rank_score" %in% names(tbl)) tbl$rank_score <- suppressWarnings(as.numeric(tbl$ev %||% NA_real_))
+  if (!"raw_edge" %in% names(tbl)) tbl$raw_edge <- suppressWarnings(as.numeric(tbl$edge %||% NA_real_))
+  if (!"ev" %in% names(tbl)) tbl$ev <- NA_real_
+  if (!"stake_units" %in% names(tbl)) tbl$stake_units <- NA_real_
+  if (!"age_minutes" %in% names(tbl)) tbl$age_minutes <- NA_real_
+  if (!"selection" %in% names(tbl)) tbl$selection <- NA_character_
+  if (!"market_type" %in% names(tbl)) tbl$market_type <- NA_character_
+  if (!"game_id" %in% names(tbl)) tbl$game_id <- NA_character_
 
   work <- tbl %>%
     mutate(
+      game_id = as.character(game_id %||% NA_character_),
+      market_type = tolower(trimws(as.character(market_type %||% NA_character_))),
       player_name = as.character(player_name %||% NA_character_),
       stat_type = tolower(trimws(as.character(stat_type %||% NA_character_))),
       side = tolower(trimws(as.character(side %||% NA_character_))),
@@ -2007,23 +2022,30 @@ validate_outputs <- function(props_df,
   selected_idx <- integer(0)
   player_counts <- integer(0)
   side_counts <- integer(0)
+  sgp_game_counts <- integer(0)
   names(player_counts) <- character(0)
   names(side_counts) <- character(0)
+  names(sgp_game_counts) <- character(0)
 
   for (i in seq_len(nrow(work))) {
     row <- work[i, , drop = FALSE]
     pkey <- row$.player_key[[1]]
     skey <- row$.side_key[[1]]
+    gkey <- as.character(row$game_id[[1]] %||% NA_character_)
+    is_sgp <- identical(as.character(row$market_type[[1]] %||% ""), "same_game_parlay")
 
     player_n <- if (!is.na(pkey) && nzchar(pkey) && pkey %in% names(player_counts)) player_counts[[pkey]] else 0L
     side_n <- if (!is.na(skey) && nzchar(skey) && skey %in% names(side_counts)) side_counts[[skey]] else 0L
+    sgp_game_n <- if (!is.na(gkey) && nzchar(gkey) && gkey %in% names(sgp_game_counts)) sgp_game_counts[[gkey]] else 0L
 
     if (!is.na(pkey) && nzchar(pkey) && player_n >= 2L) next
     if (pool_side_n >= 2L && !is.na(skey) && nzchar(skey) && side_n >= max_side_n) next
+    if (is_sgp && !is.na(gkey) && nzchar(gkey) && sgp_game_n >= 1L) next
 
     selected_idx <- c(selected_idx, i)
     if (!is.na(pkey) && nzchar(pkey)) player_counts[[pkey]] <- player_n + 1L
     if (!is.na(skey) && nzchar(skey)) side_counts[[skey]] <- side_n + 1L
+    if (is_sgp && !is.na(gkey) && nzchar(gkey)) sgp_game_counts[[gkey]] <- sgp_game_n + 1L
     if (length(selected_idx) >= top_n) break
   }
 

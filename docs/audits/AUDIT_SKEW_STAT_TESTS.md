@@ -1,6 +1,6 @@
 # Skew Statistical Tests Audit
 
-**Generated:** 2026-04-20
+**Generated:** 2026-04-26
 
 ## Data Summary
 
@@ -140,8 +140,8 @@ residual variance. No single driver dominates model-vs-market differences.
 
 ### Test 9: Diebold-Mariano Forecast Comparison
 
-- DM statistic: 2.0771
-- p-value: 0.037791
+- DM statistic: 2.0689
+- p-value: 0.040621
 - Mean loss diff: 0.010161
 - Model better: FALSE
 

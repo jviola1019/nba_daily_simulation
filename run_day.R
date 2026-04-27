@@ -108,6 +108,14 @@ tryCatch(source("R/playoffs.R"), error = function(e) {
 tryCatch(source("R/probability_contract.R"), error = function(e) {
   message("Note: Could not source probability_contract.R: ", conditionMessage(e))
 })
+## Source Sprint 16 edge-engine helpers
+for (.s16_file in c("R/clv_tracking.R", "R/sgp_engine.R", "R/blowout_model.R",
+                    "R/late_news_detector.R", "R/usage_reallocation.R",
+                    "R/referee_ingestion.R")) {
+  tryCatch(source(.s16_file), error = function(e) {
+    message("Note: Could not source ", .s16_file, ": ", conditionMessage(e))
+  })
+}
 
 ## Default run date: use ESPN game-completion-based logic, fallback to cutoff hour
 default_date_note <- NULL

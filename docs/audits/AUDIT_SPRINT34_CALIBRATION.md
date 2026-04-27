@@ -1,6 +1,6 @@
 # Sprint 34: Comprehensive Calibration Audit
 
-**Date**: 2026-04-20
+**Date**: 2026-04-26
 **Source**: walk_forward_2026-02-08_2026-02-12.csv
 **Resolved rows**: 126
 
@@ -26,10 +26,10 @@
 
 | Stat | DM Stat | p-value | Model Better |
 |------|---------|---------|-------------|
-| assists | 1.2935 | 0.195828 | FALSE |
-| points | 1.5292 | 0.126215 | FALSE |
-| rebounds | 0.2132 | 0.831204 | FALSE |
-| ALL | 2.0771 | 0.037791 | FALSE |
+| assists | 1.2732 | 0.212428 | FALSE |
+| points | 1.5135 | 0.136706 | FALSE |
+| rebounds | 0.2108 | 0.834035 | FALSE |
+| ALL | 2.0689 | 0.040621 | FALSE |
 
 ## Levene's Test (Variance Homogeneity)
 

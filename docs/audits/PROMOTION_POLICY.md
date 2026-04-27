@@ -1,5 +1,26 @@
 # Model Promotion Policy — Sprint 15+
 
+## Sprint 16 CLV-Primary Rule 2'
+
+Sprint 16 keeps Brier/logloss as non-inferiority diagnostics and makes
+closing-line value the primary promotion metric.
+
+| Rule | Metric | Threshold | Correction |
+|---|---|---|---|
+| 1 | Non-inferiority vs current Brier | BH-adjusted paired bootstrap CI upper <= 0 | BH + block bootstrap |
+| 2 | CLV gate | mean CLV >= +100 bps over >= 500 picks; one-sided 95% lower CI > 0 | block bootstrap |
+| 3 | Per-stat regression | no stat BH-adjusted CI upper > +0.002 | BH + block bootstrap |
+| 4 | SGP-specific | joint_prob > book_implied on >= 60% of published SGPs; mean edge >= +150 bps | block bootstrap |
+| 5 | Slice ROI secondary | pre-registered slices ROI > 0 at p_bh <= 0.05 | BH + block bootstrap |
+| 6 | Honest default | if any gate fails, no promotion and no above-market claim | none |
+
+All Sprint 16 p-value tables must expose `_bh` adjusted columns.
+Promotion rows cite BH-adjusted p-values only. The report shows IID and
+block-bootstrap CIs side by side; when they disagree, the block CI is
+gate-primary. Diebold-Mariano uses the Harvey-Leybourne-Newbold
+small-sample correction for `n < 150`, and McNemar uses Yates'
+continuity correction for `25 <= b + c < 50`.
+
 This document codifies the rules under which a challenger model may be
 promoted to production against the current NegBin+copula+market-shrinkage
 baseline. It is referenced by the shootout harness

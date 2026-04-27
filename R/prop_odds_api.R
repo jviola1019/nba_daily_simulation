@@ -334,6 +334,7 @@ normalize_player_props_schema <- function(props, events = NULL) {
       stat_type = character(), line = numeric(),
       odds_over = numeric(), odds_under = numeric(),
       bookmaker = character(), last_update_utc = character(),
+      line_opened_utc = character(),
       source = character()
     ))
   }
@@ -359,6 +360,7 @@ normalize_player_props_schema <- function(props, events = NULL) {
     odds_under = suppressWarnings(as.numeric(.col(props, c("odds_under", "under_odds"), NA_real_))),
     bookmaker = as.character(.col(props, c("bookmaker", "sportsbook"), NA_character_)),
     last_update_utc = as.character(.col(props, c("last_update_utc", "last_update"), NA_character_)),
+    line_opened_utc = as.character(.col(props, c("line_opened_utc", "opening_utc", "line_opened"), NA_character_)),
     source = as.character(.col(props, c("source"), "odds_api"))
   )
 
@@ -393,7 +395,7 @@ normalize_player_props_schema <- function(props, events = NULL) {
     dplyr::select(
       event_id, game_id, commence_time_utc, home_team, away_team,
       player_id, player_name, team, stat_type, line,
-      odds_over, odds_under, bookmaker, last_update_utc, source
+      odds_over, odds_under, bookmaker, last_update_utc, line_opened_utc, source
     )
 }
 
@@ -4255,6 +4257,12 @@ scrape_prop_lines <- function(book = "DraftKings",
       sportsbook = bookmaker,
       last_update = last_update_utc
     )
+  if (isTRUE(get0("CLV_TRACKING_ENABLED") %||% FALSE) &&
+      exists("clv_append_opening_lines", mode = "function")) {
+    tryCatch(clv_append_opening_lines(result), error = function(e) {
+      log_warn("CLV opening-line ledger write failed: %s", conditionMessage(e))
+    })
+  }
 
   if (!is.na(selected_source) && !identical(selected_source, primary_source)) {
     log_feed_health_event(

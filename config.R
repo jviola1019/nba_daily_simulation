@@ -243,8 +243,41 @@ CALIBRATION_MIN_RESOLVED_PER_STAT <- 100L
 
 ## Closing-line value (CLV) tracking — measures if model predictions
 ## anticipate line movement (professional benchmark for model skill).
-CLV_TRACKING_ENABLED <- TRUE
-CLV_LOG_FILE <- file.path("run_logs", "clv_log.csv")
+CLV_TRACKING_ENABLED <- .cfg_env_flag("CLV_TRACKING_ENABLED", default = TRUE)
+CLV_LOG_FILE <- Sys.getenv("CLV_LOG_FILE", unset = file.path("run_logs", "clv_log.csv"))
+CLV_OPENING_LEDGER_FILE <- Sys.getenv("CLV_OPENING_LEDGER_FILE", unset = file.path("output", "opening_lines_ledger.csv"))
+CLV_CLOSING_LEDGER_FILE <- Sys.getenv("CLV_CLOSING_LEDGER_FILE", unset = file.path("output", "closing_lines_ledger.csv"))
+CLV_MIN_PICKS_FOR_PROMOTION <- .cfg_env_int("CLV_MIN_PICKS_FOR_PROMOTION", default = 500L)
+CLV_PROMOTION_MIN_MEAN_BPS <- .cfg_env_num("CLV_PROMOTION_MIN_MEAN_BPS", default = 100)
+CLV_BLOCK_BOOTSTRAP_BLOCK_LENGTH <- .cfg_env_int("CLV_BLOCK_BOOTSTRAP_BLOCK_LENGTH", default = 14L)
+
+## Sprint 16 edge-engine controls.
+SGP_ENGINE_ENABLE <- .cfg_env_flag("SGP_ENGINE_ENABLE", default = FALSE)
+SGP_MAX_LEGS <- .cfg_env_int("SGP_MAX_LEGS", default = 3L)
+SGP_MIN_EDGE_VS_BOOK <- .cfg_env_num("SGP_MIN_EDGE_VS_BOOK", default = 0.015)
+SGP_CANDIDATE_POOL_SIZE <- .cfg_env_int("SGP_CANDIDATE_POOL_SIZE", default = 200L)
+SGP_CORRELATION_SOURCE_LABEL_ENABLE <- .cfg_env_flag("SGP_CORRELATION_SOURCE_LABEL_ENABLE", default = TRUE)
+
+LATE_NEWS_DETECTOR_ENABLE <- .cfg_env_flag("LATE_NEWS_DETECTOR_ENABLE", default = TRUE)
+LATE_NEWS_REFRESH_WINDOW_MINUTES <- .cfg_env_int("LATE_NEWS_REFRESH_WINDOW_MINUTES", default = 90L)
+LATE_NEWS_MIN_FLIP_SEVERITY <- strsplit(Sys.getenv("LATE_NEWS_MIN_FLIP_SEVERITY", unset = "Q_to_Out,GTD_to_Out,Active_to_Out"), ",", fixed = TRUE)[[1]]
+LATE_NEWS_MAX_FLIP_EVENTS <- .cfg_env_int("LATE_NEWS_MAX_FLIP_EVENTS", default = 3L)
+LATE_NEWS_REFRESH_RATE_LIMIT_MINUTES <- .cfg_env_int("LATE_NEWS_REFRESH_RATE_LIMIT_MINUTES", default = 10L)
+USAGE_REALLOC_METHOD <- Sys.getenv("USAGE_REALLOC_METHOD", unset = "same_roster_historical")
+
+REF_CREW_PRIOR_ENABLE <- .cfg_env_flag("REF_CREW_PRIOR_ENABLE", default = TRUE)
+REF_FT_SENSITIVE_THRESHOLD <- .cfg_env_num("REF_FT_SENSITIVE_THRESHOLD", default = 4.0)
+REF_FT_MULTIPLIER_CAP <- .cfg_env_num("REF_FT_MULTIPLIER_CAP", default = 0.08)
+REF_CREW_MIN_GAMES_SAMPLE <- .cfg_env_int("REF_CREW_MIN_GAMES_SAMPLE", default = 40L)
+REF_CREW_SOURCE_PRIORITY <- strsplit(Sys.getenv("REF_CREW_SOURCE_PRIORITY", unset = "official_nba,nbastuffer,espn_summary"), ",", fixed = TRUE)[[1]]
+REF_CREW_PRIOR_FILE <- Sys.getenv("REF_CREW_PRIOR_FILE", unset = file.path("data", "referee_crew_priors.csv"))
+
+BLOWOUT_MINUTES_DISCOUNT_ENABLE <- .cfg_env_flag("BLOWOUT_MINUTES_DISCOUNT_ENABLE", default = TRUE)
+BLOWOUT_SPREAD_THRESHOLD <- .cfg_env_num("BLOWOUT_SPREAD_THRESHOLD", default = 10.0)
+BLOWOUT_DISCOUNT_CURVE <- Sys.getenv("BLOWOUT_DISCOUNT_CURVE", unset = "piecewise_linear")
+BLOWOUT_STARTERS_MAX_DISCOUNT <- .cfg_env_num("BLOWOUT_STARTERS_MAX_DISCOUNT", default = 0.05)
+BLOWOUT_BENCH_MAX_DISCOUNT <- .cfg_env_num("BLOWOUT_BENCH_MAX_DISCOUNT", default = 0.25)
+BLOWOUT_ARCHETYPE_MINUTES_CUTOFF <- .cfg_env_num("BLOWOUT_ARCHETYPE_MINUTES_CUTOFF", default = 20.0)
 
 ## Backtest label policy for pushes (stat == line).
 ## "exclude" = remove from Bernoulli metrics/calibration (recommended).

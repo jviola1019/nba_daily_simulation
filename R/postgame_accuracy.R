@@ -13,6 +13,9 @@ suppressWarnings(suppressPackageStartupMessages({
 if (!exists("resolve_published_probability_contract", mode = "function") && file.exists(file.path("R", "probability_contract.R"))) {
   source(file.path("R", "probability_contract.R"))
 }
+if (!exists("clv_write_log", mode = "function") && file.exists(file.path("R", "clv_tracking.R"))) {
+  tryCatch(source(file.path("R", "clv_tracking.R")), error = function(e) NULL)
+}
 
 postgame_bool_env <- function(name, default = FALSE) {
   raw <- Sys.getenv(name, unset = ifelse(isTRUE(default), "true", "false"))
@@ -111,6 +114,13 @@ postgame_empty_player_projection <- function() {
     market_odds_over = numeric(),
     market_odds_under = numeric(),
     bookmaker = character(),
+    line_opened_utc = character(),
+    opening_line = numeric(),
+    opening_odds_over = numeric(),
+    opening_odds_under = numeric(),
+    closing_line = numeric(),
+    closing_odds_over = numeric(),
+    closing_odds_under = numeric(),
     blend_weight_market = numeric(),
     blend_weight_model = numeric(),
     projected_minutes = numeric(),
@@ -279,6 +289,7 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
     if (!"bookmaker" %in% names(pp)) pp$bookmaker <- NA_character_
     if (!"last_update_utc" %in% names(pp) && "last_update" %in% names(pp)) pp$last_update_utc <- pp$last_update
     if (!"last_update_utc" %in% names(pp)) pp$last_update_utc <- NA_character_
+    if (!"line_opened_utc" %in% names(pp)) pp$line_opened_utc <- NA_character_
     if (!"is_stale" %in% names(pp)) pp$is_stale <- NA
     if (!"timestamp_missing" %in% names(pp)) pp$timestamp_missing <- FALSE
     if (!"age_minutes" %in% names(pp)) pp$age_minutes <- NA_real_
@@ -366,6 +377,13 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
         market_odds_over = suppressWarnings(as.numeric(over_odds)),
         market_odds_under = suppressWarnings(as.numeric(under_odds)),
         bookmaker = as.character(bookmaker),
+        line_opened_utc = as.character(line_opened_utc),
+        opening_line = line,
+        opening_odds_over = suppressWarnings(as.numeric(over_odds)),
+        opening_odds_under = suppressWarnings(as.numeric(under_odds)),
+        closing_line = line,
+        closing_odds_over = suppressWarnings(as.numeric(over_odds)),
+        closing_odds_under = suppressWarnings(as.numeric(under_odds)),
         blend_weight_market = suppressWarnings(as.numeric(dplyr::coalesce(research_pending_shrinkage_target, default_shrink))),
         blend_weight_model = 1 - blend_weight_market,
         last_update_utc = as.character(last_update_utc),
@@ -398,6 +416,8 @@ postgame_extract_player_projection_snapshot <- function(results_payload, run_dat
         model_prob_over_raw, model_prob_over_cal, model_prob_over_final,
         market_prob_over, market_prob_over_final,
         market_odds_over, market_odds_under, bookmaker,
+        line_opened_utc, opening_line, opening_odds_over, opening_odds_under,
+        closing_line, closing_odds_over, closing_odds_under,
         blend_weight_market, blend_weight_model,
         projected_minutes, injury_status,
         last_update_utc, is_stale, timestamp_missing, age_minutes
@@ -1843,6 +1863,49 @@ postgame_build_outputs_from_resolved <- function(run_date,
       )
   ) %>%
     arrange(projection_domain, game_key, team_abbrev, player_name, stat_type)
+
+  if (isTRUE(get0("CLV_TRACKING_ENABLED") %||% FALSE) &&
+      exists("clv_write_log", mode = "function") &&
+      nrow(as_tibble(player_resolved %||% tibble())) > 0L) {
+    pr_clv <- as_tibble(player_resolved %||% tibble())
+    if (!"player_id" %in% names(pr_clv)) pr_clv$player_id <- NA_character_
+    over_recs <- pr_clv %>%
+      transmute(
+        event_id = as.character(game_id),
+        game_id = as.character(game_id),
+        player_id = as.character(player_id %||% NA_character_),
+        player_name = as.character(player_name),
+        stat_type = as.character(stat_type),
+        side = "over",
+        line = suppressWarnings(as.numeric(line)),
+        bookmaker = as.character(bookmaker),
+        model_prob = suppressWarnings(as.numeric(model_prob_over_final)),
+        odds = suppressWarnings(as.numeric(market_odds_over)),
+        realized_outcome = suppressWarnings(as.numeric(actual_over)),
+        track = "postgame_accuracy"
+      )
+    under_recs <- pr_clv %>%
+      transmute(
+        event_id = as.character(game_id),
+        game_id = as.character(game_id),
+        player_id = as.character(player_id %||% NA_character_),
+        player_name = as.character(player_name),
+        stat_type = as.character(stat_type),
+        side = "under",
+        line = suppressWarnings(as.numeric(line)),
+        bookmaker = as.character(bookmaker),
+        model_prob = 1 - suppressWarnings(as.numeric(model_prob_over_final)),
+        odds = suppressWarnings(as.numeric(market_odds_under)),
+        realized_outcome = 1 - suppressWarnings(as.numeric(actual_over)),
+        track = "postgame_accuracy"
+      )
+    tryCatch(
+      clv_write_log(bind_rows(over_recs, under_recs),
+                    cycle_id = sprintf("postgame_%s", as.character(as.Date(run_date))),
+                    now_utc = postgame_now_utc()),
+      error = function(e) NULL
+    )
+  }
 
   context <- c(
     sprintf("generated_utc=%s", postgame_now_utc()),

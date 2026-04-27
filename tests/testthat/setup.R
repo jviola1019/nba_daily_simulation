@@ -47,6 +47,10 @@ assign("AUTO_RETRAIN_LOG_FILE", file.path(test_runtime_dir, "run_logs", "retrain
 assign("BACKTEST_BACKFILL_LOG_FILE", file.path(test_runtime_dir, "run_logs", "backfill_log.csv"), envir = .GlobalEnv)
 assign("BACKTEST_INTEGRITY_LOG_FILE", file.path(test_runtime_dir, "run_logs", "integrity_audit_log.csv"), envir = .GlobalEnv)
 assign("FEED_HEALTH_LOG_FILE", file.path(test_runtime_dir, "run_logs", "feed_health_log.csv"), envir = .GlobalEnv)
+assign("CLV_LOG_FILE", file.path(test_runtime_dir, "run_logs", "clv_log.csv"), envir = .GlobalEnv)
+assign("CLV_OPENING_LEDGER_FILE", file.path(test_runtime_dir, "output", "opening_lines_ledger.csv"), envir = .GlobalEnv)
+assign("CLV_CLOSING_LEDGER_FILE", file.path(test_runtime_dir, "output", "closing_lines_ledger.csv"), envir = .GlobalEnv)
+assign("REF_CREW_PRIOR_FILE", file.path(project_root, "data", "referee_crew_priors.csv"), envir = .GlobalEnv)
 assign("AUTO_RETRAIN_MODEL_DIR", file.path(test_runtime_dir, "calibration", "calibration_models"), envir = .GlobalEnv)
 assign("NBA_CACHE_DIR", file.path(test_runtime_dir, "data", "cache"), envir = .GlobalEnv)
 assign("NBA_PROP_CSV_DIR", file.path(test_runtime_dir, "data", "props"), envir = .GlobalEnv)
@@ -95,6 +99,15 @@ tryCatch(source(file.path(project_root, "R", "feature_engineering.R")), error = 
 tryCatch(source(file.path(project_root, "R", "minutes_model.R")), error = function(e) {
   message("Could not source minutes_model.R: ", conditionMessage(e))
 })
+
+for (.s16_file in c("clv_tracking.R", "sgp_engine.R", "blowout_model.R",
+                    "late_news_detector.R", "usage_reallocation.R",
+                    "referee_ingestion.R")) {
+  tryCatch(source(file.path(project_root, "R", .s16_file)), error = function(e) {
+    message("Could not source ", .s16_file, ": ", conditionMessage(e))
+  })
+}
+rm(.s16_file)
 
 ## Source metrics
 tryCatch(source(file.path(project_root, "NBAmetrics.R")), error = function(e) {

@@ -15,6 +15,7 @@ HTML renderer, and QA gate.
   "recommendations": { "rows":       [...raw governed...],
                         "raw_rows":   [...raw governed, alias...],
                         "best_rows":  [...curated top-12...],
+                        "rows_sgp":   [...same-game-parlay candidates...],
                         "portfolio_note": "...",
                         "summary":    { ... } },
   "qa":              { "ok": true|false, "checks": [...], "failures": [...] },
@@ -39,6 +40,10 @@ HTML renderer, and QA gate.
 | `n_recommendations_raw` | integer | Count of raw +EV rows. |
 | `n_recommendations_best` | integer | Count of curated rows (≤ 12). |
 
+Sprint 16 adds these meta fields: `late_news_refresh_reason`,
+`late_news_flip_events`, `referee_crews`, `blowout_discount_applied`,
+`sgp_engine_enabled`, and `clv_logging_enabled`.
+
 ## Recommendation sub-object
 
 `snapshot$recommendations` carries both layers:
@@ -46,6 +51,7 @@ HTML renderer, and QA gate.
 - `rows` / `raw_rows`: the raw governed +EV table (identical arrays; the
   dual name exists only for back-compat — see `recommendation.md`).
 - `best_rows`: the curated portfolio shown on the front page.
+- `rows_sgp`: same-game-parlay rows following `docs/schemas/sgp.md`.
 - `portfolio_note`: string or `NA`; when non-empty, the UI surfaces it
   verbatim next to the front-page table.
 - `summary`: optional per-stat summary counts.

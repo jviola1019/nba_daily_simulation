@@ -41,6 +41,12 @@ local({
     file.path(base_dir, "R", "providers", "provider_balldontlie.R"),
     file.path(base_dir, "R", "feature_engineering.R"),
     file.path(base_dir, "R", "minutes_model.R"),
+    file.path(base_dir, "R", "blowout_model.R"),
+    file.path(base_dir, "R", "sgp_engine.R"),
+    file.path(base_dir, "R", "referee_ingestion.R"),
+    file.path(base_dir, "R", "late_news_detector.R"),
+    file.path(base_dir, "R", "usage_reallocation.R"),
+    file.path(base_dir, "R", "clv_tracking.R"),
     file.path(base_dir, "R", "metrics_eval.R"),
     file.path(base_dir, "R", "calibration_apply.R"),
     file.path(base_dir, "R", "gating_calibration.R"),
@@ -2174,7 +2180,7 @@ safe_load_lines <- function(date = Sys.Date(),
 ## PLAYER RATE ESTIMATION
 ## =============================================================================
 
-calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
+calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL, referee_prior = NULL) {
   log_info("Estimating player rates from %d game logs", nrow(logs))
 
   if (nrow(logs) == 0) {
@@ -2519,6 +2525,19 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
 
   ## Project minutes (base = recent average)
   rates$projected_minutes <- rates$avg_min
+  rates$pts_per_36 <- ifelse(is.finite(rates$avg_min) & rates$avg_min > 0,
+                             rates$mean_pts / rates$avg_min * 36, NA_real_)
+  .fta_col <- intersect(c("fta", "free_throws_attempted", "ft_attempts"), names(logs))[1] %||% NA_character_
+  if (!is.na(.fta_col)) {
+    fta_tbl <- logs %>%
+      filter(minutes > 0) %>%
+      group_by(player_id) %>%
+      summarise(fta_per_36 = mean(suppressWarnings(as.numeric(.data[[.fta_col]]) / minutes * 36), na.rm = TRUE),
+                .groups = "drop")
+    rates <- rates %>% left_join(fta_tbl, by = "player_id")
+  } else {
+    rates$fta_per_36 <- NA_real_
+  }
 
   ## Apply injury adjustments if available
   if (!is.null(injuries) && nrow(injuries) > 0) {
@@ -2549,6 +2568,17 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
       mu_reb = pmax(mu_reb, 0),
       mu_ast = pmax(mu_ast, 0)
     )
+  if (isTRUE(get0("REF_CREW_PRIOR_ENABLE") %||% FALSE) &&
+      !is.null(referee_prior) &&
+      exists("apply_referee_ft_prior", mode = "function")) {
+    rates <- tryCatch(
+      apply_referee_ft_prior(rates, referee_prior),
+      error = function(e) {
+        log_warn("Referee FT prior application failed: %s", conditionMessage(e))
+        rates
+      }
+    )
+  }
 
   ## Sprint 18: Clamp theta relative to mu (floor prevents extreme overdispersion,
   ## ceiling prevents near-Poisson collapse).
@@ -2596,8 +2626,9 @@ calc_player_rates <- function(logs, injuries = NULL, rate_prior_mode = NULL) {
            mu_pts, mu_reb, mu_ast, theta_pts, theta_reb, theta_ast,
            is_starter, injury_status, availability,
            ## Sprint 19: Home/away splits + overall rates for venue adjustments
-           any_of(c("rate_pts", "rate_reb", "rate_ast",
-                     "rate_pts_home", "rate_reb_home", "rate_ast_home", "n_home",
+            any_of(c("rate_pts", "rate_reb", "rate_ast", "fta_per_36", "pts_per_36",
+                      "ref_ft_sensitivity_weight", "ref_ft_multiplier_applied",
+                      "rate_pts_home", "rate_reb_home", "rate_ast_home", "n_home",
                      "rate_pts_away", "rate_reb_away", "rate_ast_away", "n_away")))
 
   log_info("Estimated rates for %d players", nrow(result))
@@ -2997,7 +3028,8 @@ simulate_game_nb <- function(player_rates,
                              prop_lines = NULL,
                              calibration_method = CALIBRATION_METHOD,
                              n_sim = SIMULATION_COUNT,
-                             prop_side_bias_profile = NULL) {
+                             prop_side_bias_profile = NULL,
+                             game_spread = NA_real_) {
   log_info("Simulating %d players with %d iterations", nrow(player_rates), n_sim)
 
   ## --- B6: Game-level pace factor (cross-player correlation) ---
@@ -3007,6 +3039,19 @@ simulate_game_nb <- function(player_rates,
   pace_sd <- if (exists("GAME_PACE_SD")) GAME_PACE_SD else 0.03
   pace_factor <- rnorm(n_sim, mean = 1.0, sd = pace_sd)
   pace_factor <- pmax(pace_factor, 0.7)  # Floor to avoid extreme draws
+
+  ## Sprint 16: pregame blowout-minutes discount is applied before market
+  ## shrinkage so a priced-in market can still pull the effect back.
+  if (exists("apply_blowout_discounts", mode = "function")) {
+    player_rates <- tryCatch(
+      apply_blowout_discounts(player_rates, spread = game_spread),
+      error = function(e) {
+        log_warn("Blowout discount failed: %s", conditionMessage(e))
+        player_rates
+      }
+    )
+  }
+  if (!"blowout_damp" %in% names(player_rates)) player_rates$blowout_damp <- 0
 
   ## --- Market-informed mu shrinkage (Sprint 18) ---
   ## Shrink model mu toward prop line for players with lines and sufficient history.
@@ -3082,7 +3127,14 @@ simulate_game_nb <- function(player_rates,
       } else {
         NA_real_
       }
-      sim_min <- simulate_minutes(proj_min, inj_status, n_sim, empirical_sd = .emp_sd)
+      .bo_discount <- if ("blowout_damp" %in% names(player_rates)) {
+        suppressWarnings(as.numeric(player_rates$blowout_damp[i]))
+      } else {
+        0
+      }
+      sim_min <- simulate_minutes(proj_min, inj_status, n_sim,
+                                  empirical_sd = .emp_sd,
+                                  blowout_discount_pct = .bo_discount)
       ## Apply pace factor to minutes
       sim_min <- sim_min * pace_factor
       sim_min <- pmax(pmin(sim_min, 48), 0)
@@ -3169,6 +3221,8 @@ simulate_game_nb <- function(player_rates,
         .rate_cols <- c(.rate_cols, "n_games")
         .rename_map <- c(.rename_map, n_games_rate = "n_games")
       }
+      .rate_cols <- unique(c(.rate_cols, intersect(c("blowout_damp", "blowout_prob", "blowout_archetype",
+                                                     "ref_ft_multiplier_applied"), names(player_rates))))
       .rate_lookup <- player_rates %>%
         mutate(player_id = as.character(player_id)) %>%
         dplyr::select(dplyr::any_of(.rate_cols)) %>%
@@ -3195,6 +3249,12 @@ simulate_game_nb <- function(player_rates,
         .n_games_existing,
         suppressWarnings(as.numeric(.rate_lookup$n_games_rate[.rate_idx]))
       )
+      for (.extra_col in intersect(c("blowout_damp", "blowout_prob", "blowout_archetype",
+                                     "ref_ft_multiplier_applied"), names(.rate_lookup))) {
+        if (!.extra_col %in% names(prop_probs)) {
+          prop_probs[[.extra_col]] <- .rate_lookup[[.extra_col]][.rate_idx]
+        }
+      }
     }
 
     ## Compute P(over) for each prop
@@ -6628,13 +6688,28 @@ score_games_today <- function(date = Sys.Date(),
       )
     }
 
+    game_team_markets <- if (!is.null(team_markets) && nrow(team_markets) > 0) {
+      team_markets %>% filter(event_id == gid | game_id == gid)
+    } else {
+      tibble()
+    }
+    game_spread <- NA_real_
+    if (nrow(game_team_markets) > 0 && all(c("market_type", "line") %in% names(game_team_markets))) {
+      .spreads <- game_team_markets %>%
+        filter(grepl("spread", tolower(as.character(market_type)))) %>%
+        mutate(.line_abs = abs(suppressWarnings(as.numeric(line)))) %>%
+        filter(is.finite(.line_abs))
+      if (nrow(.spreads) > 0L) game_spread <- max(.spreads$.line_abs, na.rm = TRUE)
+    }
+
     game_result <- simulate_game_nb(
       player_rates = game_players,
       corr_matrix = corr_matrix,
       prop_lines = game_props,
       calibration_method = CALIBRATION_METHOD,
       n_sim = n_sim,
-      prop_side_bias_profile = prop_side_bias_profile
+      prop_side_bias_profile = prop_side_bias_profile,
+      game_spread = game_spread
     )
 
     game_team_markets <- if (!is.null(team_markets) && nrow(team_markets) > 0) {
@@ -6823,6 +6898,17 @@ score_games_today <- function(date = Sys.Date(),
     if (!is.null(g$live_team_market_probs) && nrow(g$live_team_market_probs) > 0) rows[[length(rows) + 1]] <- g$live_team_market_probs
     if (length(rows) > 0) bind_rows(rows)
   }))
+  sgp_recommendations <- tibble()
+  if (isTRUE(get0("SGP_ENGINE_ENABLE") %||% FALSE) &&
+      exists("build_sgp_recommendations_from_results", mode = "function")) {
+    sgp_recommendations <- tryCatch(
+      build_sgp_recommendations_from_results(results),
+      error = function(e) {
+        log_warn("SGP recommendation build failed: %s", conditionMessage(e))
+        tibble()
+      }
+    )
+  }
   live_ingame_meta$live_rows <- as.integer(nrow(live_market_table))
 
   .phase_times$simulation_loop <- as.numeric((proc.time() - .pt)[["elapsed"]])
@@ -6840,6 +6926,11 @@ score_games_today <- function(date = Sys.Date(),
     schedule = schedule,
     schedule_all = schedule_all,
     active_event_ids = active_event_ids,
+    injuries = injuries,
+    late_news_meta = if (exists("build_late_news_meta", mode = "function")) {
+      tryCatch(build_late_news_meta(NULL, injuries, schedule = schedule, now_utc = Sys.time()),
+               error = function(e) list())
+    } else list(),
     player_logs = logs,
     player_rates = player_rates,
     prop_lines = prop_lines,
@@ -6847,6 +6938,7 @@ score_games_today <- function(date = Sys.Date(),
     team_markets_loaded_utc = format(team_markets_loaded_utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
     team_market_table = team_market_table,
     live_market_table = live_market_table,
+    sgp_recommendations = sgp_recommendations,
     live_ingame_meta = live_ingame_meta,
     team_markets_raw = team_markets,
     team_market_health = team_market_health,

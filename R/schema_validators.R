@@ -49,6 +49,54 @@ suppressPackageStartupMessages({
   list(ok = isTRUE(ok), failures = as.character(failures), detail = detail)
 }
 
+validate_sgp_row <- function(row, strict = FALSE) {
+  df <- as.data.frame(row %||% data.frame())
+  failures <- character()
+  required <- c("legs", "naive_independent_prob", "joint_prob", "book_implied_prob", "edge_vs_book")
+  missing <- setdiff(required, names(df))
+  if (length(missing) > 0L) failures <- c(failures, paste0("missing_col_", missing))
+  for (nm in intersect(c("naive_independent_prob", "joint_prob", "book_implied_prob"), names(df))) {
+    vals <- suppressWarnings(as.numeric(df[[nm]]))
+    if (any(!is.na(vals) & (vals < 0 | vals > 1), na.rm = TRUE)) {
+      failures <- c(failures, paste0(nm, "_out_of_bounds"))
+    }
+  }
+  ok <- length(failures) == 0L
+  res <- .schema_result(ok, failures, list())
+  if (!ok && strict) stop(sprintf("validate_sgp_row: %s", paste(failures, collapse = ",")))
+  res
+}
+
+validate_clv_row <- function(row, strict = FALSE) {
+  df <- as.data.frame(row %||% data.frame())
+  failures <- character()
+  required <- c("cycle_id", "rec_id", "event_id", "stat", "side", "line",
+                "model_prob", "closing_fair_prob", "clv_bps")
+  missing <- setdiff(required, names(df))
+  if (length(missing) > 0L) failures <- c(failures, paste0("missing_col_", missing))
+  if ("model_prob" %in% names(df)) {
+    p <- suppressWarnings(as.numeric(df$model_prob))
+    if (any(!is.na(p) & (p < 0 | p > 1), na.rm = TRUE)) failures <- c(failures, "model_prob_out_of_bounds")
+  }
+  ok <- length(failures) == 0L
+  res <- .schema_result(ok, failures, list())
+  if (!ok && strict) stop(sprintf("validate_clv_row: %s", paste(failures, collapse = ",")))
+  res
+}
+
+validate_late_news_meta <- function(meta, strict = FALSE) {
+  meta <- meta %||% list()
+  failures <- character()
+  expected <- c("late_news_refresh_reason", "late_news_flip_events",
+                "usage_reallocation_applied", "minutes_to_tipoff_utc")
+  missing <- setdiff(expected, names(meta))
+  if (length(missing) > 0L) failures <- c(failures, paste0("missing_meta_", missing))
+  ok <- length(failures) == 0L
+  res <- .schema_result(ok, failures, list())
+  if (!ok && strict) stop(sprintf("validate_late_news_meta: %s", paste(failures, collapse = ",")))
+  res
+}
+
 ## ---------------------------------------------------------------------------
 ## prop_line.md
 ## ---------------------------------------------------------------------------
@@ -211,6 +259,13 @@ validate_snapshot_schema <- function(snapshot, strict = FALSE) {
   if (length(missing_meta) > 0L) {
     failures <- c(failures, paste0("missing_meta_", missing_meta))
   }
+  sprint16_meta <- c("late_news_refresh_reason", "late_news_flip_events",
+                     "referee_crews", "blowout_discount_applied",
+                     "sgp_engine_enabled", "clv_logging_enabled")
+  missing_sprint16 <- setdiff(sprint16_meta, names(meta))
+  if (isTRUE(strict) && length(missing_sprint16) > 0L) {
+    failures <- c(failures, paste0("missing_sprint16_meta_", missing_sprint16))
+  }
   cycle_id <- as.character(meta$cycle_id %||% "")
   audit_cycle_id <- as.character(meta$audit_cycle_id %||% "")
   if (nzchar(cycle_id) && nzchar(audit_cycle_id) && !identical(cycle_id, audit_cycle_id)) {
@@ -220,6 +275,13 @@ validate_snapshot_schema <- function(snapshot, strict = FALSE) {
   recs <- snapshot$recommendations %||% list()
   raw_rows <- recs$raw_rows %||% recs$rows %||% data.frame()
   best_rows <- recs$best_rows %||% data.frame()
+  sgp_rows <- recs$rows_sgp %||% data.frame()
+  if (is.data.frame(sgp_rows) && nrow(sgp_rows) > 0L) {
+    sgp_bad <- vapply(seq_len(nrow(sgp_rows)), function(i) {
+      !isTRUE(validate_sgp_row(sgp_rows[i, , drop = FALSE])$ok)
+    }, logical(1))
+    if (any(sgp_bad)) failures <- c(failures, "invalid_sgp_rows")
+  }
   if (is.data.frame(best_rows) && nrow(best_rows) > 12L) {
     failures <- c(failures, "best_rows_exceeds_12")
   }

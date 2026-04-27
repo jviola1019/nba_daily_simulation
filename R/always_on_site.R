@@ -556,7 +556,7 @@ nba_live_rows <- function(live_tbl) {
     arrange(desc(ev))
 }
 
-nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_policy) {
+nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_policy, sgp_rows = tibble()) {
   if (!exists(".build_recommendation_table", mode = "function")) {
     return(list(
       rows = tibble(),
@@ -574,6 +574,10 @@ nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_pol
     staking_enabled = isTRUE(publish_policy$staking_enabled %||% TRUE),
     disabled_markets = publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
   )
+  sgp_tbl <- as_tibble(sgp_rows %||% tibble())
+  if (nrow(sgp_tbl) > 0L) {
+    raw_recs <- bind_rows(as_tibble(raw_recs %||% tibble()), sgp_tbl)
+  }
   if (is.null(raw_recs) || nrow(raw_recs) == 0) {
     return(list(
       rows = tibble(),
@@ -600,10 +604,19 @@ nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_pol
       ) %>%
       nba_sanitize_display_df()
   }
+  format_machine_rows <- function(df) {
+    as_tibble(df %||% tibble()) %>%
+      mutate(
+        odds_display = nba_format_american_odds(odds),
+        last_update_utc = nba_display_timestamp(last_update_utc)
+      )
+  }
   list(
     rows = format_rec_rows(raw_recs),
     raw_rows = format_rec_rows(raw_recs),
+    raw_rows_machine = format_machine_rows(raw_recs),
     best_rows = format_rec_rows(portfolio$rows %||% tibble()),
+    best_rows_machine = format_machine_rows(portfolio$rows %||% tibble()),
     portfolio_note = as.character(portfolio$note %||% ""),
     summary = portfolio$summary %||% list(candidate_rows = as.integer(nrow(raw_recs)), selected_rows = as.integer(nrow(portfolio$rows %||% tibble())))
   )
@@ -812,13 +825,24 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
   staking_enabled <- isTRUE(policy$staking_enabled %||% rp$staking_enabled %||% TRUE)
   recommendations_enabled <- isTRUE(policy$recommendations_enabled %||% rp$recommendations_enabled %||% execution_enabled)
 
-  recs <- nba_best_recommendations(tables$player, tables$team, tables$live, policy)
+  sgp_rows <- as_tibble(rp$sgp_recommendations %||% tibble())
+  recs <- nba_best_recommendations(tables$player, tables$team, tables$live, policy,
+                                   sgp_rows = sgp_rows)
   rec_rows <- as_tibble(recs$rows %||% tibble())
   rec_best_rows <- as_tibble(recs$best_rows %||% tibble())
   source_cycle_utc <- nba_snapshot_source_cycle_utc(rp, fallback = nba_now_utc())
   generated_utc <- nba_now_utc()
   cycle_id <- nba_snapshot_cycle_id(rp$schedule_date_used %||% run_date, source_cycle_utc, generated_utc = generated_utc)
   snapshot_age_seconds <- nba_snapshot_age_seconds(generated_utc, source_cycle_utc)
+  if (isTRUE(get0("CLV_TRACKING_ENABLED") %||% FALSE) &&
+      exists("clv_append_closing_lines", mode = "function")) {
+    tryCatch(clv_append_closing_lines(tables$player, now_utc = generated_utc), error = function(e) NULL)
+  }
+  rec_best_rows_clv <- as_tibble(recs$best_rows_machine %||% rec_best_rows %||% tibble())
+  if (isTRUE(get0("CLV_TRACKING_ENABLED") %||% FALSE) &&
+      exists("clv_write_log", mode = "function") && nrow(rec_best_rows_clv) > 0L) {
+    tryCatch(clv_write_log(rec_best_rows_clv, cycle_id = cycle_id, now_utc = generated_utc), error = function(e) NULL)
+  }
   schedule_tbl <- as_tibble(rp$schedule %||% tibble())
   is_live <- nrow(live_rows) > 0 ||
     (nrow(schedule_tbl) > 0 && "game_status" %in% names(schedule_tbl) &&
@@ -833,6 +857,12 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
   backtest <- nba_latest_backtest_metrics()
   providers <- nba_provider_health(rp, props_rows, team_rows)
   publish_reasons <- unique(c(as.character(policy$structural_reasons %||% character()), as.character(policy$execution_gate_reasons %||% character())))
+  late_news_meta <- rp$late_news_meta %||% list(
+    late_news_refresh_reason = NULL,
+    late_news_flip_events = tibble(),
+    usage_reallocation_applied = tibble(),
+    minutes_to_tipoff_utc = NA_real_
+  )
 
   postgame_payload <- rp$postgame_accuracy %||% list()
   if ((is.null(postgame_payload$status) || !nzchar(as.character(postgame_payload$status %||% ""))) &&
@@ -905,6 +935,14 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       postgame_message = postgame_message,
       postgame_run_date = postgame_run_date,
       postgame_low_accuracy = isTRUE(postgame_low_accuracy),
+      late_news_refresh_reason = late_news_meta$late_news_refresh_reason %||% NULL,
+      late_news_flip_events = late_news_meta$late_news_flip_events %||% tibble(),
+      usage_reallocation_applied = late_news_meta$usage_reallocation_applied %||% tibble(),
+      minutes_to_tipoff_utc = suppressWarnings(as.numeric(late_news_meta$minutes_to_tipoff_utc %||% NA_real_)),
+      referee_crews = rp$referee_crews %||% list(),
+      blowout_discount_applied = isTRUE(any(suppressWarnings(as.numeric(props_rows$blowout_damp %||% 0)) > 0, na.rm = TRUE)),
+      sgp_engine_enabled = isTRUE(get0("SGP_ENGINE_ENABLE") %||% FALSE),
+      clv_logging_enabled = isTRUE(get0("CLV_TRACKING_ENABLED") %||% FALSE),
       coverage_pct = as.numeric(policy$coverage_pct %||% NA_real_),
       benchmark_pct = as.numeric(policy$benchmark_pct %||% NA_real_),
       coverage_tbl = as_tibble(policy$coverage_tbl %||% policy$coverage_by_game %||% tibble())
@@ -915,10 +953,12 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       benchmark_pct = as.numeric(policy$benchmark_pct %||% NA_real_),
       partial_game_ids = as.character(policy$partial_game_ids %||% character())
     ),
+    providers = providers,
     recommendations = list(
       rows = rec_rows,
       raw_rows = rec_rows,
       best_rows = rec_best_rows,
+      rows_sgp = sgp_rows,
       portfolio_note = as.character(recs$portfolio_note %||% ""),
       summary = recs$summary %||% list()
     ),
@@ -2163,7 +2203,12 @@ nba_build_http_app <- function(output_dir = "output",
             memory_mb = .mem_mb,
             cycle_count = as.integer(update_state$cycle_count %||% 0L),
             consecutive_failures = as.integer(update_state$failure_count %||% 0L),
-            qa_failure_streak = as.integer(update_state$qa_failure_streak %||% 0L)
+            qa_failure_streak = as.integer(update_state$qa_failure_streak %||% 0L),
+            clv_logging_enabled = isTRUE(snap$meta$clv_logging_enabled %||% get0("CLV_TRACKING_ENABLED") %||% FALSE),
+            sgp_engine_enabled = isTRUE(snap$meta$sgp_engine_enabled %||% get0("SGP_ENGINE_ENABLE") %||% FALSE),
+            late_news_detector_enabled = isTRUE(get0("LATE_NEWS_DETECTOR_ENABLE") %||% FALSE),
+            referee_prior_enabled = isTRUE(get0("REF_CREW_PRIOR_ENABLE") %||% FALSE),
+            blowout_discount_enabled = isTRUE(get0("BLOWOUT_MINUTES_DISCOUNT_ENABLE") %||% FALSE)
           )))
         }
         if (path == "/shutdown") {

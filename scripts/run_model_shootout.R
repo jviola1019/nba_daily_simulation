@@ -27,6 +27,7 @@ suppressPackageStartupMessages({
   source("config.R")
   source("R/nba_utils.R")
   source("R/metrics_eval.R")
+  if (file.exists("R/clv_tracking.R")) source("R/clv_tracking.R")
   source("R/cv_walkforward.R")
   source("R/models/model_interface.R")
   source("R/models/model_negbin_copula.R")
@@ -55,7 +56,17 @@ suppressPackageStartupMessages({
     assess_window_days = 14L,
     step_days = 7L,
     boot_n = 10000L,
-    out_dir = file.path("run_logs")
+    out_dir = file.path("run_logs"),
+    ## Sprint 16 Track 5: multiple-comparison + bootstrap + Tukey controls.
+    ## `pcorrect`  - BH (Benjamini–Hochberg FDR, default) or none
+    ## `bootstrap` - iid (legacy) or block (boot::tsboot on 14-day blocks)
+    ## `tukey`     - TRUE to emit Tukey HSD cross-check panel
+    ## `sprint_tag`- audit doc suffix (default "sprint15" for back-compat;
+    ##              pass "sprint16" when running the Sprint 16 window)
+    pcorrect = "BH",
+    bootstrap = "block",
+    tukey = TRUE,
+    sprint_tag = "sprint15"
   )
   for (a in argv) {
     if (startsWith(a, "--backtest=")) {
@@ -74,6 +85,14 @@ suppressPackageStartupMessages({
       out$boot_n <- as.integer(sub("^--boot=", "", a))
     } else if (startsWith(a, "--out=")) {
       out$out_dir <- sub("^--out=", "", a)
+    } else if (startsWith(a, "--pcorrect=")) {
+      out$pcorrect <- sub("^--pcorrect=", "", a)
+    } else if (startsWith(a, "--bootstrap=")) {
+      out$bootstrap <- sub("^--bootstrap=", "", a)
+    } else if (startsWith(a, "--tukey=")) {
+      out$tukey <- isTRUE(as.logical(sub("^--tukey=", "", a)))
+    } else if (startsWith(a, "--sprint=")) {
+      out$sprint_tag <- sub("^--sprint=", "", a)
     }
   }
   out
@@ -133,7 +152,8 @@ cat(sprintf("[shootout] backtest=%s\n", args$backtest))
 cat(sprintf("[shootout] stats=%s\n", paste(args$stats, collapse = ",")))
 cat(sprintf("[shootout] folds: initial=%d assess=%d step=%d (days)\n",
             args$initial_window_days, args$assess_window_days, args$step_days))
-cat(sprintf("[shootout] bootstrap B=%d\n", as.integer(args$boot_n)))
+cat(sprintf("[shootout] bootstrap B=%d mode=%s pcorrect=%s tukey=%s\n",
+            as.integer(args$boot_n), args$bootstrap, args$pcorrect, args$tukey))
 
 dir.create(args$out_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -245,8 +265,10 @@ comparison_df <- if (length(comparison_rows) > 0L) dplyr::bind_rows(comparison_r
 ## paired-bootstrap (B=args$boot_n). Reference challengers against BOTH market
 ## and the current production baseline (negbin_copula).
 ## ---------------------------------------------------------------------------
-.stat_tests_one <- function(pred_chal, pred_ref, y, boot_n = 10000L, seed = 20260423L) {
-  p_b <- tryCatch(
+.stat_tests_one <- function(pred_chal, pred_ref, y, dates = NULL, folds = NULL,
+                            boot_n = 10000L, seed = 20260423L,
+                            bootstrap = "block", block_length = 14L) {
+  p_iid <- tryCatch(
     metric_paired_comparison(pred_chal, pred_ref, y, n_boot = boot_n, seed = seed),
     error = function(e) list(n = NA_integer_, brier_diff = NA_real_, logloss_diff = NA_real_,
                               brier_p = NA_real_, logloss_p = NA_real_,
@@ -254,11 +276,26 @@ comparison_df <- if (length(comparison_rows) > 0L) dplyr::bind_rows(comparison_r
                               logloss_ci_lo = NA_real_, logloss_ci_hi = NA_real_,
                               a_better_brier = NA, a_better_logloss = NA)
   )
+  block_mode <- if (identical(tolower(as.character(bootstrap)), "block")) "fold" else tolower(as.character(bootstrap))
+  if (!block_mode %in% c("fold", "date", "iid")) block_mode <- "fold"
+  p_block <- tryCatch(
+    metric_paired_comparison_block(
+      pred_chal, pred_ref, y,
+      dates = dates,
+      folds = folds,
+      n_boot = boot_n,
+      seed = seed,
+      block_length = block_length,
+      block_mode = block_mode
+    ),
+    error = function(e) p_iid
+  )
+  p_b <- if (identical(tolower(as.character(bootstrap)), "iid")) p_iid else p_block
   p_dm <- tryCatch(metric_diebold_mariano(pred_chal, pred_ref, y, loss = "squared"),
                    error = function(e) list(stat = NA_real_, p_value = NA_real_, n = NA_integer_,
                                             mean_diff = NA_real_, a_better = NA))
   p_mc <- tryCatch(metric_mcnemar(pred_ref, pred_chal, y),
-                   error = function(e) list(stat = NA_real_, p_value = NA_real_,
+                   error = function(e) list(chi2 = NA_real_, p_value = NA_real_,
                                             b = NA_integer_, c = NA_integer_))
   p_ks <- tryCatch(metric_ks_test(pred_chal - pred_ref + 0.5, y),
                    error = function(e) list(ks_stat = NA_real_, p_value = NA_real_,
@@ -279,12 +316,26 @@ comparison_df <- if (length(comparison_rows) > 0L) dplyr::bind_rows(comparison_r
     boot_brier_ci_hi = as.numeric(p_b$brier_ci_hi %||% NA_real_),
     boot_logloss_ci_lo = as.numeric(p_b$logloss_ci_lo %||% NA_real_),
     boot_logloss_ci_hi = as.numeric(p_b$logloss_ci_hi %||% NA_real_),
+    bootstrap_mode = as.character(p_b$block_mode %||% ifelse(identical(tolower(as.character(bootstrap)), "iid"), "iid", "fold")),
+    block_length = as.integer(p_b$block_length %||% NA_integer_),
+    iid_brier_ci_lo = as.numeric(p_iid$brier_ci_lo %||% NA_real_),
+    iid_brier_ci_hi = as.numeric(p_iid$brier_ci_hi %||% NA_real_),
+    iid_logloss_ci_lo = as.numeric(p_iid$logloss_ci_lo %||% NA_real_),
+    iid_logloss_ci_hi = as.numeric(p_iid$logloss_ci_hi %||% NA_real_),
+    block_brier_ci_lo = as.numeric(p_block$brier_ci_lo %||% NA_real_),
+    block_brier_ci_hi = as.numeric(p_block$brier_ci_hi %||% NA_real_),
+    block_logloss_ci_lo = as.numeric(p_block$logloss_ci_lo %||% NA_real_),
+    block_logloss_ci_hi = as.numeric(p_block$logloss_ci_hi %||% NA_real_),
+    iid_brier_p = as.numeric(p_iid$brier_p %||% NA_real_),
+    block_brier_p = as.numeric(p_block$brier_p %||% NA_real_),
     chal_better_brier = isTRUE(p_b$a_better_brier),
     chal_better_logloss = isTRUE(p_b$a_better_logloss),
     dm_stat = as.numeric(p_dm$stat %||% NA_real_),
     dm_p = as.numeric(p_dm$p_value %||% NA_real_),
-    mcnemar_stat = as.numeric(p_mc$stat %||% NA_real_),
+    dm_method = as.character(p_dm$method %||% NA_character_),
+    mcnemar_stat = as.numeric(p_mc$chi2 %||% p_mc$stat %||% NA_real_),
     mcnemar_p = as.numeric(p_mc$p_value %||% NA_real_),
+    mcnemar_correct = as.logical(p_mc$correct %||% NA),
     ks_stat = as.numeric(p_ks$ks_stat %||% NA_real_),
     ks_p = as.numeric(p_ks$p_value %||% NA_real_),
     levene_f = as.numeric(p_lv$f_stat %||% NA_real_),
@@ -318,8 +369,12 @@ for (stat in unique(per_row$stat)) {
       ok <- is.finite(pred_chal) & is.finite(pred_ref) & is.finite(y)
       if (sum(ok) < 20L) next
       tt <- .stat_tests_one(pred_chal[ok], pred_ref[ok], y[ok],
+                            dates = wide$game_date[ok],
+                            folds = wide$fold[ok],
                             boot_n = as.integer(args$boot_n %||% 10000L),
-                            seed = 20260423L)
+                            seed = 20260423L,
+                            bootstrap = args$bootstrap,
+                            block_length = as.integer(args$assess_window_days %||% 14L))
       stat_tests_rows[[length(stat_tests_rows) + 1L]] <- c(
         list(stat = stat, challenger = chal, reference = ref_label), tt)
     }
@@ -328,6 +383,92 @@ for (stat in unique(per_row$stat)) {
 stat_tests_df <- if (length(stat_tests_rows) > 0L) {
   dplyr::bind_rows(lapply(stat_tests_rows, tibble::as_tibble))
 } else tibble::tibble()
+
+## ---------------------------------------------------------------------------
+## Sprint 16 Track 5a — Benjamini–Hochberg FDR correction.
+## The 3 stats × 5 challengers × 2 references grid produces up to 30 paired
+## tests. Per Wikipedia/textbook consensus, BH controls the expected FDR at
+## α and is the standard for large pairwise p-value tables in econometrics.
+## Applied column-wise so each test family (brier / logloss / DM / McNemar
+## / KS / Levene) keeps its own adjusted series. Downstream gates read the
+## `_bh` columns so Rule 2 promotions require FDR-corrected significance.
+## ---------------------------------------------------------------------------
+.apply_bh <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  if (!any(is.finite(x))) return(x)
+  out <- rep(NA_real_, length(x))
+  ok <- is.finite(x)
+  out[ok] <- p.adjust(x[ok], method = "BH")
+  out
+}
+if (nrow(stat_tests_df) > 0L && identical(toupper(args$pcorrect), "BH")) {
+  stat_tests_df$boot_brier_p_bh   <- .apply_bh(stat_tests_df$boot_brier_p)
+  stat_tests_df$boot_logloss_p_bh <- .apply_bh(stat_tests_df$boot_logloss_p)
+  stat_tests_df$dm_p_bh           <- .apply_bh(stat_tests_df$dm_p)
+  stat_tests_df$mcnemar_p_bh      <- .apply_bh(stat_tests_df$mcnemar_p)
+  stat_tests_df$ks_p_bh           <- .apply_bh(stat_tests_df$ks_p)
+  stat_tests_df$levene_p_bh       <- .apply_bh(stat_tests_df$levene_p)
+  cat(sprintf("[shootout] applied BH FDR to %d pairwise tests\n",
+              nrow(stat_tests_df)))
+} else if (nrow(stat_tests_df) > 0L) {
+  ## No correction requested — mirror the raw p as `_bh` so downstream code
+  ## can always reference the same column name.
+  stat_tests_df$boot_brier_p_bh   <- stat_tests_df$boot_brier_p
+  stat_tests_df$boot_logloss_p_bh <- stat_tests_df$boot_logloss_p
+  stat_tests_df$dm_p_bh           <- stat_tests_df$dm_p
+  stat_tests_df$mcnemar_p_bh      <- stat_tests_df$mcnemar_p
+  stat_tests_df$ks_p_bh           <- stat_tests_df$ks_p
+  stat_tests_df$levene_p_bh       <- stat_tests_df$levene_p
+}
+
+## ---------------------------------------------------------------------------
+## Sprint 16 Track 5a — Tukey HSD parametric cross-check.
+## Fits aov(brier ~ model) at the per-fold level and reports all pairwise
+## Tukey-adjusted p-values. This is a second-view confirmation of the DM/
+## paired-bootstrap ranks: if DM says "challenger A ≻ baseline B" at p_bh
+## ≤ 0.05, Tukey should agree. Disagreement is a signal to widen CIs or
+## inspect fold-level residual heterogeneity.
+## ---------------------------------------------------------------------------
+tukey_df <- tibble::tibble()
+if (isTRUE(args$tukey) && nrow(per_row) > 0L) {
+  tukey_rows <- list()
+  for (st in unique(per_row$stat)) {
+    sub <- per_row[per_row$stat == st, , drop = FALSE]
+    if (!all(c("fold", "model", "prob_over_model", "actual_over") %in% names(sub))) next
+    sub$brier_contrib <- (suppressWarnings(as.numeric(sub$prob_over_model)) -
+                            suppressWarnings(as.numeric(sub$actual_over)))^2
+    sub <- sub[is.finite(sub$brier_contrib), , drop = FALSE]
+    ## Aggregate to per-fold-per-model mean Brier so the ANOVA observations
+    ## are independent fold means, not correlated within-fold rows.
+    per_fold <- sub %>%
+      dplyr::group_by(fold, model) %>%
+      dplyr::summarise(brier = mean(brier_contrib, na.rm = TRUE),
+                       .groups = "drop")
+    per_fold <- per_fold[is.finite(per_fold$brier), , drop = FALSE]
+    if (length(unique(per_fold$model)) < 2L || nrow(per_fold) < 6L) next
+    per_fold$model <- factor(per_fold$model)
+    tukey <- tryCatch({
+      fit <- stats::aov(brier ~ model, data = per_fold)
+      res <- TukeyHSD(fit, conf.level = 0.95)
+      as.data.frame(res$model)
+    }, error = function(e) NULL)
+    if (is.null(tukey) || nrow(tukey) == 0L) next
+    tukey$stat <- st
+    tukey$pair <- rownames(tukey)
+    rownames(tukey) <- NULL
+    tukey_rows[[length(tukey_rows) + 1L]] <- tukey
+  }
+  if (length(tukey_rows) > 0L) {
+    tukey_df <- dplyr::bind_rows(tukey_rows)
+    names(tukey_df)[names(tukey_df) == "p adj"] <- "p_adj"
+    tukey_df <- tukey_df[, c("stat", "pair", "diff", "lwr", "upr", "p_adj"), drop = FALSE]
+    tukey_path <- file.path(args$out_dir,
+                            sprintf("model_shootout_%s_tukey.csv", date_tag))
+    write.csv(tukey_df, tukey_path, row.names = FALSE)
+    cat(sprintf("[shootout] wrote %s (%d Tukey HSD pairs)\n",
+                tukey_path, nrow(tukey_df)))
+  }
+}
 
 .weighted_metric <- function(x, w) {
   x <- suppressWarnings(as.numeric(x))
@@ -410,12 +551,14 @@ ci_upper_vs_current <- if (nrow(stat_tests_df) > 0L) {
       max_brier_ci_hi_vs_current = .safe_max(boot_brier_ci_hi),
       max_logloss_ci_hi_vs_current = .safe_max(boot_logloss_ci_hi),
       max_brier_p_vs_current = .safe_max(boot_brier_p),
+      max_brier_p_bh_vs_current = .safe_max(boot_brier_p_bh),
       .groups = "drop"
     )
 } else tibble::tibble(challenger = character(),
                       max_brier_ci_hi_vs_current = numeric(),
                       max_logloss_ci_hi_vs_current = numeric(),
-                      max_brier_p_vs_current = numeric())
+                      max_brier_p_vs_current = numeric(),
+                      max_brier_p_bh_vs_current = numeric())
 
 dm_agreement_vs_market <- if (nrow(stat_tests_df) > 0L) {
   stat_tests_df %>%
@@ -423,11 +566,13 @@ dm_agreement_vs_market <- if (nrow(stat_tests_df) > 0L) {
     group_by(challenger) %>%
     summarise(
       dm_pmax_vs_market = .safe_max(dm_p),
+      dm_pmax_bh_vs_market = .safe_max(dm_p_bh),
       all_stats_chal_better_brier = all(isTRUE(chal_better_brier), na.rm = TRUE),
       .groups = "drop"
     )
 } else tibble::tibble(challenger = character(),
                       dm_pmax_vs_market = numeric(),
+                      dm_pmax_bh_vs_market = numeric(),
                       all_stats_chal_better_brier = logical())
 
 promotion_gates_df <- leaderboard_df %>%
@@ -436,9 +581,12 @@ promotion_gates_df <- leaderboard_df %>%
   left_join(ci_upper_vs_current, by = c("model" = "challenger")) %>%
   left_join(dm_agreement_vs_market, by = c("model" = "challenger")) %>%
   mutate(
+    ## Sprint 16 Track 5a: gates now read BH-adjusted p-values so challenger
+    ## promotion requires FDR-corrected significance. Raw p-values retained in
+    ## `_vs_market` columns for diagnostic reference only.
     above_market_claim_ok = is.finite(delta_brier_vs_market) & is.finite(delta_logloss_vs_market) &
       delta_brier_vs_market <= 0 & delta_logloss_vs_market <= 0 &
-      (is.na(dm_pmax_vs_market) | dm_pmax_vs_market <= 0.05),
+      (is.na(dm_pmax_bh_vs_market) | dm_pmax_bh_vs_market <= 0.05),
     noninferior_vs_current = is.finite(delta_brier_vs_current) & is.finite(delta_logloss_vs_current) &
       delta_brier_vs_current <= 0 & delta_logloss_vs_current <= 0 &
       (is.na(max_brier_ci_hi_vs_current) | max_brier_ci_hi_vs_current <= 0),
@@ -549,9 +697,11 @@ if (nrow(per_model_df) > 0L) {
 }
 
 if (nrow(stat_tests_df) > 0L) {
+  .paired_md_start <- length(md_lines)
   md_lines <- c(md_lines, "", "## Paired statistical tests",
-    "_Paired bootstrap (B=", as.integer(args$boot_n %||% 10000L),
-    "), Diebold-Mariano, McNemar, KS, Levene._", "")
+    sprintf("_Paired bootstrap uses `%s` mode for gates (B=%d). IID and block CIs are both reported; BH-adjusted p-values drive promotion rows._",
+            as.character(args$bootstrap), as.integer(args$boot_n %||% 10000L)),
+    "")
   md_lines <- c(md_lines,
     "| stat | challenger | reference | n | boot Δbrier | boot Δlogloss | boot brier p | DM p | McNemar p | KS p | Levene p |",
     "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"
@@ -570,6 +720,89 @@ if (nrow(stat_tests_df) > 0L) {
       as.numeric(stat_tests_df$levene_p[i] %||% NA)
     ))
   }
+  md_lines <- md_lines[seq_len(.paired_md_start)]
+  md_lines <- c(md_lines, "", "## Paired statistical tests",
+    sprintf("_Paired bootstrap uses `%s` mode for gates (B=%d). IID and block CIs are both reported; BH-adjusted p-values drive promotion rows._",
+            as.character(args$bootstrap), as.integer(args$boot_n %||% 10000L)),
+    "",
+    "| stat | challenger | reference | n | mode | boot delta brier | block brier CI | IID brier CI | boot brier p_bh | DM p_bh | McNemar p_bh | KS p_bh | Levene p_bh |",
+    "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+  )
+  for (i in seq_len(nrow(stat_tests_df))) {
+    md_lines <- c(md_lines, sprintf(
+      "| %s | %s | %s | %d | %s | %+.5f | [%.5f, %.5f] | [%.5f, %.5f] | %.4f | %.4f | %.4f | %.4f | %.4f |",
+      stat_tests_df$stat[i], stat_tests_df$challenger[i], stat_tests_df$reference[i],
+      as.integer(stat_tests_df$n[i] %||% NA),
+      as.character(stat_tests_df$bootstrap_mode[i] %||% NA_character_),
+      as.numeric(stat_tests_df$boot_brier_diff[i] %||% NA),
+      as.numeric(stat_tests_df$block_brier_ci_lo[i] %||% NA),
+      as.numeric(stat_tests_df$block_brier_ci_hi[i] %||% NA),
+      as.numeric(stat_tests_df$iid_brier_ci_lo[i] %||% NA),
+      as.numeric(stat_tests_df$iid_brier_ci_hi[i] %||% NA),
+      as.numeric(stat_tests_df$boot_brier_p_bh[i] %||% NA),
+      as.numeric(stat_tests_df$dm_p_bh[i] %||% NA),
+      as.numeric(stat_tests_df$mcnemar_p_bh[i] %||% NA),
+      as.numeric(stat_tests_df$ks_p_bh[i] %||% NA),
+      as.numeric(stat_tests_df$levene_p_bh[i] %||% NA)
+    ))
+  }
+}
+
+if (nrow(tukey_df) > 0L) {
+  md_lines <- c(md_lines, "", "## Tukey HSD Cross-Check", "",
+                "| stat | pair | diff | lwr | upr | p_adj |",
+                "|---|---|---:|---:|---:|---:|")
+  for (i in seq_len(min(nrow(tukey_df), 60L))) {
+    md_lines <- c(md_lines, sprintf(
+      "| %s | %s | %.5f | %.5f | %.5f | %.4f |",
+      as.character(tukey_df$stat[i]),
+      as.character(tukey_df$pair[i]),
+      as.numeric(tukey_df$diff[i] %||% NA_real_),
+      as.numeric(tukey_df$lwr[i] %||% NA_real_),
+      as.numeric(tukey_df$upr[i] %||% NA_real_),
+      as.numeric(tukey_df$p_adj[i] %||% NA_real_)
+    ))
+  }
+}
+
+if (exists("clv_audit", mode = "function")) {
+  clv_res <- tryCatch(clv_audit(), error = function(e) NULL)
+  if (!is.null(clv_res)) {
+    clv_overall <- as_tibble(clv_res$overall %||% tibble())
+    md_lines <- c(md_lines, "", "## CLV Gate Outcome", "")
+    if (nrow(clv_overall) > 0L) {
+      md_lines <- c(md_lines,
+                    "| n | mean_clv_bps | lower_95 | promotion_ok |",
+                    "|---:|---:|---:|---|")
+      md_lines <- c(md_lines, sprintf(
+        "| %d | %.2f | %.2f | %s |",
+        as.integer(clv_overall$n[1] %||% 0L),
+        as.numeric(clv_overall$mean_clv_bps[1] %||% NA_real_),
+        as.numeric(clv_overall$lower_95[1] %||% NA_real_),
+        ifelse(isTRUE(clv_overall$promotion_ok[1]), "green", "red")
+      ))
+    }
+    clv_rows <- as_tibble(clv_res$rows %||% tibble())
+    if (nrow(clv_rows) > 0L) {
+      md_lines <- c(md_lines, "",
+                    "| track | stat | side | n | mean_clv_bps | lower_95 | promotion_ok |",
+                    "|---|---|---|---:|---:|---:|---|")
+      for (i in seq_len(min(nrow(clv_rows), 40L))) {
+        md_lines <- c(md_lines, sprintf(
+          "| %s | %s | %s | %d | %.2f | %.2f | %s |",
+          as.character(clv_rows$track[i] %||% NA_character_),
+          as.character(clv_rows$stat[i] %||% NA_character_),
+          as.character(clv_rows$side[i] %||% NA_character_),
+          as.integer(clv_rows$n[i] %||% 0L),
+          as.numeric(clv_rows$mean_clv_bps[i] %||% NA_real_),
+          as.numeric(clv_rows$lower_95[i] %||% NA_real_),
+          ifelse(isTRUE(clv_rows$promotion_ok[i]), "green", "red")
+        ))
+      }
+    } else {
+      md_lines <- c(md_lines, "_No CLV rows available yet; Rule 2' fails honest-default._")
+    }
+  }
 }
 
 writeLines(md_lines, summary_md_path)
@@ -577,7 +810,12 @@ cat(sprintf("[shootout] wrote %s\n", summary_md_path))
 
 ## Sprint 15: also write the canonical per-sprint audit doc, which mirrors
 ## the shootout report but is committed into docs/audits/ for governance.
-sprint_audit_path <- file.path("docs", "audits", "AUDIT_MODEL_SHOOTOUT_SPRINT15.md")
+sprint_tag_norm <- tolower(as.character(args$sprint_tag %||% "sprint15"))
+sprint_audit_path <- if (identical(sprint_tag_norm, "sprint16")) {
+  file.path("docs", "audits", "AUDIT_SPRINT16_EDGE_ENGINE.md")
+} else {
+  file.path("docs", "audits", "AUDIT_MODEL_SHOOTOUT_SPRINT15.md")
+}
 audit_lines <- c(
   "# Sprint 15 — Model Shootout Audit",
   "",
@@ -586,6 +824,9 @@ audit_lines <- c(
   "## Pre-registered window",
   ""
 )
+if (identical(sprint_tag_norm, "sprint16")) {
+  audit_lines[[1]] <- "# Sprint 16 - Edge Engine Audit"
+}
 if (!is.null(window_spec)) {
   audit_lines <- c(audit_lines,
     sprintf("- Spec file: `%s`", args$window),
@@ -599,7 +840,7 @@ if (!is.null(window_spec)) {
             as.character(window_spec$team_markets$n_rows_resolved %||% "")),
     sprintf("- Folds seed: %s", as.character(window_spec$folds$seed %||% "")),
     "",
-    "See `docs/audits/PROMOTION_POLICY.md` for the four rules enforced below.",
+    "See `docs/audits/PROMOTION_POLICY.md` for the promotion rules enforced below.",
     ""
   )
 } else {

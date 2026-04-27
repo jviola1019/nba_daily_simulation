@@ -1,0 +1,4 @@
+crew_id,crew_lead_name,ft_rate_multiplier,pace_multiplier,foul_rate_multiplier,n_games_sample,season,last_updated_utc,source
+fixture_scott_foster,Scott Foster,0.042,0.000,0.042,72,2025-2026,2026-04-24T00:00:00Z,nbastuffer
+fixture_tony_brothers,Tony Brothers,-0.018,0.000,-0.018,68,2025-2026,2026-04-24T00:00:00Z,nbastuffer
+fixture_zach_zarba,Zach Zarba,0.006,0.000,0.006,75,2025-2026,2026-04-24T00:00:00Z,nbastuffer
