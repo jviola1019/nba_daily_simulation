@@ -24,10 +24,16 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
   old_bt_dir <- if (exists("SEASON_BACKTEST_RESULTS_DIR", inherits = TRUE)) get("SEASON_BACKTEST_RESULTS_DIR", envir = .GlobalEnv) else file.path("backtest", "results")
   old_cov <- if (exists("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", inherits = TRUE)) get("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", envir = .GlobalEnv) else 0.95
   old_req_bt <- if (exists("PUBLISH_REQUIRE_BACKTEST_CSV", inherits = TRUE)) get("PUBLISH_REQUIRE_BACKTEST_CSV", envir = .GlobalEnv) else TRUE
+  old_clv <- if (exists("CLV_LOG_FILE", inherits = TRUE)) get("CLV_LOG_FILE", envir = .GlobalEnv) else file.path("run_logs", "clv_log.csv")
+  old_min_tier <- if (exists("MARKET_GOVERNANCE_MIN_TIER_ROWS", inherits = TRUE)) get("MARKET_GOVERNANCE_MIN_TIER_ROWS", envir = .GlobalEnv) else 50L
+  old_min_seg <- if (exists("MARKET_GOVERNANCE_SEGMENT_MIN_N", inherits = TRUE)) get("MARKET_GOVERNANCE_SEGMENT_MIN_N", envir = .GlobalEnv) else 100L
   on.exit({
     assign("SEASON_BACKTEST_RESULTS_DIR", old_bt_dir, envir = .GlobalEnv)
     assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", old_cov, envir = .GlobalEnv)
     assign("PUBLISH_REQUIRE_BACKTEST_CSV", old_req_bt, envir = .GlobalEnv)
+    assign("CLV_LOG_FILE", old_clv, envir = .GlobalEnv)
+    assign("MARKET_GOVERNANCE_MIN_TIER_ROWS", old_min_tier, envir = .GlobalEnv)
+    assign("MARKET_GOVERNANCE_SEGMENT_MIN_N", old_min_seg, envir = .GlobalEnv)
   }, add = TRUE)
 
   td <- tempfile("policy_a_")
@@ -35,22 +41,38 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
   assign("SEASON_BACKTEST_RESULTS_DIR", td, envir = .GlobalEnv)
   assign("PUBLISH_REQUIRED_GAME_COVERAGE_PCT", 0.95, envir = .GlobalEnv)
   assign("PUBLISH_REQUIRE_BACKTEST_CSV", TRUE, envir = .GlobalEnv)
+  assign("CLV_LOG_FILE", file.path(td, "clv_log.csv"), envir = .GlobalEnv)
+  assign("MARKET_GOVERNANCE_MIN_TIER_ROWS", 25L, envir = .GlobalEnv)
+  assign("MARKET_GOVERNANCE_SEGMENT_MIN_N", 50L, envir = .GlobalEnv)
 
+  set.seed(1601)
+  n_bt <- 6000L
+  p_model <- stats::runif(n_bt, 0.25, 0.75)
+  actual <- stats::rbinom(n_bt, size = 1L, prob = p_model)
   bt <- tibble::tibble(
-    game_date = as.Date(rep(test_bt_date_chr, 120)),
-    game_id = paste0("g", seq_len(120)),
-    player_id = paste0("p", seq_len(120)),
-    stat = rep("points", 120),
+    game_date = as.Date(rep(test_bt_date_chr, n_bt)),
+    game_id = paste0("g", seq_len(n_bt)),
+    player_id = paste0("p", seq_len(n_bt)),
+    stat = rep(c("points", "rebounds", "assists"), length.out = n_bt),
     line = 20.5,
     bookmaker = "draftkings",
     over_odds = -110,
     under_odds = -110,
     market_prob_over = 0.5,
-    blended_prob_over = rep(0.55, 120),
-    actual_over = rep(c(1, 0), 60)
+    blended_prob_over = p_model,
+    actual_over = actual
   )
   bt_file_name <- sprintf("walk_forward_%s_%s.csv", test_bt_date_chr, test_bt_date_chr)
   utils::write.csv(bt, file.path(td, bt_file_name), row.names = FALSE)
+  utils::write.csv(
+    tibble::tibble(
+      recommendation_tier = rep("top", 120),
+      clv_bps = rep(150, 120),
+      roi = rep(0.05, 120)
+    ),
+    file.path(td, "clv_log.csv"),
+    row.names = FALSE
+  )
 
   prop_rows <- function(game_id) {
     tibble::tibble(
@@ -107,7 +129,7 @@ test_that("evaluate_publish_policy returns State A for execution-ready slate", {
     run_date = as.Date(test_run_date),
     schedule_date_used = as.Date(test_run_date),
     user_supplied_date = TRUE,
-    backtest_meta = list(rows = 120L, resolved_rows = 120L)
+    backtest_meta = list(rows = n_bt, resolved_rows = n_bt, file = file.path(td, bt_file_name))
   )
 
   expect_equal(pol$state, "A")
@@ -190,7 +212,8 @@ test_that("evaluate_publish_policy excludes in-progress games from coverage deno
   expect_equal(pol$coverage_pct, 1)
   expect_equal(nrow(pol$coverage_by_game), 1)
   expect_equal(as.character(pol$coverage_by_game$game_id[[1]]), "g_sched")
-  expect_equal(pol$state, "A")
+  expect_equal(pol$state, "B")
+  expect_false(isTRUE(pol$staking_enabled))
 })
 
 test_that("coverage regression: alias ID mismatch can reproduce 80% and team-key alignment recovers full coverage", {
@@ -296,7 +319,8 @@ test_that("coverage regression: alias ID mismatch can reproduce 80% and team-key
     backtest_meta = list(rows = 0L, resolved_rows = 0L)
   )
   expect_equal(pol_after$coverage_pct, 1.0)
-  expect_equal(pol_after$state, "A")
+  expect_equal(pol_after$state, "B")
+  expect_false(isTRUE(pol_after$staking_enabled))
 })
 
 test_that("evaluate_publish_policy returns State C on structural validation failure", {

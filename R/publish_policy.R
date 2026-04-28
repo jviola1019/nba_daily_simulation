@@ -20,6 +20,9 @@ if (!exists("audit_backtest_integrity", mode = "function") && file.exists(file.p
 if (!exists("compute_market_compatibility", mode = "function") && file.exists(file.path("R", "market_compatibility.R"))) {
   source(file.path("R", "market_compatibility.R"))
 }
+if (!exists("write_market_governance_artifacts", mode = "function") && file.exists(file.path("R", "market_governance.R"))) {
+  source(file.path("R", "market_governance.R"))
+}
 
 .pp_norm_book <- function(x) {
   out <- tolower(trimws(as.character(x %||% NA_character_)))
@@ -499,14 +502,18 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
   if (is.null(df) || nrow(df) == 0) {
     return(list(
       rows = 0L, resolved = 0L, accuracy = NA_real_, brier = NA_real_, logloss = NA_real_,
-      ev_realized = NA_real_, clv_delta = NA_real_, cal_slope = NA_real_, cal_intercept = NA_real_
+      market_brier = NA_real_, market_logloss = NA_real_, brier_skill_vs_market = NA_real_,
+      ece = NA_real_, ev_realized = NA_real_, clv_delta = NA_real_,
+      cal_slope = NA_real_, cal_intercept = NA_real_
     ))
   }
   prob_col <- .pp_pick_prob_col(df)
   if (is.na(prob_col) || !"actual_over" %in% names(df)) {
     return(list(
       rows = nrow(df), resolved = 0L, accuracy = NA_real_, brier = NA_real_, logloss = NA_real_,
-      ev_realized = NA_real_, clv_delta = NA_real_, cal_slope = NA_real_, cal_intercept = NA_real_
+      market_brier = NA_real_, market_logloss = NA_real_, brier_skill_vs_market = NA_real_,
+      ece = NA_real_, ev_realized = NA_real_, clv_delta = NA_real_,
+      cal_slope = NA_real_, cal_intercept = NA_real_
     ))
   }
 
@@ -523,7 +530,9 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
   if (nrow(work) == 0) {
     return(list(
       rows = nrow(df), resolved = 0L, accuracy = NA_real_, brier = NA_real_, logloss = NA_real_,
-      ev_realized = NA_real_, clv_delta = NA_real_, cal_slope = NA_real_, cal_intercept = NA_real_
+      market_brier = NA_real_, market_logloss = NA_real_, brier_skill_vs_market = NA_real_,
+      ece = NA_real_, ev_realized = NA_real_, clv_delta = NA_real_,
+      cal_slope = NA_real_, cal_intercept = NA_real_
     ))
   }
 
@@ -532,6 +541,19 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
   acc <- mean((p >= 0.5) == (y == 1), na.rm = TRUE)
   brier <- mean((p - y)^2, na.rm = TRUE)
   logloss <- -mean(y * log(p) + (1 - y) * log(1 - p), na.rm = TRUE)
+  mkt_p <- pmin(pmax(work$.mkt_over, 1e-6), 1 - 1e-6)
+  market_brier <- if (any(is.finite(mkt_p))) mean((mkt_p - y)^2, na.rm = TRUE) else NA_real_
+  market_logloss <- if (any(is.finite(mkt_p))) {
+    -mean(y * log(mkt_p) + (1 - y) * log(1 - mkt_p), na.rm = TRUE)
+  } else {
+    NA_real_
+  }
+  brier_skill_vs_market <- if (!is.na(market_brier) && is.finite(market_brier) && market_brier > 0) {
+    1 - brier / market_brier
+  } else {
+    NA_real_
+  }
+  ece <- if (exists(".mg_ece", mode = "function")) .mg_ece(p, y) else NA_real_
 
   pick_over <- p >= 0.5
   chosen_odds <- ifelse(pick_over, work$.over_odds, work$.under_odds)
@@ -582,6 +604,10 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
     accuracy = acc,
     brier = brier,
     logloss = logloss,
+    market_brier = market_brier,
+    market_logloss = market_logloss,
+    brier_skill_vs_market = brier_skill_vs_market,
+    ece = ece,
     ev_realized = ev_realized,
     clv_delta = clv_delta,
     cal_slope = cal_slope,
@@ -646,8 +672,8 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
   bt <- .pp_load_backtest_history(backtest_dir)
   if (nrow(bt) == 0) {
     empty <- tibble(
-      window = c("rolling", "season_to_date", "benchmark"),
-      label = c("Rolling", "Season-to-Date", "Benchmark"),
+      window = c("rolling", "rolling_14", "season_to_date", "benchmark"),
+      label = c("Rolling", "Rolling 14 Days", "Season-to-Date", "Benchmark"),
       from = as.Date(NA),
       to = as.Date(NA),
       rows = 0L,
@@ -655,6 +681,10 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
       accuracy = NA_real_,
       brier = NA_real_,
       logloss = NA_real_,
+      market_brier = NA_real_,
+      market_logloss = NA_real_,
+      brier_skill_vs_market = NA_real_,
+      ece = NA_real_,
       ev_realized = NA_real_,
       clv_delta = NA_real_,
       cal_slope = NA_real_,
@@ -665,6 +695,8 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
 
   rolling_sel <- .pp_select_rolling_window(bt)
   rolling_df <- rolling_sel$df
+  last_bt_date <- if (nrow(bt) > 0 && any(!is.na(bt$game_date))) max(bt$game_date, na.rm = TRUE) else as.Date(NA)
+  rolling14_df <- if (!is.na(last_bt_date)) bt %>% filter(game_date >= (last_bt_date - 13L)) else tibble()
 
   season_end <- min(as.Date(run_date), as.Date(Sys.Date()))
   season_start <- if (exists("nba_season_from_date", mode = "function")) {
@@ -690,6 +722,10 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
       accuracy = suppressWarnings(as.numeric(m$accuracy)),
       brier = suppressWarnings(as.numeric(m$brier)),
       logloss = suppressWarnings(as.numeric(m$logloss)),
+      market_brier = suppressWarnings(as.numeric(m$market_brier)),
+      market_logloss = suppressWarnings(as.numeric(m$market_logloss)),
+      brier_skill_vs_market = suppressWarnings(as.numeric(m$brier_skill_vs_market)),
+      ece = suppressWarnings(as.numeric(m$ece)),
       ev_realized = suppressWarnings(as.numeric(m$ev_realized)),
       clv_delta = suppressWarnings(as.numeric(m$clv_delta)),
       cal_slope = suppressWarnings(as.numeric(m$cal_slope)),
@@ -699,24 +735,35 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
 
   metrics <- bind_rows(
     to_row("rolling", rolling_sel$label, rolling_sel$from, rolling_sel$to, rolling_df),
+    to_row("rolling_14", "Rolling 14 Days", if (nrow(rolling14_df) > 0) min(rolling14_df$game_date, na.rm = TRUE) else as.Date(NA), if (nrow(rolling14_df) > 0) max(rolling14_df$game_date, na.rm = TRUE) else as.Date(NA), rolling14_df),
     to_row("season_to_date", sprintf("Season-to-Date %s", .pp_season_label(season_end)), season_start, season_end, season_df),
     to_row("benchmark", "Benchmark Period", benchmark_start, benchmark_end, benchmark_df)
   )
 
   rolling_row <- metrics %>% filter(window == "rolling") %>% slice(1)
+  rolling14_row <- metrics %>% filter(window == "rolling_14") %>% slice(1)
   reasons <- character(0)
-  brier_max <- if (exists("PUBLISH_ROLLING_MAX_BRIER")) as.numeric(PUBLISH_ROLLING_MAX_BRIER) else 0.27
-  logloss_max <- if (exists("PUBLISH_ROLLING_MAX_LOGLOSS")) as.numeric(PUBLISH_ROLLING_MAX_LOGLOSS) else 0.70
   clv_min <- if (exists("PUBLISH_ROLLING_MIN_CLV_DELTA")) as.numeric(PUBLISH_ROLLING_MIN_CLV_DELTA) else 0.00
-  slope_min <- if (exists("PUBLISH_CALIBRATION_SLOPE_MIN")) as.numeric(PUBLISH_CALIBRATION_SLOPE_MIN) else 0.75
-  slope_max <- if (exists("PUBLISH_CALIBRATION_SLOPE_MAX")) as.numeric(PUBLISH_CALIBRATION_SLOPE_MAX) else 1.25
+  slope_min <- if (exists("PUBLISH_CALIBRATION_SLOPE_MIN")) as.numeric(PUBLISH_CALIBRATION_SLOPE_MIN) else 0.80
+  slope_max <- if (exists("PUBLISH_CALIBRATION_SLOPE_MAX")) as.numeric(PUBLISH_CALIBRATION_SLOPE_MAX) else 1.20
+  ece_max <- if (exists("PUBLISH_ECE_MAX")) as.numeric(PUBLISH_ECE_MAX) else 0.025
   int_abs_max <- if (exists("PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX")) as.numeric(PUBLISH_CALIBRATION_INTERCEPT_ABS_MAX) else 0.20
 
   if (nrow(rolling_row) == 0 || is.na(rolling_row$rows) || rolling_row$rows < 1) {
     reasons <- c(reasons, "Rolling validation has no rows.")
   } else {
-    if (is.na(rolling_row$brier) || rolling_row$brier > brier_max) reasons <- c(reasons, sprintf("Rolling Brier out of tolerance (%.4f > %.4f).", rolling_row$brier, brier_max))
-    if (is.na(rolling_row$logloss) || rolling_row$logloss > logloss_max) reasons <- c(reasons, sprintf("Rolling LogLoss out of tolerance (%.4f > %.4f).", rolling_row$logloss, logloss_max))
+    if (is.na(rolling_row$brier) || is.na(rolling_row$market_brier) || rolling_row$brier > rolling_row$market_brier) {
+      reasons <- c(reasons, sprintf("Rolling 14/30-day model Brier does not beat market (model=%.4f market=%.4f).", rolling_row$brier, rolling_row$market_brier))
+    }
+    if (is.na(rolling_row$logloss) || is.na(rolling_row$market_logloss) || rolling_row$logloss >= rolling_row$market_logloss) {
+      reasons <- c(reasons, sprintf("Rolling model LogLoss does not beat market (model=%.4f market=%.4f).", rolling_row$logloss, rolling_row$market_logloss))
+    }
+    if (is.na(rolling_row$brier_skill_vs_market) || rolling_row$brier_skill_vs_market <= 0) {
+      reasons <- c(reasons, sprintf("Rolling Brier Skill vs market is not positive (%.4f).", rolling_row$brier_skill_vs_market))
+    }
+    if (is.na(rolling_row$ece) || rolling_row$ece > ece_max) {
+      reasons <- c(reasons, sprintf("Rolling ECE out of tolerance (%.4f > %.4f).", rolling_row$ece, ece_max))
+    }
     if (is.na(rolling_row$clv_delta) || rolling_row$clv_delta < clv_min) reasons <- c(reasons, sprintf("Rolling CLV delta below threshold (%.4f < %.4f).", rolling_row$clv_delta, clv_min))
     if (!is.na(rolling_row$cal_slope) && (rolling_row$cal_slope < slope_min || rolling_row$cal_slope > slope_max)) {
       reasons <- c(reasons, sprintf("Calibration slope drift (%.4f outside [%.4f, %.4f]).", rolling_row$cal_slope, slope_min, slope_max))
@@ -724,6 +771,11 @@ if (!exists("compute_market_compatibility", mode = "function") && file.exists(fi
     if (!is.na(rolling_row$cal_intercept) && abs(rolling_row$cal_intercept) > int_abs_max) {
       reasons <- c(reasons, sprintf("Calibration intercept drift (|%.4f| > %.4f).", rolling_row$cal_intercept, int_abs_max))
     }
+  }
+  if (nrow(rolling14_row) == 0 || is.na(rolling14_row$rows) || rolling14_row$rows < 1) {
+    reasons <- c(reasons, "Rolling 14-day validation has no rows.")
+  } else if (is.na(rolling14_row$brier) || is.na(rolling14_row$market_brier) || rolling14_row$brier > rolling14_row$market_brier) {
+    reasons <- c(reasons, sprintf("Rolling 14-day model Brier does not beat market (model=%.4f market=%.4f).", rolling14_row$brier, rolling14_row$market_brier))
   }
   cal_out_of_bounds <- FALSE
   if (nrow(rolling_row) > 0) {
@@ -1269,14 +1321,114 @@ evaluate_publish_policy <- function(results,
     }
   }
 
+  market_governance <- list(
+    ok = FALSE,
+    critical = character(),
+    reasons = "[ARTIFACT_STALE] Market governance module unavailable.",
+    codes = "ARTIFACT_STALE",
+    raw_probability_defect_count = NA_integer_,
+    blocked_segment_count = NA_integer_,
+    artifacts = list(
+      core = tibble(),
+      segments = tibble(),
+      weights = tibble(),
+      defects = tibble(),
+      tier = tibble(),
+      risk = tibble()
+    )
+  )
+  if (exists("write_market_governance_artifacts", mode = "function") &&
+      exists("market_governance_gate", mode = "function")) {
+    bt_for_governance <- tibble()
+    bt_file <- as.character(backtest_meta$file %||% NA_character_)
+    if (!is.na(bt_file) && nzchar(bt_file) && file.exists(bt_file)) {
+      bt_for_governance <- tryCatch(tibble::as_tibble(utils::read.csv(bt_file, stringsAsFactors = FALSE)), error = function(e) tibble())
+    }
+    if (nrow(bt_for_governance) == 0L) {
+      bt_for_governance <- tryCatch(.pp_load_backtest_history(), error = function(e) tibble())
+    }
+    market_artifacts <- tryCatch(
+      write_market_governance_artifacts(
+        bt = bt_for_governance,
+        player_props = player_props,
+        output_dir = if (exists("OUTPUT_DIR")) as.character(OUTPUT_DIR) else "output",
+        clv_log_file = if (exists("CLV_LOG_FILE")) as.character(CLV_LOG_FILE) else file.path("run_logs", "clv_log.csv")
+      ),
+      error = function(e) {
+        list(
+          core = tibble(scope = "overall", n = 0L, model_brier = NA_real_, market_brier = NA_real_),
+          segments = tibble(Segment = "overall", n = 0L, Action = "BLOCK"),
+          weights = tibble(stat = "overall", selected_w = 0, selected_by = "artifact_error"),
+          defects = tibble(),
+          tier = tibble(tier = "missing", n = 0L, verdict = "BLOCK", reason = conditionMessage(e)),
+          risk = tibble(metric = "market_governance_error", value = conditionMessage(e))
+        )
+      }
+    )
+    market_governance <- market_governance_gate(market_artifacts)
+  }
+  if (length(market_governance$critical %||% character()) > 0) {
+    structural <- c(structural, market_governance$critical)
+    for (msg in market_governance$critical %||% character()) {
+      add_dq("critical", "market_governance", msg)
+    }
+  }
+  if (length(market_governance$reasons %||% character()) > 0) {
+    execution_gates <- c(execution_gates, market_governance$reasons)
+    for (msg in market_governance$reasons %||% character()) {
+      add_dq("warning", "market_governance", msg)
+    }
+  }
+
   validation_ts <- format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z")
   governance_rows <- bind_rows(
+    tibble(
+      metric = c(
+        "Model Verdict",
+        "Market Edge Gate",
+        "Model Brier vs Market Brier",
+        "Model LogLoss vs Market LogLoss",
+        "Brier Skill vs Market",
+        "ECE",
+        "Calibration Slope",
+        "Raw Probability Defect Count",
+        "Blocked Segment Count",
+        "Staking Block Reasons"
+      ),
+      value = {
+        core <- as_tibble((market_governance$artifacts %||% list())$core %||% tibble())
+        rr <- if (nrow(core) > 0 && "scope" %in% names(core)) core[core$scope == "overall", , drop = FALSE] else tibble()
+        if (nrow(rr) == 0 && nrow(core) > 0) rr <- core[1, , drop = FALSE]
+        c(
+          ifelse(isTRUE(market_governance$ok), "TRADE", ifelse(length(market_governance$critical %||% character()) > 0, "BLOCK", "WATCH")),
+          ifelse(isTRUE(market_governance$ok), "PASS", "FAIL"),
+          if (nrow(rr) > 0) sprintf("%.6f vs %.6f", rr$model_brier[[1]], rr$market_brier[[1]]) else "Unavailable",
+          if (nrow(rr) > 0) sprintf("%.6f vs %.6f", rr$model_logloss[[1]], rr$market_logloss[[1]]) else "Unavailable",
+          if (nrow(rr) > 0) sprintf("%.6f", rr$brier_skill_vs_market[[1]]) else "Unavailable",
+          if (nrow(rr) > 0) sprintf("%.6f", rr$ece[[1]]) else "Unavailable",
+          if (nrow(rr) > 0) sprintf("%.6f", rr$calibration_slope[[1]]) else "Unavailable",
+          as.character(market_governance$raw_probability_defect_count %||% NA_integer_),
+          as.character(market_governance$blocked_segment_count %||% NA_integer_),
+          paste(market_governance$reasons %||% character(), collapse = " | ")
+        )
+      }
+    ),
     tibble(
       metric = "Rolling Window: Last 30 Days",
       value = if (nrow(windows_tbl %>% filter(window == "rolling")) > 0) {
         rr <- windows_tbl %>% filter(window == "rolling") %>% slice(1)
-        sprintf("%s (%s to %s) | rows=%d | brier=%.4f | logloss=%.4f | clv=%.4f",
-                rr$label, as.Date(rr$from), as.Date(rr$to), rr$rows, rr$brier, rr$logloss, rr$clv_delta)
+        sprintf("%s (%s to %s) | rows=%d | brier=%.4f market_brier=%.4f | logloss=%.4f market_logloss=%.4f | bss_market=%.4f | ece=%.4f | clv=%.4f",
+                rr$label, as.Date(rr$from), as.Date(rr$to), rr$rows, rr$brier, rr$market_brier, rr$logloss, rr$market_logloss, rr$brier_skill_vs_market, rr$ece, rr$clv_delta)
+      } else {
+        "Unavailable"
+      }
+    ),
+    tibble(
+      metric = "Rolling Window: Last 14 Days",
+      value = if (nrow(windows_tbl %>% filter(window == "rolling_14")) > 0) {
+        rr <- windows_tbl %>% filter(window == "rolling_14") %>% slice(1)
+        sprintf("%s (%s to %s) | rows=%d | brier=%.4f market_brier=%.4f",
+                rr$label, as.Date(rr$from), as.Date(rr$to), rr$rows, rr$brier, rr$market_brier)
       } else {
         "Unavailable"
       }
@@ -1415,9 +1567,14 @@ evaluate_publish_policy <- function(results,
     }
   }
 
-  execution_enabled <- isTRUE(execution_enabled_player_props) || isTRUE(execution_enabled_team_markets)
-  staking_enabled <- execution_enabled
-  recommendations_enabled <- execution_enabled
+  if (!identical(state, "A")) {
+    execution_enabled_player_props <- FALSE
+    execution_enabled_team_markets <- FALSE
+  }
+  execution_enabled <- identical(state, "A") &&
+    (isTRUE(execution_enabled_player_props) || isTRUE(execution_enabled_team_markets))
+  staking_enabled <- identical(state, "A") && isTRUE(execution_enabled)
+  recommendations_enabled <- !identical(state, "C") && (nrow(player_props) > 0 || nrow(team_markets) > 0)
 
   player_domain_state <- if (length(structural_u) > 0) "C" else if (isTRUE(execution_enabled_player_props)) "A" else "B"
   team_domain_state <- if (length(structural_u) > 0) "C" else if (isTRUE(execution_enabled_team_markets)) "A" else "B"
@@ -1491,6 +1648,11 @@ evaluate_publish_policy <- function(results,
       game_metrics = as_tibble(compatibility$game_metrics %||% tibble()),
       side_mix_metrics = as_tibble(compatibility$side_mix_metrics %||% tibble()),
       baseline_stats = as_tibble(compatibility$baseline_stats %||% tibble())
-    )
+    ),
+    market_governance = market_governance,
+    model_verdict = ifelse(isTRUE(market_governance$ok), "TRADE", ifelse(length(market_governance$critical %||% character()) > 0, "BLOCK", "WATCH")),
+    staking_block_reasons = unique(market_governance$reasons %||% execution_gates_u),
+    raw_probability_defect_count = as.integer(market_governance$raw_probability_defect_count %||% 0L),
+    blocked_segment_count = as.integer(market_governance$blocked_segment_count %||% 0L)
   )
 }

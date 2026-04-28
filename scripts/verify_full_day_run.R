@@ -17,7 +17,12 @@ suppressWarnings(suppressPackageStartupMessages({
   library(jsonlite)
 }))
 
-`%||%` <- function(x, y) if (!is.null(x) && length(x) && !is.na(x[[1L]])) x else y
+`%||%` <- function(x, y) {
+  if (is.null(x) || length(x) == 0L) return(y)
+  first <- tryCatch(x[[1L]], error = function(e) NA)
+  missing <- tryCatch(length(first) == 0L || (length(first) == 1L && is.na(first)), error = function(e) FALSE)
+  if (isTRUE(missing)) y else x
+}
 
 args <- commandArgs(trailingOnly = TRUE)
 parse_arg <- function(flag, default = NULL) {
@@ -132,6 +137,38 @@ add_check("snapshot_schema_meta", has_meta,
 add_check("snapshot_schema_domains",
           has_recs && has_props && has_teams,
           sprintf("recs=%s props=%s teams=%s", has_recs, has_props, has_teams))
+
+meta <- snap$meta %||% list()
+live_payload <- snap$live %||% list()
+gen_utc <- suppressWarnings(as.POSIXct(meta$generated_utc %||% NA_character_, tz = "UTC", format = "%Y-%m-%dT%H:%M:%SZ"))
+snap_age_sec <- if (!is.na(gen_utc)) as.numeric(difftime(Sys.time(), gen_utc, units = "secs")) else NA_real_
+max_age_sec <- suppressWarnings(as.numeric(Sys.getenv("VERIFY_FULL_DAY_MAX_SNAPSHOT_AGE_SEC", unset = "7200")))
+if (!is.finite(max_age_sec) || max_age_sec <= 0) max_age_sec <- 7200
+n_live_meta <- suppressWarnings(as.integer(meta$n_live %||% 0L))
+live_message <- as.character(live_payload$message %||% meta$availability_reason %||% "")
+active_slate <- as.character(meta$active_slate_date %||% meta$run_date %||% NA_character_)
+requested_date <- as.character(meta$requested_date %||% meta$run_date %||% NA_character_)
+add_check("snapshot_live_metadata",
+          has_meta && nzchar(active_slate) && nzchar(requested_date) &&
+            !is.na(n_live_meta) && n_live_meta >= 0L,
+          sprintf("active_slate_date=%s requested_date=%s n_live=%s",
+                  active_slate, requested_date, n_live_meta))
+add_check("snapshot_fresh_for_24x7",
+          is.finite(snap_age_sec) && snap_age_sec <= max_age_sec,
+          sprintf("age_sec=%s max_age_sec=%s", round(snap_age_sec, 0), max_age_sec))
+add_check("live_rows_or_explained_no_live",
+          isTRUE(n_live_meta > 0L) || nzchar(live_message),
+          sprintf("n_live=%s message=%s", n_live_meta, live_message))
+add_check("governance_meta_fields_present",
+          has_meta &&
+            !is.null(meta$model_verdict) &&
+            !is.null(meta$staking_block_reasons) &&
+            !is.null(meta$raw_probability_defect_count) &&
+            !is.null(meta$blocked_segment_count),
+          sprintf("model_verdict=%s raw_defects=%s blocked_segments=%s",
+                  meta$model_verdict %||% NA_character_,
+                  meta$raw_probability_defect_count %||% NA,
+                  meta$blocked_segment_count %||% NA))
 
 n_ok <- sum(vapply(checks, `[[`, logical(1L), "ok"))
 n_total <- length(checks)

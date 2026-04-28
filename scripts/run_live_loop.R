@@ -176,7 +176,7 @@ args <- commandArgs(trailingOnly = TRUE)
     side_mix_metrics = tibble::tibble(),
     baseline_stats = tibble::tibble()
   )
-  results$publish_state <- as.character(policy$state %||% "A")
+  results$publish_state <- as.character(policy$state %||% "C")
   results$execution_enabled <- isTRUE(policy$execution_enabled)
   results$execution_enabled_player_props <- isTRUE(policy$execution_enabled_player_props %||% results$execution_enabled)
   results$execution_enabled_team_markets <- isTRUE(policy$execution_enabled_team_markets %||% results$execution_enabled)
@@ -432,6 +432,16 @@ run_live_loop_once <- function(run_date = Sys.Date(),
     live_rows = as.integer(live_table_rows),
     heavy_context_cache = results$runtime_context_cache %||% list()
   )
+  results$meta$active_slate_date <- as.character(run_date)
+  results$meta$requested_date <- as.character(run_date)
+  results$meta$n_live <- as.integer(live_table_rows)
+  results$meta$model_verdict <- as.character((results$publish_policy %||% list())$model_verdict %||%
+    ifelse(identical(as.character(results$publish_state %||% "C"), "A"), "TRADE",
+      ifelse(identical(as.character(results$publish_state %||% "C"), "C"), "BLOCK", "WATCH")))
+  results$meta$staking_block_reasons <- as.character(paste(unique((results$publish_policy %||% list())$staking_block_reasons %||%
+    (results$publish_policy %||% list())$execution_gate_reasons %||% character()), collapse = " | "))
+  results$meta$raw_probability_defect_count <- as.integer((results$publish_policy %||% list())$raw_probability_defect_count %||% 0L)
+  results$meta$blocked_segment_count <- as.integer((results$publish_policy %||% list())$blocked_segment_count %||% 0L)
 
   t1 <- proc.time()
   renderer_fn(
@@ -456,12 +466,18 @@ run_live_loop_once <- function(run_date = Sys.Date(),
     sprintf("n_sim=%d", as.integer(live_n_sim)),
     sprintf("force_refresh=%s", as.character(isTRUE(force_refresh))),
     sprintf("live_rows=%d", as.integer(live_table_rows)),
-    sprintf("publish_state=%s", as.character(results$publish_state %||% "A")),
+    sprintf("publish_state=%s", as.character(results$publish_state %||% "C")),
     sprintf("execution_enabled=%s", as.character(isTRUE(results$execution_enabled))),
     sprintf("execution_enabled_player_props=%s", as.character(isTRUE(results$execution_enabled_player_props %||% FALSE))),
     sprintf("execution_enabled_team_markets=%s", as.character(isTRUE(results$execution_enabled_team_markets %||% FALSE))),
     sprintf("staking_enabled=%s", as.character(isTRUE(results$staking_enabled))),
     sprintf("recommendations_enabled=%s", as.character(isTRUE(results$recommendations_enabled))),
+    sprintf("active_slate_date=%s", as.character((results$meta %||% list())$active_slate_date %||% NA_character_)),
+    sprintf("requested_date=%s", as.character((results$meta %||% list())$requested_date %||% NA_character_)),
+    sprintf("model_verdict=%s", as.character((results$meta %||% list())$model_verdict %||% NA_character_)),
+    sprintf("staking_block_reasons=%s", as.character((results$meta %||% list())$staking_block_reasons %||% "")),
+    sprintf("raw_probability_defect_count=%s", as.character((results$meta %||% list())$raw_probability_defect_count %||% 0L)),
+    sprintf("blocked_segment_count=%s", as.character((results$meta %||% list())$blocked_segment_count %||% 0L)),
     sprintf("domain_state_player_props=%s", as.character(((results$publish_policy %||% list())$domain_states %||% list())$player_props %||% NA_character_)),
     sprintf("domain_state_team_markets=%s", as.character(((results$publish_policy %||% list())$domain_states %||% list())$team_markets %||% NA_character_)),
     sprintf("live_backtest_meta_source=%s", as.character((results$meta %||% list())$live_backtest_meta_source %||% "none")),

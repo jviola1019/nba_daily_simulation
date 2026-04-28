@@ -570,8 +570,8 @@ nba_best_recommendations <- function(player_tbl, team_tbl, live_tbl, publish_pol
     player_table = player_tbl,
     team_table = team_tbl,
     live_table = live_tbl,
-    execution_enabled = isTRUE(publish_policy$recommendations_enabled %||% publish_policy$execution_enabled %||% TRUE),
-    staking_enabled = isTRUE(publish_policy$staking_enabled %||% TRUE),
+    execution_enabled = isTRUE(publish_policy$recommendations_enabled %||% publish_policy$execution_enabled %||% FALSE),
+    staking_enabled = isTRUE(publish_policy$staking_enabled %||% FALSE),
     disabled_markets = publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
   )
   sgp_tbl <- as_tibble(sgp_rows %||% tibble())
@@ -809,10 +809,10 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
   live_rows <- nba_live_rows(tables$live)
 
   policy <- rp$publish_policy %||% list(
-    state = rp$publish_state %||% "A",
-    execution_enabled = rp$execution_enabled %||% TRUE,
-    staking_enabled = rp$staking_enabled %||% TRUE,
-    recommendations_enabled = rp$recommendations_enabled %||% TRUE,
+    state = rp$publish_state %||% "C",
+    execution_enabled = rp$execution_enabled %||% FALSE,
+    staking_enabled = rp$staking_enabled %||% FALSE,
+    recommendations_enabled = rp$recommendations_enabled %||% FALSE,
     execution_gate_reasons = character(),
     structural_reasons = character(),
     dq_rows = tibble(),
@@ -820,9 +820,9 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
     team_market_domain_disabled = FALSE,
     retraining_pending_due_span = FALSE
   )
-  if (is.null(policy$state)) policy$state <- rp$publish_state %||% "A"
-  execution_enabled <- isTRUE(policy$execution_enabled %||% rp$execution_enabled %||% TRUE)
-  staking_enabled <- isTRUE(policy$staking_enabled %||% rp$staking_enabled %||% TRUE)
+  if (is.null(policy$state)) policy$state <- rp$publish_state %||% "C"
+  execution_enabled <- isTRUE(policy$execution_enabled %||% rp$execution_enabled %||% FALSE)
+  staking_enabled <- isTRUE(policy$staking_enabled %||% rp$staking_enabled %||% FALSE)
   recommendations_enabled <- isTRUE(policy$recommendations_enabled %||% rp$recommendations_enabled %||% execution_enabled)
 
   sgp_rows <- as_tibble(rp$sgp_recommendations %||% tibble())
@@ -912,11 +912,15 @@ nba_build_snapshot <- function(results_payload, run_date = Sys.Date(), output_di
       run_date = as.character(run_date),
       active_slate_date = as.character(rp$schedule_date_used %||% run_date),
       requested_date = as.character(rp$requested_date %||% run_date),
-      publish_state = as.character(policy$state %||% "A"),
+      publish_state = as.character(policy$state %||% "C"),
       publish_reasons = publish_reasons,
       execution_enabled = isTRUE(execution_enabled),
       staking_enabled = isTRUE(staking_enabled),
       recommendations_enabled = isTRUE(recommendations_enabled),
+      model_verdict = as.character(policy$model_verdict %||% ifelse(identical(as.character(policy$state %||% "C"), "A"), "TRADE", ifelse(identical(as.character(policy$state %||% "C"), "C"), "BLOCK", "WATCH"))),
+      staking_block_reasons = as.character(paste(unique(policy$staking_block_reasons %||% policy$execution_gate_reasons %||% character()), collapse = " | ")),
+      raw_probability_defect_count = as.integer(policy$raw_probability_defect_count %||% 0L),
+      blocked_segment_count = as.integer(policy$blocked_segment_count %||% 0L),
       team_market_domain_disabled = isTRUE(policy$team_market_domain_disabled %||% FALSE),
       retraining_pending_due_span = isTRUE(policy$retraining_pending_due_span %||% FALSE),
       n_games = as.integer(length(rp$results %||% list())),
@@ -1257,7 +1261,7 @@ nba_snapshot_qa <- function(snapshot, ev_tol = 1e-3) {
   checks <- nba_add_check(checks, "freshness_coherence", fresh_bad == 0L, sprintf("bad_rows=%d", fresh_bad), "critical")
 
   team_degraded <- isTRUE(snapshot$meta$team_market_domain_disabled %||% FALSE)
-  state <- as.character(snapshot$meta$publish_state %||% "A")
+  state <- as.character(snapshot$meta$publish_state %||% "C")
   props_healthy <- nrow(props) > 0
   isolation_pass <- !(team_degraded && props_healthy && identical(state, "C"))
   checks <- nba_add_check(
@@ -2188,7 +2192,14 @@ nba_build_http_app <- function(output_dir = "output",
             generated_utc = snap$meta$generated_utc %||% NA_character_,
             cycle_id = as.character(snap$meta$cycle_id %||% NA_character_),
             source_cycle_utc = as.character(snap$meta$source_cycle_utc %||% NA_character_),
+            active_slate_date = as.character(snap$meta$active_slate_date %||% snap$meta$run_date %||% NA_character_),
+            requested_date = as.character(snap$meta$requested_date %||% snap$meta$run_date %||% NA_character_),
             snapshot_age_seconds = suppressWarnings(as.numeric(snap$meta$snapshot_age_seconds %||% NA_real_)),
+            n_live = as.integer(snap$meta$n_live %||% 0L),
+            model_verdict = as.character(snap$meta$model_verdict %||% ifelse(identical(as.character(snap$meta$publish_state %||% "C"), "A"), "TRADE", ifelse(identical(as.character(snap$meta$publish_state %||% "C"), "C"), "BLOCK", "WATCH"))),
+            staking_block_reasons = as.character(snap$meta$staking_block_reasons %||% ""),
+            raw_probability_defect_count = as.integer(snap$meta$raw_probability_defect_count %||% 0L),
+            blocked_segment_count = as.integer(snap$meta$blocked_segment_count %||% 0L),
             team_market_last_healthy_utc = .tm_last_healthy,
             team_market_recovery_reason = as.character(.tm_provider$recovery_reason %||% NA_character_),
             lkg_serving = identical(bundle$source, "lkg"),
