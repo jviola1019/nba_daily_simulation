@@ -102,7 +102,7 @@ tryCatch(source(file.path(project_root, "R", "minutes_model.R")), error = functi
 
 for (.s16_file in c("clv_tracking.R", "sgp_engine.R", "blowout_model.R",
                     "late_news_detector.R", "usage_reallocation.R",
-                    "referee_ingestion.R")) {
+                    "referee_ingestion.R", "market_governance.R")) {
   tryCatch(source(file.path(project_root, "R", .s16_file)), error = function(e) {
     message("Could not source ", .s16_file, ": ", conditionMessage(e))
   })

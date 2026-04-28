@@ -26,6 +26,9 @@ if (file.exists(file.path("R", "eval_utils.R"))) {
   auc_roc <- function(p, y) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1); p <- p[ok]; y <- y[ok]; n_pos <- sum(y == 1); n_neg <- sum(y == 0); if (length(p) < 2L || n_pos == 0L || n_neg == 0L) return(NA_real_); r <- rank(p, ties.method = "average"); (sum(r[y == 1]) - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg) }
   calibration_fit <- function(p, y) { p <- clamp_prob(p); y <- suppressWarnings(as.numeric(y)); ok <- !is.na(p) & !is.na(y) & y %in% c(0, 1); p <- p[ok]; y <- y[ok]; if (length(p) < 25L || length(unique(y)) < 2L) return(list(slope = NA_real_, intercept = NA_real_)); fit <- tryCatch(suppressWarnings(stats::glm(y ~ qlogis(p), family = stats::binomial())), error = function(e) NULL); if (is.null(fit)) return(list(slope = NA_real_, intercept = NA_real_)); co <- suppressWarnings(stats::coef(fit)); list(intercept = suppressWarnings(as.numeric(co[[1]])), slope = suppressWarnings(as.numeric(co[[2]]))) }
 }
+if (file.exists(file.path("R", "market_governance.R"))) {
+  tryCatch(source(file.path("R", "market_governance.R")), error = function(e) invisible(NULL))
+}
 
 binom_directional <- function(p, y) {
   p <- clamp_prob(p)
@@ -665,6 +668,19 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
     utils::write.csv(calib, file.path(out_dir, "calibration_plot_data.csv"), row.names = FALSE)
     utils::write.csv(cmp, file.path(out_dir, "model_comparison.csv"), row.names = FALSE)
     utils::write.csv(stat_tests, file.path(out_dir, "stat_tests.csv"), row.names = FALSE)
+    if (identical(domain, "overall") && exists("write_market_governance_artifacts", mode = "function")) {
+      gov_root <- if (basename(out_dir) == "eval_latest") dirname(out_dir) else dirname(dirname(out_dir))
+      tryCatch(
+        write_market_governance_artifacts(
+          bt = tibble::tibble(),
+          player_props = tibble::tibble(),
+          output_dir = gov_root,
+          clv_log_file = get0("CLV_LOG_FILE", ifnotfound = file.path("run_logs", "clv_log.csv"), inherits = TRUE),
+          seed = as.integer(seed)
+        ),
+        error = function(e) invisible(NULL)
+      )
+    }
     writeLines(
       c(
         sprintf("generated_utc=%s", format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")),
@@ -1008,6 +1024,21 @@ run_eval <- function(start_date, end_date, domain = "player_props", out_dir = fi
   utils::write.csv(calib, file.path(out_dir, "calibration_plot_data.csv"), row.names = FALSE)
   utils::write.csv(cmp, file.path(out_dir, "model_comparison.csv"), row.names = FALSE)
   utils::write.csv(stat_tests, file.path(out_dir, "stat_tests.csv"), row.names = FALSE)
+  if (identical(domain, "overall") && exists("write_market_governance_artifacts", mode = "function")) {
+    gov_root <- if (basename(out_dir) == "eval_latest") dirname(out_dir) else dirname(dirname(out_dir))
+    tryCatch(
+      write_market_governance_artifacts(
+        bt = bt,
+        player_props = tibble::tibble(),
+        output_dir = gov_root,
+        clv_log_file = get0("CLV_LOG_FILE", ifnotfound = file.path("run_logs", "clv_log.csv"), inherits = TRUE),
+        seed = as.integer(seed)
+      ),
+      error = function(e) {
+        message(sprintf("market governance artifact write failed: %s", conditionMessage(e)))
+      }
+    )
+  }
   writeLines(
     c(
       sprintf("generated_utc=%s", format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")),

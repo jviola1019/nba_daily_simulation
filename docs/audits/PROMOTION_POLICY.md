@@ -126,3 +126,14 @@ be proposed for promotion-without-claim: a strictly internal swap that
 does not ship above-market copy. This path requires an explicit audit
 doc entry referencing this policy and the shootout run that produced the
 evidence.
+# Market-Relative Governance Addendum
+
+State A, execution, and staking are fail-closed behind the market-relative
+governance gate implemented in `R/market_governance.R` and enforced by
+`R/publish_policy.R`. State A requires model Brier/log-loss to beat the
+market baseline, positive Brier Skill vs market, rolling 14-day Brier no
+worse than market, calibration slope in `[0.80, 1.20]`, `ECE <= 0.025`,
+zero active raw-probability defects, positive CLV and non-negative ROI
+bootstrap lower bound by recommendation tier, and fresh required artifacts.
+If any gate fails, execution and staking are disabled and the dashboard
+renders `WATCH` or `BLOCK` with explicit staking block reasons.

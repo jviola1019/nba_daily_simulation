@@ -1,6 +1,6 @@
 # Sprint 34: Comprehensive Calibration Audit
 
-**Date**: 2026-04-26
+**Date**: 2026-04-27
 **Source**: walk_forward_2026-02-08_2026-02-12.csv
 **Resolved rows**: 126
 

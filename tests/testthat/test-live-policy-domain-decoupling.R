@@ -53,14 +53,15 @@ test_that("live publish policy decouples player/team execution domains", {
     policy_scope = "live"
   )
 
-  expect_equal(as.character(pol$state), "A")
-  expect_true(isTRUE(pol$execution_enabled))
-  expect_true(isTRUE(pol$execution_enabled_player_props))
+  expect_equal(as.character(pol$state), "B")
+  expect_false(isTRUE(pol$execution_enabled))
+  expect_false(isTRUE(pol$execution_enabled_player_props))
   expect_false(isTRUE(pol$execution_enabled_team_markets))
   ds <- pol$domain_states
-  expect_equal(as.character(ds$player_props), "A")
+  expect_equal(as.character(ds$player_props), "B")
   expect_equal(as.character(ds$team_markets), "B")
-  expect_equal(as.character(ds$overall), "A")
+  expect_equal(as.character(ds$overall), "B")
+  expect_gt(length(as.character(pol$execution_gate_reasons %||% character())), 0)
 })
 
 test_that("live publish policy returns State B when no domain is executable", {

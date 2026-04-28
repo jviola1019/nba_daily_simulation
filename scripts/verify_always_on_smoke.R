@@ -21,7 +21,12 @@ suppressWarnings(suppressPackageStartupMessages({
   library(jsonlite)
 }))
 
-`%||%` <- function(x, y) if (!is.null(x) && length(x) && !is.na(x[[1L]])) x else y
+`%||%` <- function(x, y) {
+  if (is.null(x) || length(x) == 0L) return(y)
+  first <- tryCatch(x[[1L]], error = function(e) NA)
+  missing <- tryCatch(length(first) == 0L || (length(first) == 1L && is.na(first)), error = function(e) FALSE)
+  if (isTRUE(missing)) y else x
+}
 
 args <- commandArgs(trailingOnly = TRUE)
 parse_arg <- function(flag, default = NULL) {
@@ -166,8 +171,21 @@ append_resp <- function(path, body) {
 }
 
 endpoints_json <- list(
-  "/health"      = function(b) isTRUE(!is.null(b$snapshot_source)),
-  "/meta"        = function(b) !is.null(b),
+  "/health"      = function(b) isTRUE(!is.null(b$snapshot_source)) &&
+    !is.null(b$active_slate_date) &&
+    !is.null(b$requested_date) &&
+    !is.null(b$n_live) &&
+    !is.null(b$model_verdict) &&
+    !is.null(b$staking_block_reasons) &&
+    !is.null(b$raw_probability_defect_count) &&
+    !is.null(b$blocked_segment_count),
+  "/meta"        = function(b) !is.null(b) &&
+    !is.null(b$active_slate_date) &&
+    !is.null(b$requested_date) &&
+    !is.null(b$model_verdict) &&
+    !is.null(b$staking_block_reasons) &&
+    !is.null(b$raw_probability_defect_count) &&
+    !is.null(b$blocked_segment_count),
   "/recs"        = function(b) !is.null(b),
   "/props"       = function(b) !is.null(b),
   "/teams"       = function(b) !is.null(b),
@@ -185,6 +203,22 @@ for (nm in names(endpoints_json)) {
   add_check(sprintf("endpoint_%s", gsub("^/", "", nm)), ok,
             sprintf("payload_ok=%s", ok))
 }
+
+health_body <- fetch_json("/health")
+meta_body <- fetch_json("/meta")
+live_body <- fetch_json("/live")
+health_gen <- suppressWarnings(as.POSIXct((health_body %||% list())$generated_utc %||% NA_character_, tz = "UTC", format = "%Y-%m-%dT%H:%M:%SZ"))
+health_age <- if (!is.na(health_gen)) as.numeric(difftime(Sys.time(), health_gen, units = "secs")) else NA_real_
+max_health_age <- suppressWarnings(as.numeric(Sys.getenv("VERIFY_ALWAYS_ON_MAX_SNAPSHOT_AGE_SEC", unset = "7200")))
+if (!is.finite(max_health_age) || max_health_age <= 0) max_health_age <- 7200
+n_live_health <- suppressWarnings(as.integer((health_body %||% list())$n_live %||% (meta_body %||% list())$n_live %||% 0L))
+live_msg <- as.character((live_body %||% list())$message %||% (meta_body %||% list())$availability_reason %||% "")
+add_check("health_snapshot_fresh_for_24x7",
+          is.finite(health_age) && health_age <= max_health_age,
+          sprintf("age_sec=%s max_age_sec=%s", round(health_age, 0), max_health_age))
+add_check("health_live_rows_or_explained_no_live",
+          isTRUE(n_live_health > 0L) || nzchar(live_msg),
+          sprintf("n_live=%s message=%s", n_live_health, live_msg))
 
 ## HTML shell
 html_body <- fetch_html("/")

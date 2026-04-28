@@ -76,6 +76,10 @@ tryCatch(source("R/backtest_archive.R"), error = function(e) {
 tryCatch(source("R/publish_policy.R"), error = function(e) {
   message("Note: Could not source publish_policy.R: ", conditionMessage(e))
 })
+## Source market-relative governance and market-anchored blending
+tryCatch(source("R/market_governance.R"), error = function(e) {
+  message("Note: Could not source market_governance.R: ", conditionMessage(e))
+})
 ## Source post-shrinkage gating calibration
 tryCatch(source("R/gating_calibration.R"), error = function(e) {
   message("Note: Could not source gating_calibration.R: ", conditionMessage(e))
@@ -431,18 +435,18 @@ should_trigger_proactive_recal <- function(backtest_meta,
 validate_publish_readiness <- function(results, backtest_meta = NULL) {
   if (!exists("evaluate_publish_policy", mode = "function")) {
     return(list(
-      state = "A",
-      execution_enabled = TRUE,
-      execution_enabled_player_props = TRUE,
-      execution_enabled_team_markets = TRUE,
-      staking_enabled = TRUE,
-      recommendations_enabled = TRUE,
-      domain_states = list(player_props = "A", team_markets = "A", overall = "A"),
-      domain_execution_gate_reasons_player_props = character(),
-      domain_execution_gate_reasons_team_markets = character(),
-      structural_reasons = character(),
-      structural_failures = character(),
-      execution_gate_reasons = character(),
+      state = "C",
+      execution_enabled = FALSE,
+      execution_enabled_player_props = FALSE,
+      execution_enabled_team_markets = FALSE,
+      staking_enabled = FALSE,
+      recommendations_enabled = FALSE,
+      domain_states = list(player_props = "C", team_markets = "C", overall = "C"),
+      domain_execution_gate_reasons_player_props = "publish_policy unavailable",
+      domain_execution_gate_reasons_team_markets = "publish_policy unavailable",
+      structural_reasons = "publish_policy unavailable",
+      structural_failures = "publish_policy unavailable",
+      execution_gate_reasons = "[ARTIFACT_STALE] publish_policy unavailable",
       advisory = character(),
       advisory_reasons = character(),
       coverage_pct = NA_real_,
@@ -475,19 +479,100 @@ validate_publish_readiness <- function(results, backtest_meta = NULL) {
 }
 
 build_no_games_publish_policy <- function(availability_reason = NA_character_) {
+  availability_msg <- if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available."
+  market_governance <- list(
+    ok = FALSE,
+    critical = character(),
+    reasons = "[ARTIFACT_STALE] Market governance module unavailable.",
+    codes = "ARTIFACT_STALE",
+    raw_probability_defect_count = NA_integer_,
+    blocked_segment_count = NA_integer_,
+    artifacts = list(
+      core = tibble::tibble(),
+      segments = tibble::tibble(),
+      weights = tibble::tibble(),
+      defects = tibble::tibble(),
+      tier = tibble::tibble(),
+      risk = tibble::tibble()
+    )
+  )
+  if (exists("write_market_governance_artifacts", mode = "function") &&
+      exists("market_governance_gate", mode = "function")) {
+    bt_for_governance <- tryCatch({
+      if (exists(".pp_load_backtest_history", mode = "function")) .pp_load_backtest_history() else tibble::tibble()
+    }, error = function(e) tibble::tibble())
+    market_artifacts <- tryCatch(
+      write_market_governance_artifacts(
+        bt = bt_for_governance,
+        player_props = tibble::tibble(),
+        output_dir = if (exists("OUTPUT_DIR")) as.character(OUTPUT_DIR) else "output",
+        clv_log_file = if (exists("CLV_LOG_FILE")) as.character(CLV_LOG_FILE) else file.path("run_logs", "clv_log.csv")
+      ),
+      error = function(e) {
+        list(
+          core = tibble::tibble(scope = "overall", n = 0L, model_brier = NA_real_, market_brier = NA_real_),
+          segments = tibble::tibble(Segment = "overall", n = 0L, Action = "BLOCK"),
+          weights = tibble::tibble(stat = "overall", selected_w = 0, selected_by = "artifact_error"),
+          defects = tibble::tibble(),
+          tier = tibble::tibble(tier = "missing", n = 0L, verdict = "BLOCK", reason = conditionMessage(e)),
+          risk = tibble::tibble(metric = "market_governance_error", value = conditionMessage(e))
+        )
+      }
+    )
+    market_governance <- market_governance_gate(market_artifacts)
+  }
+  no_games_reasons <- unique(c(availability_msg, market_governance$reasons %||% character()))
+  structural_reasons <- unique(as.character(market_governance$critical %||% character()))
+  state <- if (length(structural_reasons) > 0L) "C" else "B"
+  gate_codes <- unique(as.character(c(market_governance$codes %||% character())))
+  core <- tibble::as_tibble((market_governance$artifacts %||% list())$core %||% tibble::tibble())
+  core_row <- if (nrow(core) > 0L && "scope" %in% names(core)) core[core$scope == "overall", , drop = FALSE] else tibble::tibble()
+  if (nrow(core_row) == 0L && nrow(core) > 0L) core_row <- core[1, , drop = FALSE]
+  .core_fmt <- function(nm, fmt = "%.6f") {
+    if (nrow(core_row) == 0L || !nm %in% names(core_row)) return("Unavailable")
+    v <- suppressWarnings(as.numeric(core_row[[nm]][[1]]))
+    if (!is.finite(v)) "Unavailable" else sprintf(fmt, v)
+  }
+  governance_rows <- tibble::tibble(
+    metric = c(
+      "Model Verdict",
+      "Market Edge Gate",
+      "Model Brier vs Market Brier",
+      "Model LogLoss vs Market LogLoss",
+      "Brier Skill vs Market",
+      "ECE",
+      "Calibration Slope",
+      "Raw Probability Defect Count",
+      "Blocked Segment Count",
+      "Staking Block Reasons"
+    ),
+    value = c(
+      ifelse(isTRUE(market_governance$ok), "TRADE", ifelse(length(structural_reasons) > 0L, "BLOCK", "WATCH")),
+      ifelse(isTRUE(market_governance$ok), "PASS", "FAIL"),
+      sprintf("%s vs %s", .core_fmt("model_brier"), .core_fmt("market_brier")),
+      sprintf("%s vs %s", .core_fmt("model_logloss"), .core_fmt("market_logloss")),
+      .core_fmt("brier_skill_vs_market"),
+      .core_fmt("ece"),
+      .core_fmt("calibration_slope"),
+      as.character(market_governance$raw_probability_defect_count %||% NA_integer_),
+      as.character(market_governance$blocked_segment_count %||% NA_integer_),
+      paste(no_games_reasons, collapse = " | ")
+    )
+  )
   list(
-    state = "B",
+    state = state,
     execution_enabled = FALSE,
     execution_enabled_player_props = FALSE,
     execution_enabled_team_markets = FALSE,
     staking_enabled = FALSE,
     recommendations_enabled = FALSE,
-    domain_states = list(player_props = "B", team_markets = "B", overall = "B"),
-    domain_execution_gate_reasons_player_props = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
-    domain_execution_gate_reasons_team_markets = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
-    structural_reasons = character(),
-    structural_failures = character(),
-    execution_gate_reasons = if (!is.na(availability_reason) && nzchar(availability_reason)) availability_reason else "No games available.",
+    domain_states = list(player_props = state, team_markets = state, overall = state),
+    domain_execution_gate_reasons_player_props = no_games_reasons,
+    domain_execution_gate_reasons_team_markets = no_games_reasons,
+    structural_reasons = structural_reasons,
+    structural_failures = structural_reasons,
+    execution_gate_reasons = no_games_reasons,
+    execution_gate_codes = gate_codes,
     advisory = character(),
     advisory_reasons = character(),
     coverage_pct = NA_real_,
@@ -497,11 +582,16 @@ build_no_games_publish_policy <- function(availability_reason = NA_character_) {
     validation_ok = TRUE,
     validation_checks = tibble::tibble(),
     windows = tibble::tibble(),
-    governance_rows = tibble::tibble(),
+    governance_rows = governance_rows,
     dq_rows = tibble::tibble(),
     compatibility_rows = tibble::tibble(),
     compatibility_summary = list(enabled = TRUE, scope = "pregame", message = "No games available."),
-    compatibility_report = list(game_metrics = tibble::tibble(), side_mix_metrics = tibble::tibble(), baseline_stats = tibble::tibble())
+    compatibility_report = list(game_metrics = tibble::tibble(), side_mix_metrics = tibble::tibble(), baseline_stats = tibble::tibble()),
+    market_governance = market_governance,
+    model_verdict = ifelse(isTRUE(market_governance$ok), "TRADE", ifelse(length(structural_reasons) > 0L, "BLOCK", "WATCH")),
+    staking_block_reasons = no_games_reasons,
+    raw_probability_defect_count = as.integer(market_governance$raw_probability_defect_count %||% 0L),
+    blocked_segment_count = as.integer(market_governance$blocked_segment_count %||% 0L)
   )
 }
 
@@ -1390,12 +1480,18 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     only_live_games = isTRUE(live_mode),
     allow_rollover = isTRUE(allow_rollover_run)
   ))
+  if (exists("apply_market_governance_blend_to_results", mode = "function")) {
+    results <- .stage("market_governance_blend_initial", apply_market_governance_blend_to_results(results))
+  }
   score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   live_games_input <- read_live_state_file(cli_live_game_state)
   live_players_input <- read_live_state_file(cli_live_player_state)
   if (nrow(live_games_input) > 0) {
     results <- .stage("apply_live_overrides", apply_live_overrides(results, live_games_input, live_players_input))
+    if (exists("apply_market_governance_blend_to_results", mode = "function")) {
+      results <- .stage("market_governance_blend_after_live_overrides", apply_market_governance_blend_to_results(results))
+    }
   }
 
   n_games <- length(results$results)
@@ -1608,6 +1704,9 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
       only_live_games = isTRUE(live_mode),
       allow_rollover = isTRUE(allow_rollover_run)
     ))
+    if (exists("apply_market_governance_blend_to_results", mode = "function")) {
+      results <- .stage("market_governance_blend_reactive", apply_market_governance_blend_to_results(results, governance = policy$market_governance %||% NULL))
+    }
     score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
     if (nrow(live_games_input) > 0) {
       results <- apply_live_overrides(results, live_games_input, live_players_input)
@@ -1730,6 +1829,9 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
           only_live_games = isTRUE(live_mode),
           allow_rollover = isTRUE(allow_rollover_run)
         ))
+        if (exists("apply_market_governance_blend_to_results", mode = "function")) {
+          results <- .stage("market_governance_blend_proactive", apply_market_governance_blend_to_results(results, governance = policy$market_governance %||% NULL))
+        }
         score_completed_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
         if (nrow(live_games_input) > 0) {
           results <- apply_live_overrides(results, live_games_input, live_players_input)
@@ -1783,7 +1885,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
   results$execution_enabled_team_markets <- isTRUE(policy$execution_enabled_team_markets %||% policy$execution_enabled)
   results$staking_enabled <- isTRUE(policy$staking_enabled)
   results$recommendations_enabled <- isTRUE(policy$recommendations_enabled)
-  results$publish_state <- as.character(policy$state %||% "A")
+  results$publish_state <- as.character(policy$state %||% "C")
   results$proactive_recalibration <- proactive_retrain_info
   results$proactive_recalibration$decision <- proactive_decision
 
@@ -1921,6 +2023,9 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
         log_fn = function(msg) message(msg)
       ))
       results <- line_reprice$results %||% results
+      if (exists("apply_market_governance_blend_to_results", mode = "function")) {
+        results <- .stage("market_governance_blend_after_reprice", apply_market_governance_blend_to_results(results, governance = policy$market_governance %||% NULL))
+      }
       results$line_reprice_diagnostics <- tibble::as_tibble(line_reprice$diagnostics %||% tibble::tibble())
     }
   }, error = function(e) {
@@ -2047,6 +2152,10 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     execution_enabled = isTRUE(policy$execution_enabled),
     execution_enabled_player_props = isTRUE(policy$execution_enabled_player_props %||% policy$execution_enabled),
     execution_enabled_team_markets = isTRUE(policy$execution_enabled_team_markets %||% policy$execution_enabled),
+    model_verdict = as.character(policy$model_verdict %||% ifelse(identical(as.character(policy$state %||% "C"), "A"), "TRADE", ifelse(identical(as.character(policy$state %||% "C"), "C"), "BLOCK", "WATCH"))),
+    staking_block_reasons = as.character(paste(unique(policy$staking_block_reasons %||% policy$execution_gate_reasons %||% character()), collapse = " | ")),
+    raw_probability_defect_count = as.integer(policy$raw_probability_defect_count %||% 0L),
+    blocked_segment_count = as.integer(policy$blocked_segment_count %||% 0L),
     domain_states = policy$domain_states %||% list(
       player_props = as.character(ifelse(isTRUE(policy$execution_enabled), "A", "B")),
       team_markets = as.character(ifelse(isTRUE(policy$execution_enabled), "A", "B")),
@@ -2215,7 +2324,7 @@ run_one_cycle <- function(cycle_idx = 1L, live_mode = FALSE) {
     backtest_push_rate = suppressWarnings(as.numeric(backtest_meta$push_rate %||% NA_real_)),
     backfill_attempted = !is.null(backtest_meta$backfill),
     backfill_message = as.character((backtest_meta$backfill %||% list())$message %||% ""),
-    publish_state = as.character(policy$state %||% "A"),
+    publish_state = as.character(policy$state %||% "C"),
     execution_enabled = isTRUE(policy$execution_enabled),
     execution_enabled_player_props = isTRUE(policy$execution_enabled_player_props %||% policy$execution_enabled),
     execution_enabled_team_markets = isTRUE(policy$execution_enabled_team_markets %||% policy$execution_enabled),
@@ -2286,7 +2395,7 @@ if (!isTRUE(run_day_source_only)) tryCatch({
     if (isTRUE(out$backfill_attempted) && nzchar(out$backfill_message %||% "")) {
       cat(sprintf("  Backfill:       %s\n", out$backfill_message))
     }
-    cat(sprintf("  Publish state:  %s\n", out$publish_state %||% "A"))
+    cat(sprintf("  Publish state:  %s\n", out$publish_state %||% "C"))
     cat(sprintf("  Execution:      %s\n", ifelse(isTRUE(out$execution_enabled), "ENABLED", "DISABLED")))
     cat(sprintf("  Staking:        %s\n", ifelse(isTRUE(out$staking_enabled), "ENABLED", "DISABLED")))
     if (nzchar(out$publish_gate_reasons %||% "")) {
@@ -2372,7 +2481,7 @@ if (!isTRUE(run_day_source_only)) tryCatch({
   if (isTRUE(last_cycle$backfill_attempted) && nzchar(last_cycle$backfill_message %||% "")) {
     cat(sprintf("  Backfill:        %s\n", last_cycle$backfill_message))
   }
-  cat(sprintf("  Publish state:   %s\n", last_cycle$publish_state %||% "A"))
+  cat(sprintf("  Publish state:   %s\n", last_cycle$publish_state %||% "C"))
   cat(sprintf("  Execution:       %s\n", ifelse(isTRUE(last_cycle$execution_enabled), "ENABLED", "DISABLED")))
   cat(sprintf("  Staking:         %s\n", ifelse(isTRUE(last_cycle$staking_enabled), "ENABLED", "DISABLED")))
   if (!is.null(last_cycle$publish_gate_reasons) && nzchar(last_cycle$publish_gate_reasons %||% "")) {

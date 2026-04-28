@@ -325,7 +325,7 @@ build_player_recommendations <- function(player_table) {
       side = character(), line = numeric(), odds = numeric(), market_prob = numeric(),
       raw_model_prob = numeric(), model_prob = numeric(), ev = numeric(), edge = numeric(), stake_units = numeric(),
       stake_usd = numeric(), bookmaker = character(), last_update_utc = character(),
-      is_stale = logical()
+      is_stale = logical(), why_pick_exists = character(), why_pick_may_be_wrong = character()
     )
   }
   if (is.null(player_table) || nrow(player_table) == 0) return(.empty_player_recs())
@@ -450,7 +450,8 @@ build_team_recommendations <- function(team_table) {
       recommendation_type = character(), selection = character(), side = character(),
       line = numeric(), odds = numeric(), market_prob = numeric(), model_prob = numeric(),
       raw_model_prob = numeric(), ev = numeric(), edge = numeric(), stake_units = numeric(), stake_usd = numeric(),
-      bookmaker = character(), last_update_utc = character(), is_stale = logical()
+      bookmaker = character(), last_update_utc = character(), is_stale = logical(),
+      why_pick_exists = character(), why_pick_may_be_wrong = character()
     )
   }
   if (is.null(team_table) || nrow(team_table) == 0) return(.empty_team_recs())
@@ -2164,7 +2165,8 @@ validate_outputs <- function(props_df,
           "matchup", "player_name", "team",
           "recommendation_type", "selection", "side", "line", "odds",
           "market_prob", "raw_model_prob", "model_prob", "ev", "edge",
-          "stake_units", "stake_usd", "bookmaker", "last_update_utc", "is_stale", "scope"
+          "stake_units", "stake_usd", "bookmaker", "last_update_utc", "is_stale", "scope",
+          "why_pick_exists", "why_pick_may_be_wrong"
         )))
     }
   }
@@ -2175,7 +2177,8 @@ validate_outputs <- function(props_df,
     if (is.null(df)) return(tibble())
     chr_cols <- c("game_id", "market_key", "market_type", "recommendation_type",
                   "selection", "side", "bookmaker", "last_update_utc", "scope", "stat_type",
-                  "matchup", "player_name", "team", "home_team", "away_team")
+                  "matchup", "player_name", "team", "home_team", "away_team",
+                  "why_pick_exists", "why_pick_may_be_wrong")
     num_cols <- c("line", "odds", "market_prob", "raw_model_prob", "model_prob", "ev", "edge",
                   "stake_units", "stake_usd")
     for (nm in intersect(chr_cols, names(df))) df[[nm]] <- as.character(df[[nm]])
@@ -2189,7 +2192,8 @@ validate_outputs <- function(props_df,
     "matchup", "player_name", "team", "home_team", "away_team",
     "recommendation_type", "selection", "side", "line", "odds",
     "market_prob", "raw_model_prob", "model_prob", "ev", "edge",
-    "stake_units", "stake_usd", "bookmaker", "last_update_utc", "is_stale", "scope"
+    "stake_units", "stake_usd", "bookmaker", "last_update_utc", "is_stale", "scope",
+    "why_pick_exists", "why_pick_may_be_wrong"
   )
   numeric_cols <- c("line", "odds", "market_prob", "raw_model_prob", "model_prob", "ev", "edge", "stake_units", "stake_usd")
   logical_cols <- c("is_stale")
@@ -2233,12 +2237,24 @@ validate_outputs <- function(props_df,
       rationale = ifelse(
         !is.na(model_prob) & !is.na(market_prob) & !is.na(ev),
         sprintf(
-          "Blended P %.3f vs Market P %.3f; EV %.3f",
-          as.numeric(model_prob),
-          as.numeric(market_prob),
-          as.numeric(ev)
+          "Model %.1f%% vs market %.1f%%; EV %.1f%%",
+          100 * as.numeric(model_prob),
+          100 * as.numeric(market_prob),
+          100 * as.numeric(ev)
         ),
         ""
+      ),
+      why_pick_exists = ifelse(
+        !is.na(model_prob) & !is.na(market_prob) & !is.na(ev),
+        sprintf("Model side probability %.1f%% exceeds no-vig market %.1f%% with estimated EV %.1f%%.",
+                100 * as.numeric(model_prob), 100 * as.numeric(market_prob), 100 * as.numeric(ev)),
+        as.character(why_pick_exists %||% "")
+      ),
+      why_pick_may_be_wrong = dplyr::case_when(
+        warning_stale_price == "yes" ~ "Line freshness warning; market may already have moved.",
+        warning_implausible_edge == "yes" ~ "Edge exceeds configured plausibility band and should be treated as model-risk.",
+        warning_low_liquidity == "yes" ~ "Extreme odds may be thin or stale.",
+        TRUE ~ "Market baseline is the governance anchor; this is research-only unless all staking gates pass."
       )
     ) %>%
     filter(!is.na(ev), ev > 0) %>%
@@ -2777,7 +2793,7 @@ render_live_latest_html <- function(results,
     publish_policy$state %||%
       results$publish_state %||%
       meta_payload$publish_state %||%
-      "A"
+      "C"
   )
   execution_enabled <- isTRUE(
     publish_policy$execution_enabled %||%
@@ -3571,13 +3587,15 @@ render_nba_latest_html <- function(results,
   }
 
   publish_policy <- results$publish_policy %||% list(
-    state = "A",
-    execution_enabled = TRUE,
-    staking_enabled = TRUE,
-    recommendations_enabled = TRUE,
+    state = "C",
+    execution_enabled = FALSE,
+    staking_enabled = FALSE,
+    recommendations_enabled = FALSE,
     disabled_markets = tibble(),
     dq_rows = tibble(),
-    governance_rows = tibble()
+    governance_rows = tibble(),
+    model_verdict = "BLOCK",
+    staking_block_reasons = "Missing publish_policy; UI fail-closed."
   )
   if (!is.null(publish_policy$state) && exists("assert_publish_policy_immutable", mode = "function")) {
     tryCatch(
@@ -3600,15 +3618,103 @@ render_nba_latest_html <- function(results,
   } else {
     as.character(publish_policy$state %||% "A")
   }
-  execution_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$execution_enabled %||% TRUE)
-  staking_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$staking_enabled %||% TRUE)
+  execution_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$execution_enabled %||% FALSE)
+  staking_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$staking_enabled %||% FALSE)
   recommendations_enabled <- if (isTRUE(meta_missing)) FALSE else isTRUE(publish_policy$recommendations_enabled %||% execution_enabled)
   disabled_markets <- publish_policy$disabled_markets %||% tibble(game_id = character(), market_key = character())
   state_label <- dplyr::case_when(
-    publish_state == "A" ~ "State A - Full Publish (Execution Ready)",
+    publish_state == "A" ~ "State A - Full Publish (Market Edge Proven)",
     publish_state == "B" ~ "State B - Research-Only Publish",
     publish_state == "C" ~ "State C - Hard Fail",
     TRUE ~ paste("State", publish_state)
+  )
+  mg <- publish_policy$market_governance %||% list()
+  mg_src <- file.path(get0("project_root", ifnotfound = getwd(), inherits = TRUE), "R", "market_governance.R")
+  if (!file.exists(mg_src)) mg_src <- file.path("R", "market_governance.R")
+  if ((is.null(mg$artifacts) || length(mg$artifacts) == 0L) &&
+      (exists("market_governance_gate", mode = "function") || file.exists(mg_src))) {
+    mg <- tryCatch({
+      if (!exists("market_governance_gate", mode = "function")) {
+        source(mg_src)
+      }
+      if (exists("market_governance_gate", mode = "function")) {
+        .read_mg_artifact <- function(nm) {
+          path <- file.path(dirname(output_path), nm)
+          if (!file.exists(path)) return(tibble::tibble())
+          tryCatch(tibble::as_tibble(utils::read.csv(path, stringsAsFactors = FALSE)), error = function(e) tibble::tibble())
+        }
+        mg_artifacts <- list(
+          core = .read_mg_artifact("market_edge_validation_latest.csv"),
+          segments = .read_mg_artifact("segment_brier_audit_latest.csv"),
+          weights = .read_mg_artifact("residual_blend_weights_latest.csv"),
+          defects = .read_mg_artifact("raw_probability_defects_latest.csv"),
+          tier = .read_mg_artifact("tier_roi_clv_latest.csv"),
+          risk = .read_mg_artifact("risk_staking_latest.csv")
+        )
+        if (any(vapply(mg_artifacts, function(x) is.data.frame(x) && nrow(x) > 0L, logical(1)))) {
+          mg <- market_governance_gate(mg_artifacts)
+        }
+      }
+      mg
+    }, error = function(e) {
+      list(
+        ok = FALSE,
+        critical = character(),
+        reasons = sprintf("[ARTIFACT_STALE] Market governance artifact fallback failed: %s", conditionMessage(e)),
+        codes = "ARTIFACT_STALE",
+        artifacts = list(core = tibble::tibble(), segments = tibble::tibble(), tier = tibble::tibble())
+      )
+    })
+  }
+  all_gate_codes <- unique(as.character(c(
+    publish_policy$execution_gate_codes %||% character(),
+    mg$codes %||% character()
+  )))
+  model_verdict <- as.character(publish_policy$model_verdict %||%
+    ifelse(isTRUE(mg$ok), "TRADE", ifelse(length(mg$critical %||% character()) > 0, "BLOCK",
+      ifelse(identical(publish_state, "C"), "BLOCK", ifelse(identical(publish_state, "A"), "TRADE", "WATCH")))))
+  staking_block_reasons <- unique(as.character(c(
+    publish_policy$staking_block_reasons %||% character(),
+    mg$reasons %||% character(),
+    publish_policy$execution_gate_reasons %||% character(),
+    publish_policy$structural_reasons %||% character()
+  )))
+  staking_block_reasons <- staking_block_reasons[!is.na(staking_block_reasons) & nzchar(staking_block_reasons)]
+  mg_core <- tibble::as_tibble((mg$artifacts %||% list())$core %||% tibble())
+  mg_core_overall <- if (nrow(mg_core) > 0 && "scope" %in% names(mg_core)) mg_core[mg_core$scope == "overall", , drop = FALSE] else tibble()
+  if (nrow(mg_core_overall) == 0 && nrow(mg_core) > 0) mg_core_overall <- mg_core[1, , drop = FALSE]
+  .mg_val <- function(nm, fmt = "%.4f") {
+    if (nrow(mg_core_overall) == 0 || !nm %in% names(mg_core_overall)) return("NA")
+    v <- suppressWarnings(as.numeric(mg_core_overall[[nm]][[1]]))
+    if (!is.finite(v)) "NA" else sprintf(fmt, v)
+  }
+  gate_status <- function(code, pass_when_absent = TRUE) {
+    codes <- as.character(all_gate_codes %||% character())
+    if (length(codes) == 0 && isTRUE(pass_when_absent)) "PASS" else if (code %in% codes) "FAIL" else "PASS"
+  }
+  model_verdict_tbl <- tibble::tibble(
+    gate = c("Data Integrity", "Probability Validity", "Market Edge", "Calibration", "CLV", "ROI", "Staking"),
+    status = c(
+      ifelse(identical(publish_state, "C") || "ARTIFACT_STALE" %in% all_gate_codes, "FAIL", "PASS"),
+      ifelse(as.integer((publish_policy$raw_probability_defect_count %||% mg$raw_probability_defect_count) %||% 0L) > 0 || "RAW_PROB_DEFECT" %in% all_gate_codes, "FAIL", "PASS"),
+      ifelse(any(c("MARKET_BRIER_FAIL", "MARKET_LOGLOSS_FAIL", "BSS_MARKET_FAIL", "ROLLING_14D_FAIL") %in% all_gate_codes), "FAIL", "PASS"),
+      ifelse(any(c("CALIBRATION_FAIL", "ECE_FAIL") %in% all_gate_codes), "FAIL", "PASS"),
+      gate_status("CLV_FAIL"),
+      gate_status("ROI_FAIL"),
+      ifelse(isTRUE(staking_enabled), "PASS", "BLOCKED")
+    ),
+    detail = c(
+      paste(c(publish_policy$structural_reasons %||% character()), collapse = " | "),
+      sprintf("raw probability defects=%s", as.character((publish_policy$raw_probability_defect_count %||% mg$raw_probability_defect_count) %||% 0L)),
+      sprintf("Brier %s vs %s; LogLoss %s vs %s; BSS %s",
+              .mg_val("model_brier", "%.6f"), .mg_val("market_brier", "%.6f"),
+              .mg_val("model_logloss", "%.6f"), .mg_val("market_logloss", "%.6f"),
+              .mg_val("brier_skill_vs_market", "%.6f")),
+      sprintf("slope=%s; ece=%s", .mg_val("calibration_slope", "%.4f"), .mg_val("ece", "%.4f")),
+      paste(grep("CLV", staking_block_reasons, value = TRUE), collapse = " | "),
+      paste(grep("ROI", staking_block_reasons, value = TRUE), collapse = " | "),
+      if (length(staking_block_reasons) > 0) paste(staking_block_reasons, collapse = " | ") else "All staking gates passed."
+    )
   )
 
   ## ISSUE 4/5: Capture a single reference time for all age calculations
@@ -3669,15 +3775,16 @@ render_nba_latest_html <- function(results,
     }
   }
 
-  ## ISSUE 6: Build State B explanation data
+  ## ISSUE 6: Build research/block explanation data
   state_b_reasons <- character()
-  if (identical(publish_state, "B")) {
+  if (publish_state %in% c("B", "C")) {
     if (!is.null(publish_policy$dq_rows) && is.data.frame(publish_policy$dq_rows) && nrow(publish_policy$dq_rows) > 0) {
       state_b_reasons <- sprintf("[%s] %s: %s",
         as.character(publish_policy$dq_rows$severity %||% ""),
         as.character(publish_policy$dq_rows$category %||% ""),
         as.character(publish_policy$dq_rows$message %||% ""))
     }
+    state_b_reasons <- unique(c(state_b_reasons, staking_block_reasons))
     if (length(state_b_reasons) == 0) {
       state_b_reasons <- "Governance check triggered research-only mode. See Data Quality tab for details."
     }
@@ -3785,6 +3892,7 @@ render_nba_latest_html <- function(results,
       "Run timestamp", "Run timestamp UTC", "League date", "Model version hash",
       "Calibration method", "Shrinkage", "Kelly fraction", "Max stake",
       "Publish state", "Execution enabled", "Staking enabled",
+      "Model verdict", "Staking block reasons",
       "Player props execution enabled", "Team markets execution enabled",
       "Domain states (player/team/overall)",
       "Games", "Player props rows", "Team markets rows", "Live rows",
@@ -3807,13 +3915,15 @@ render_nba_latest_html <- function(results,
       sprintf("%.3f", KELLY_FRACTION %||% NA_real_),
       sprintf("%.3f", MAX_STAKE %||% NA_real_),
       dplyr::case_when(
-        as.character(render_meta$publish_state %||% publish_state) == "A" ~ "State A - Full Publish (Execution Ready)",
+        as.character(render_meta$publish_state %||% publish_state) == "A" ~ "State A - Full Publish (Market Edge Proven)",
         as.character(render_meta$publish_state %||% publish_state) == "B" ~ "State B - Research-Only Publish",
         as.character(render_meta$publish_state %||% publish_state) == "C" ~ "State C - Hard Fail",
         TRUE ~ paste("State", as.character(render_meta$publish_state %||% publish_state))
       ),
       ifelse(isTRUE(render_meta$execution_enabled), "yes", "no"),
       ifelse(isTRUE(render_meta$staking_enabled), "yes", "no"),
+      as.character(model_verdict),
+      if (length(staking_block_reasons) > 0) paste(staking_block_reasons, collapse = " | ") else "",
       ifelse(isTRUE(render_meta$execution_enabled_player_props %||% publish_policy$execution_enabled_player_props %||% render_meta$execution_enabled), "yes", "no"),
       ifelse(isTRUE(render_meta$execution_enabled_team_markets %||% publish_policy$execution_enabled_team_markets %||% render_meta$execution_enabled), "yes", "no"),
       {
@@ -4391,6 +4501,7 @@ render_nba_latest_html <- function(results,
       "<div class=\"empty-state\" style=\"color:var(--bad);font-weight:600;\">Run metadata missing in results payload. UI rendered fail-closed (State C, execution OFF).</div>"
     } else "",
     "<div class=\"kpis\">",
+    "<div class=\"kpi\"><div class=\"k\">Model Verdict</div><div class=\"v\">", .escape_html(model_verdict), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Games</div><div class=\"v\">", n_games, "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Player Props</div><div class=\"v\">", nrow(player_table_non_live), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Team Markets</div><div class=\"v\">", nrow(team_table_non_live), "</div></div>",
@@ -4399,6 +4510,15 @@ render_nba_latest_html <- function(results,
     "<div class=\"kpi\"><div class=\"k\">Publish</div><div class=\"v\"><span class=\"state-badge state-", .escape_html(publish_state), "\">State ", .escape_html(publish_state), "</span></div></div>",
     "<div class=\"kpi\"><div class=\"k\">Execution</div><div class=\"v\">", ifelse(execution_enabled, "ON", "OFF"), "</div></div>",
     "<div class=\"kpi\"><div class=\"k\">Staking</div><div class=\"v\">", ifelse(staking_enabled, "ON", "OFF"), "</div></div>",
+    paste0(vapply(seq_len(nrow(model_verdict_tbl)), function(i) {
+      paste0(
+        "<div class=\"kpi\"><div class=\"k\">",
+        .escape_html(model_verdict_tbl$gate[[i]]),
+        "</div><div class=\"v\">",
+        .escape_html(model_verdict_tbl$status[[i]]),
+        "</div></div>"
+      )
+    }, character(1)), collapse = ""),
     "</div></section>",
     "<nav class=\"tabs\">",
     "<button type=\"button\" class=\"tab active\" data-panel=\"player-props\" onclick=\"switchTab(this,event)\">Player Props</button>",
@@ -4514,6 +4634,8 @@ render_nba_latest_html <- function(results,
     if (isTRUE(meta_missing)) "<div class=\"empty-state\" style=\"color:var(--bad);font-weight:600;\">Missing results$meta detected. Metadata panel is fail-closed.</div>" else "",
     "<div class=\"panel-head\"><div class=\"panel-title\">Run Metadata</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search metadata\" oninput=\"filterScopedRows('metadata-table', this.value)\"></div>",
     .render_df_table_html(metadata_tbl, "metadata-table", "Run Metadata"),
+    "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Model Verdict Gates</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search verdict gates\" oninput=\"filterScopedRows('model-verdict-table', this.value)\"></div>",
+    .render_df_table_html(model_verdict_tbl, "model-verdict-table", "Model Verdict: TRADE requires market-relative edge, calibration, CLV, ROI, probability validity, and fresh artifacts"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Freshness</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search freshness\" oninput=\"filterScopedRows('freshness-table', this.value)\"></div>",
     .render_df_table_html(freshness_tbl, "freshness-table", "Data Freshness"),
     "<div class=\"panel-head\" style=\"margin-top:12px;\"><div class=\"panel-title\">Coverage Breakdown</div><input class=\"panel-search\" type=\"text\" placeholder=\"Search coverage summary\" oninput=\"filterScopedRows('coverage-summary-table', this.value)\"></div>",
