@@ -2057,6 +2057,40 @@ safe_load_lines <- function(date = Sys.Date(),
     }
   }
 
+  ## Offline-mode guard: when NBA_OFFLINE_MODE is set, block live scrapes for
+  ## historical dates where a cache file already exists (even if it was empty).
+  ## Preserves production behaviour on current-day live runs (is_past_date=FALSE)
+  ## and always honours force_refresh=TRUE as an operator override.
+  if (!isTRUE(force_refresh) && isTRUE(is_past_date) && file.exists(cache_file)) {
+    .offline_active <- if (exists("NBA_OFFLINE_MODE", envir = .GlobalEnv)) {
+      isTRUE(get("NBA_OFFLINE_MODE", envir = .GlobalEnv))
+    } else {
+      tolower(trimws(Sys.getenv("NBA_OFFLINE_MODE", unset = ""))) %in% c("1", "true", "yes", "y")
+    }
+    if (isTRUE(.offline_active)) {
+      log_warn("[offline_mode] NBA_OFFLINE_MODE=TRUE; skipping live scrape for historical date %s (cache file present but returned no rows)", date)
+      .log_prop_feed_event(
+        severity = "warning",
+        status   = "offline_mode_blocked",
+        detail   = sprintf("NBA_OFFLINE_MODE blocked live scrape; cache_file=%s", cache_file),
+        selected_source = "cache"
+      )
+      empty_lines <- tibble(
+        event_id = character(), game_id = character(), commence_time_utc = character(),
+        home_team = character(), away_team = character(),
+        player_id = character(), player_name = character(), team = character(),
+        stat_type = character(), stat = character(), line = numeric(),
+        odds_over = numeric(), odds_under = numeric(),
+        over_odds = numeric(), under_odds = numeric(),
+        bookmaker = character(), sportsbook = character(),
+        last_update_utc = character(), last_update = character(),
+        source = character()
+      )
+      .refresh_prop_csv_artifacts(empty_lines, date = date, source_hint = "offline_mode_empty")
+      return(empty_lines)
+    }
+  }
+
   ## Single governed source pass per slate (avoids repeated failed API calls).
   preferred_book <- if (length(MARKET_PRIORITY) > 0) as.character(MARKET_PRIORITY[[1]]) else "DraftKings"
   log_info("Attempting to load lines via source policy (preferred book=%s)", preferred_book)

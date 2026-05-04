@@ -142,6 +142,7 @@ Active audit and governance documentation in `docs/audits/`:
 - `docs/audits/AUDIT_SPRINT16_EDGE_ENGINE.md` — Sprint 16 CLV-primary edge-engine audit
 - `docs/audits/AUDIT_SPRINT16_ABOVE_MARKET.md` — Sprint 16 walk-forward fine-tune for an above-market claim (negative result; no config change)
 - `docs/audits/AUDIT_SPRINT17_MUSWEEP_AND_CLV.md` — Sprint 17 mu-shrinkage re-simulation smoke test + opening-line CLV evaluation (negative result; no config change)
+- `docs/audits/AUDIT_SPRINT18_FULL_MU_SWEEP.md` — Sprint 18 offline-mode flag + full 9-cell mu-shrinkage sweep across all 3 stats (pending execution; sweep script at `scripts/sprint18_mu_resim.R`)
 - `docs/audits/PROMOTION_POLICY.md` — CLV-primary, BH-adjusted, block-bootstrap promotion gates
 - `docs/audits/GOVERNANCE_TRACE_MAP.md` — A/B/C governance state machine trace
 - `docs/audits/AUDIT_OVER_UNDER_SKEW_2026-03-05.md` — Latest over/under skew analysis
