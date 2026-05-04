@@ -924,6 +924,13 @@ LIVE_PROP_LINE_SOURCES <- c("draftkings_scrape", "bettingpros_scrape", "rotowire
 ## Cache TTL for live prop lines (shorter than pregame for fresher odds)
 LIVE_PROP_CACHE_TTL_SECONDS <- 120L
 
+## Offline mode: when TRUE, safe_load_lines short-circuits to cache-only for
+## historical dates where a cache file exists. Live scrapes run only when no
+## cache exists. force_refresh=TRUE always bypasses this flag.
+## Set NBA_OFFLINE_MODE=true (env var) for re-simulation sweeps to avoid
+## live BettingPros scrapes on historical dates (~50s/date saved per cell).
+NBA_OFFLINE_MODE <- .cfg_env_flag("NBA_OFFLINE_MODE", default = FALSE)
+
 ## Error classification: transient retries before escalation
 LIVE_LOOP_MAX_TRANSIENT_RETRIES <- 5L
 ## Whether to exit the loop on fatal errors (TRUE = exit, FALSE = continue)
@@ -1289,6 +1296,9 @@ NEXT_GAME_LOOKAHEAD_DAYS <- 7L
   }
   if (!is.numeric(LIVE_PROP_CACHE_TTL_SECONDS) || LIVE_PROP_CACHE_TTL_SECONDS < 10) {
     errors <- c(errors, sprintf("LIVE_PROP_CACHE_TTL_SECONDS=%s is invalid. Must be >= 10.", LIVE_PROP_CACHE_TTL_SECONDS))
+  }
+  if (exists("NBA_OFFLINE_MODE") && (!is.logical(NBA_OFFLINE_MODE) || length(NBA_OFFLINE_MODE) != 1)) {
+    errors <- c(errors, "NBA_OFFLINE_MODE must be a single TRUE/FALSE value.")
   }
   if (!is.numeric(LIVE_LOOP_MAX_TRANSIENT_RETRIES) || LIVE_LOOP_MAX_TRANSIENT_RETRIES < 1) {
     errors <- c(errors, sprintf("LIVE_LOOP_MAX_TRANSIENT_RETRIES=%s is invalid. Must be >= 1.", LIVE_LOOP_MAX_TRANSIENT_RETRIES))
